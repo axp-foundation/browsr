@@ -193,7 +193,7 @@ fn is_callable(vm: &Vm, val: JsValue) -> bool {
     })
 }
 
-fn apply_animation_at_current_time(vm: &Vm, anim: Handle) {
+fn apply_animation_at_current_time(vm: &mut Vm, anim: Handle) {
     let update = vm.host_data::<AnimationState>(anim).map(|st| {
         let styles = st
             .current_time

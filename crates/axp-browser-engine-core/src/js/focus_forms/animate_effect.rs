@@ -11,7 +11,7 @@ use crate::js::ecmar_rt::{
     set_prop,
 };
 use crate::js::element::{ElementHandle, make_element_object};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 
 use super::animate_interp::{AnimationOptions, Keyframe};
 
@@ -236,7 +236,7 @@ pub(super) fn read_underlying_overrides(
         return out;
     }
     let env = current_media_env(vm);
-    let _ = with_doc_dom(vm, target.doc_id, |state| {
+    let _ = read_doc_dom(vm, target.doc_id, |state| {
         let dom = &state.dom;
         if dom.get_checked(target.slot, target.generation).is_none() {
             return;

@@ -16,8 +16,9 @@ use super::color::parse_color_with_current;
 use super::expand::{canonical_name, expand_shorthand, shorthand_longhands};
 use super::flex_grid::apply_flex_grid_declaration;
 use super::nesting::{
-    StyleBlockItem, extract_at_keyword, resolve_nested_selector, resolve_scoped_style_selector,
-    rewrite_nested_at_rule, split_style_block_ordered, strip_at_keyword,
+    StyleBlockItem, extract_at_keyword, is_valid_nested_at_keyword, resolve_nested_selector,
+    resolve_scoped_style_selector, rewrite_nested_at_rule, split_style_block_ordered,
+    strip_at_keyword,
 };
 use super::parser_edges::{
     apply_opacity, apply_text_presentation_decl, parse_display, parse_margin_side, parse_position,
@@ -199,8 +200,10 @@ fn emit_style_rule(
             }
             StyleBlockItem::Nested { prelude, body } if rule_ctx.depth < MAX_AT_RULE_DEPTH => {
                 if let Some(kw) = extract_at_keyword(&prelude) {
-                    let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &prelude, &body);
-                    handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
+                    if is_valid_nested_at_keyword(&kw) {
+                        let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &prelude, &body);
+                        handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
+                    }
                 } else {
                     let flat_sel = resolve_nested_selector(selector_str, &prelude);
                     emit_style_rule(&flat_sel, &body, ctx, &nested_ctx);

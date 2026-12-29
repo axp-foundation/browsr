@@ -16,7 +16,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, make_element_object, require_live_handle, with_live_handle,
 };
-use crate::js::iframe::{get_or_create_child_document, with_doc_dom};
+use crate::js::iframe::{get_or_create_child_document, read_doc_dom, with_doc_dom};
 use crate::js::observer_proto::static_upper_tag;
 use crate::js::web_apis::{
     arg_str_cow, classify_simple_selector, parse_selector_cached, simple_selector_matches,
@@ -358,7 +358,7 @@ fn query_selector_handles(
     let args = &string_args(vm, args, &[0])?;
     let selector = check_arg_cow(vm, args, "selector")?;
     if let Some(simple) = classify_simple_selector(&selector) {
-        return with_doc_dom(vm, handle.doc_id, |st| {
+        return read_doc_dom(vm, handle.doc_id, |st| {
             try_descendants_simple_indexed(st, handle.slot, handle.doc_id, simple, limit)
                 .unwrap_or_else(|| {
                     find_descendants(&st.dom, handle.slot, handle.doc_id, limit, |slot| {

@@ -9,7 +9,7 @@ use crate::js::dom_bridge::{check_string_limit, read_str_arg, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{define_stateless_method, js_undef, throw_dom_exception};
 use crate::js::element::{ElementHandle, make_element_object, reclaim_unwrapped_subtrees};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, with_doc_dom};
 
 fn is_script_slot(dom: &SlabDom, slot: u32) -> bool {
     dom.get(slot)
@@ -317,7 +317,7 @@ pub(crate) fn element_set_html_unsafe(
     check_string_limit(&html, max_bytes, "setHTMLUnsafe")?;
     let is_empty = html.is_empty();
     let is_plain_text = !is_empty && !html.contains('<') && !html.contains('&');
-    let removed_iframes = with_doc_dom(vm, handle.doc_id, |state| {
+    let removed_iframes = change_doc_dom(vm, handle.doc_id, |vm, state| {
         if state
             .dom
             .get_checked(handle.slot, handle.generation)

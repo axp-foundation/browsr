@@ -13,13 +13,11 @@ use crate::js::ecmar_rt::{
     define_symbol_iterator, get_prop, get_property_with_receiver, install_host_data_object,
     js_bool, js_null, js_num, js_str, js_undef,
 };
-use crate::js::element::unwrap_proxy_target;
 use crate::js::idl_core_ctors::core_iface_proto;
 
 use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_nested_helpers::{
-    normalize_container_query_text, read_rule_nested_css_text, read_rule_nested_decls,
-    read_rule_nested_items,
+    normalize_container_query_text, read_rule_nested_css_text, read_rule_nested_items,
 };
 use super::cssom_owner_sheet::sync_owner_style_element;
 use super::cssom_rule_types::{
@@ -29,9 +27,10 @@ use super::cssom_rule_types::{
 pub(super) use super::cssom_rules_fmt::build_css_rule_list_proxy;
 use super::cssom_rules_fmt::{
     decl_entries, extract_selector_text, format_decl_list, format_rule_css_text, get_decl_priority,
-    is_media_selector, is_scope_selector, media_condition_from_selector, normalize_nth_selectors,
-    parse_array_index, parse_keyframes_rule, read_prop_val_fmt, selector_for_rule, set_decl,
-    split_body_parts, split_rule_block, strip_nested_blocks, write_prop_val_fmt,
+    is_group_at_rule_selector, is_media_selector, is_scope_selector, media_condition_from_selector,
+    normalize_nth_selectors, parse_array_index, parse_keyframes_rule, read_prop_val_fmt,
+    selector_for_rule, set_decl, split_body_ordered, split_body_parts, split_rule_block,
+    strip_nested_blocks, write_prop_val_fmt,
 };
 use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules};
 
@@ -57,24 +56,7 @@ impl HostData for SheetRefData {
     }
 }
 
-pub(super) fn read_ref_data(vm: &Vm, val: JsValue) -> Option<SheetRefData> {
-    vm.host_data::<SheetRefData>(unwrap_proxy_target(vm, val.as_handle()?))
-        .copied()
-}
-
-fn read_rule_decls(vm: &Vm, d: SheetRefData) -> String {
-    vm.host_data::<CssStyleSheetData>(d.sheet)
-        .and_then(|s| {
-            Some(read_rule_nested_decls(
-                s,
-                d.rule_idx?,
-                d.kf_idx,
-                d.nested_idx,
-                d.sub_nested_idx,
-            ))
-        })
-        .unwrap_or_default()
-}
+pub(super) use super::cssom_rules_fmt::{read_ref_data, read_rule_decls};
 
 pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult<()> {
     let cleaned = strip_nested_blocks(new_decls);
@@ -93,11 +75,29 @@ pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) ->
         };
         let sel = p.trim_end_matches('{').trim();
         *rule = if let Some(ni) = d.nested_idx {
-            let (decls, mut nested) = split_body_parts(body);
-            let Some((np, _, ns)) = nested.get(ni).and_then(|sub| split_rule_block(sub)) else {
+            let (decls, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+            let Some(sub) = nested.get_mut(ni) else {
                 return Ok(());
             };
-            nested[ni] = format!("{np} {cleaned} {ns}");
+            let rewrite_leaf = |item: &str| match split_rule_block(item) {
+                Some((lp, _, ls)) => format!("{lp} {cleaned} {ls}"),
+                None => format_decl_list(&cleaned),
+            };
+            if let Some(si) = d.sub_nested_idx {
+                let Some((sp, sbody, _)) = split_rule_block(sub) else {
+                    return Ok(());
+                };
+                let ssel = sp.trim_end_matches('{').trim();
+                let (sdecls, mut snested) =
+                    split_body_ordered(sbody, is_group_at_rule_selector(ssel));
+                let Some(leaf) = snested.get_mut(si) else {
+                    return Ok(());
+                };
+                *leaf = rewrite_leaf(leaf);
+                *sub = format_rule_css_text(ssel, &sdecls, &snested);
+            } else {
+                *sub = rewrite_leaf(sub);
+            }
             format_rule_css_text(sel, &decls, &nested)
         } else {
             match d.kf_idx {
@@ -135,12 +135,24 @@ fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaRes
     if raw_trimmed.is_empty() {
         return Ok(());
     }
-    let is_relative_nested = d.nested_idx.is_some()
+    let is_nested = d.nested_idx.is_some();
+    let is_relative_nested = is_nested
         && raw_trimmed
             .as_bytes()
             .first()
             .is_some_and(|b| matches!(b, b'>' | b'+' | b'~'));
-    let normalized = if is_relative_nested {
+    let normalized = if is_nested && raw_trimmed.contains('&') {
+        if !crate::css::is_valid_nested_style_selector(raw_trimmed) {
+            return Ok(());
+        }
+        let probe = raw_trimmed.replace('&', ":scope");
+        let probe = if is_relative_nested {
+            format!(":scope {probe}")
+        } else {
+            probe
+        };
+        normalize_nth_selectors(&probe).map(|_| raw_trimmed.to_owned())
+    } else if is_relative_nested {
         let probe = format!(":scope {raw_trimmed}");
         normalize_nth_selectors(&probe).and_then(|s| {
             s.strip_prefix(":scope ")
@@ -157,23 +169,25 @@ fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaRes
         let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
             return Ok(());
         };
-        let Some(ri) = d.rule_idx else {
-            return Ok(());
-        };
-        let Some(rule) = data.rules.get_mut(ri) else {
+        let Some(rule) = d.rule_idx.and_then(|ri| data.rules.get_mut(ri)) else {
             return Ok(());
         };
         let Some((p, body, _)) = split_rule_block(rule) else {
             return Ok(());
         };
-        let (decls, mut nested) = split_body_parts(body);
+        let outer_sel = p.trim_end_matches('{').trim();
+        let (decls, mut nested) = if d.nested_idx.is_some() {
+            split_body_ordered(body, is_group_at_rule_selector(outer_sel))
+        } else {
+            split_body_parts(body)
+        };
         *rule = if let Some(ni) = d.nested_idx {
             let Some((_, nbody, _)) = nested.get(ni).and_then(|sub| split_rule_block(sub)) else {
                 return Ok(());
             };
             let (ndecls, nnested) = split_body_parts(nbody);
             nested[ni] = format_rule_css_text(trimmed, &ndecls, &nnested);
-            format_rule_css_text(p.trim_end_matches('{').trim(), &decls, &nested)
+            format_rule_css_text(outer_sel, &decls, &nested)
         } else {
             format_rule_css_text(trimmed, &decls, &nested)
         };
@@ -739,8 +753,7 @@ pub(super) fn build_css_rule_obj(
     )?;
     if is_container {
         let cond = normalize_container_query_text(&sel[10..]);
-        let cond_v = js_str(vm, &cond)?;
-        let query_v = js_str(vm, &cond)?;
+        let (cond_v, query_v) = (js_str(vm, &cond)?, js_str(vm, &cond)?);
         define_readonly_prop(vm, obj, "conditionText", cond_v)?;
         define_readonly_prop(vm, obj, "containerQuery", query_v)?;
         let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;

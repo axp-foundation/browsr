@@ -19,7 +19,9 @@ use crate::js::ecmar_rt::{
     arg_text, cache_wrapper_for_root, detached_tree_root_for_wrapper, get_this_data, js_bool,
     js_str, throw_dom_exception, type_error,
 };
-use crate::js::iframe::{with_doc_dom, with_target_dom, with_target_dom_mut};
+use crate::js::iframe::{
+    edit_target_dom, read_doc_dom, with_doc_dom, with_target_dom, with_target_dom_mut,
+};
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 pub(super) const MAX_PARENT_HOPS: usize = 512;
@@ -103,7 +105,7 @@ pub(crate) fn make_element_object(handle: ElementHandle, vm: &mut Vm) -> EcmaRes
         return vm.with_retained_realm(realm, |vm| make_element_object(handle, vm));
     }
     let cache_key = (handle.doc_id, handle.slot, handle.generation);
-    let (kind, root_info) = with_doc_dom(vm, handle.doc_id, |state| {
+    let (kind, root_info) = read_doc_dom(vm, handle.doc_id, |state| {
         let Some(n) = state.dom.get_checked(handle.slot, handle.generation) else {
             return (NodeProtoKind::DefaultHtml, DetachedRootInfo::Connected);
         };
@@ -242,7 +244,7 @@ pub(crate) fn with_live_node<R>(
 
 /// Execute `f` mutably against `doc_id`'s [`SlabDom`] without swapping `state.active_doc`.
 pub(crate) fn with_live_node_mut<R>(
-    vm: &Vm,
+    vm: &mut Vm,
     this: JsValue,
     f: impl FnOnce(&mut SlabDom, &mut bool, &JsLimits, bool, ElementHandle) -> R,
 ) -> EcmaResult<R> {
@@ -263,7 +265,7 @@ pub(crate) fn with_live_handle<R>(
 ) -> EcmaResult<R> {
     let handle =
         read_element_handle(vm, this).ok_or_else(|| type_error("invalid DOM element handle"))?;
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         Some(f(state, handle, node))
     })?
@@ -272,7 +274,7 @@ pub(crate) fn with_live_handle<R>(
 
 /// Execute `f` with mutable [`DomBridgeState`] access after verifying `this` is live.
 pub(crate) fn with_live_handle_mut<R>(
-    vm: &Vm,
+    vm: &mut Vm,
     this: JsValue,
     f: impl FnOnce(&mut DomBridgeState, ElementHandle) -> R,
 ) -> EcmaResult<R> {
@@ -472,7 +474,7 @@ pub(super) fn element_set_inner_text(
     let doc_id = handle.doc_id;
     let mut detached_for_gc: Vec<u32> = Vec::new();
     let mut parent_connected = false;
-    with_target_dom_mut(vm, doc_id, |dom, mutated, _, _| {
+    edit_target_dom(vm, doc_id, |dom, mutated, _, _| {
         parent_connected = crate::js::dom_bridge::is_node_connected(dom, handle.slot);
         if text.contains('\n') || text.contains('\r') {
             if let Some(children) = dom.get(handle.slot).map(|n| n.children.clone()) {
@@ -526,6 +528,7 @@ pub(super) fn element_set_inner_text(
             }
         }
     })?;
+    crate::js::mutation_observer::report_changes(vm, doc_id);
     if !detached_for_gc.is_empty() {
         crate::js::ecmar_rt::detach_subtrees_tree_group(
             vm,
@@ -557,7 +560,7 @@ pub(super) fn element_set_text(
     let doc_id = handle.doc_id;
     let mut detached_for_gc: Vec<u32> = Vec::new();
     let mut parent_connected = false;
-    let char_data_old_len = with_target_dom_mut(vm, doc_id, |dom, mutated, _, _| {
+    let char_data_old_len = edit_target_dom(vm, doc_id, |dom, mutated, _, _| {
         parent_connected = crate::js::dom_bridge::is_node_connected(dom, handle.slot);
         if let Some(children) = dom
             .get_checked(handle.slot, handle.generation)
@@ -580,6 +583,7 @@ pub(super) fn element_set_text(
         }
         None
     })?;
+    crate::js::mutation_observer::report_changes(vm, doc_id);
     if !detached_for_gc.is_empty() {
         crate::js::ecmar_rt::detach_subtrees_tree_group(
             vm,
@@ -732,7 +736,8 @@ pub(super) fn element_set_disabled(
 }
 
 pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let outcome = with_live_node_mut(vm, this, |dom, mutated, _, has_frames, handle| {
+    let handle = require_live_handle(vm, this)?;
+    let outcome = edit_target_dom(vm, handle.doc_id, |dom, mutated, _, has_frames| {
         if handle.slot == dom.document_slot() {
             return Err("cannot remove document node");
         }
@@ -758,9 +763,10 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
             dom.detach(handle.slot);
             *mutated = true;
         }
-        Ok((handle, parent_handle, parent_connected, has_frames))
+        Ok((parent_handle, parent_connected, has_frames))
     })?;
-    let (handle, parent_handle, parent_connected, has_child_frames) =
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
+    let (parent_handle, parent_connected, has_child_frames) =
         outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?;
     if let Some(parent) = parent_handle {
         if has_child_frames {

@@ -6,7 +6,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use crate::dom::{SlabDom, TextSelection};
 use crate::js::ecmar_rt::{arg, arg_str, define_accessor, define_method, js_num, js_str, js_undef};
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 
 /// Install text-control selection accessors and methods on `HTMLInputElement` and `HTMLTextAreaElement`.
 pub(super) fn install_input_selection_apis(vm: &mut Vm, _el_proto: Handle) -> EcmaResult<()> {
@@ -110,7 +110,7 @@ pub(crate) fn get_input_selection(
     h: &ElementHandle,
     value_u16_len: usize,
 ) -> (usize, usize) {
-    let selection = with_doc_dom(vm, h.doc_id, |state| {
+    let selection = read_doc_dom(vm, h.doc_id, |state| {
         state.dom.get_checked(h.slot, h.generation)?.selection
     });
     let (s, e) = match selection {
@@ -141,7 +141,7 @@ fn select_text(vm: &Vm, h: &ElementHandle, start: usize, end: usize, backward: b
         backward,
     };
     // The handle is live, so its document is there.
-    let _ = with_doc_dom(vm, h.doc_id, |state| {
+    let _ = read_doc_dom(vm, h.doc_id, |state| {
         state
             .dom
             .set_text_selection(h.slot, h.generation, selection);
@@ -149,7 +149,7 @@ fn select_text(vm: &Vm, h: &ElementHandle, start: usize, end: usize, backward: b
 }
 
 fn is_backward(vm: &Vm, h: &ElementHandle) -> bool {
-    with_doc_dom(vm, h.doc_id, |state| {
+    read_doc_dom(vm, h.doc_id, |state| {
         state
             .dom
             .get_checked(h.slot, h.generation)
@@ -200,7 +200,7 @@ fn parse_u16_index(vm: &Vm, val: JsValue, fallback: usize) -> usize {
 }
 
 pub(super) fn read_text_control_len(vm: &Vm, h: &ElementHandle) -> EcmaResult<Option<usize>> {
-    with_doc_dom(vm, h.doc_id, |state| {
+    read_doc_dom(vm, h.doc_id, |state| {
         is_text_control_slot(&state.dom, h.slot, h.generation)
             .then(|| utf16_len(&node_value_string(&state.dom, h)))
     })

@@ -7,7 +7,7 @@ use crate::js::ecmar_rt::{
     js_num, js_str, js_undef, pin_internal_gc_root, set_vm_data,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use std::any::Any;
@@ -402,7 +402,7 @@ fn style_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValu
 }
 
 fn read_style_attr(vm: &Vm, handle: &ElementHandle) -> String {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -413,7 +413,7 @@ fn read_style_attr(vm: &Vm, handle: &ElementHandle) -> String {
     .unwrap_or_default()
 }
 
-fn write_style_attr(vm: &Vm, handle: &ElementHandle, css: String) {
+fn write_style_attr(vm: &mut Vm, handle: &ElementHandle, css: String) {
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
         if let Some(node) = state.dom.get_mut(handle.slot)
             && node.generation == handle.generation
@@ -531,7 +531,7 @@ fn serialize_style_css(css: &str) -> String {
 fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool {
     let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -557,7 +557,7 @@ fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -678,13 +678,13 @@ fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) ->
     next
 }
 
-pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
+pub(crate) fn set_style_prop(vm: &mut Vm, handle: &ElementHandle, name: &str, value: &str) {
     let (val, important) = split_important(value);
     set_style_prop_with_priority(vm, handle, name, val, important);
 }
 
 fn set_style_prop_with_priority(
-    vm: &Vm,
+    vm: &mut Vm,
     handle: &ElementHandle,
     name: &str,
     value: &str,

@@ -592,6 +592,7 @@ pub(super) fn layout_text_item(
         width: w,
         height: h,
         baseline,
+        last_baseline: baseline,
         overflow_width: w.max(measured_w),
         overflow_height: h,
         margin_collapsed_top: 0.0,

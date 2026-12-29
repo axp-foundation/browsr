@@ -6,7 +6,7 @@ use ecmar::{EcmaResult, Vm};
 use crate::dom::{NodeKind, SlabDom};
 use crate::engine::CrossAgentMessage;
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::location::record_navigation;
 
 /// Frame that receives the new document.
@@ -223,7 +223,7 @@ pub(crate) fn sandbox_allows(vm: &Vm, doc_id: Option<u32>, token: &str) -> EcmaR
     let mut cur = doc_id;
     while let Some(id) = cur {
         let (parent_doc_id, slot) = with_bridge(vm, |st| st.frame_tree.lookup_parent_and_slot(id))?;
-        let allowed = with_doc_dom(vm, parent_doc_id, |st| {
+        let allowed = read_doc_dom(vm, parent_doc_id, |st| {
             st.dom
                 .get(slot)
                 .and_then(|n| n.attr("sandbox"))

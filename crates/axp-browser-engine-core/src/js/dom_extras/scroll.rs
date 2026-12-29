@@ -15,7 +15,7 @@ use crate::js::ecmar_rt::{
     make_pending_promise, make_resolved_promise, pin_internal_gc_root, set_prop, set_vm_data,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::page_scroll::{doc_scroll, set_doc_scroll};
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 use crate::layout::ScrollArea;
@@ -116,7 +116,7 @@ fn clamp_scroll_axis_signed(val: f64, max_scroll: f64, reversed: bool) -> f64 {
 }
 
 pub(super) fn is_root_scrolling_element(vm: &Vm, handle: &ElementHandle) -> bool {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(doc) = state.dom.get(state.dom.document_slot()) else {
             return false;
         };

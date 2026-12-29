@@ -6,7 +6,7 @@ use crate::css::{ComputedStyle, Display, GridTrack, GridTrackBound, Length, Medi
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::ecmar_rt::get_vm_data;
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 use crate::layout::{LayoutTree, Rect};
 
 use super::computed_style::{ComputedStyleCache, ComputedStyleData};
@@ -211,7 +211,7 @@ fn apply_auto_margin_values(
     (psid, box_bounds, parent_bounds): (u32, Rect, Rect),
     data: &mut ComputedStyleData,
 ) {
-    let parent_insets = with_doc_dom(vm, doc_id, |state| {
+    let parent_insets = read_doc_dom(vm, doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
         if !cache.valid || cache.key.doc_id != doc_id {
             return None;
@@ -344,7 +344,7 @@ fn resolve_padding_cb_width(
     if style.position == Position::Fixed {
         return env.viewport_width;
     }
-    let cb_slot = with_doc_dom(vm, handle.doc_id, |state| {
+    let cb_slot = read_doc_dom(vm, handle.doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
         if !cache.valid || cache.key.doc_id != handle.doc_id {
             return None;
@@ -461,7 +461,7 @@ fn lookup_slot_cb_metrics(
     fallback_bw: f32,
 ) -> ([f32; 4], bool, bool) {
     let bw = fallback_bw.max(0.0);
-    let found = with_doc_dom(vm, doc_id, |state| {
+    let found = read_doc_dom(vm, doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
         if !cache.valid || cache.key.doc_id != doc_id {
             return None;

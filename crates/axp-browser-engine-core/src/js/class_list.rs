@@ -14,7 +14,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 /// Backing reference stored as [`HostData`] on `DOMTokenList` objects.
 #[derive(Clone, Debug)]
@@ -215,7 +215,7 @@ pub(super) fn require_token_list_handle_pub(vm: &Vm, this: JsValue) -> EcmaResul
 fn require_token_list_handle(vm: &Vm, this: JsValue) -> EcmaResult<TokenListHandle> {
     if let Some(tl) = get_this_data::<TokenListHandle>(vm, this) {
         let h = &tl.element;
-        let live = with_doc_dom(vm, h.doc_id, |state| {
+        let live = read_doc_dom(vm, h.doc_id, |state| {
             state.dom.get_checked(h.slot, h.generation).is_some()
         })?;
         if live {
@@ -322,7 +322,7 @@ pub(super) fn read_token_list_attr<R>(
     if let Some(tl) = get_this_data::<TokenListHandle>(vm, this) {
         let h = &tl.element;
         let attr = tl.attr;
-        return with_doc_dom(vm, h.doc_id, |state| {
+        return read_doc_dom(vm, h.doc_id, |state| {
             state
                 .dom
                 .get_checked(h.slot, h.generation)
@@ -331,7 +331,7 @@ pub(super) fn read_token_list_attr<R>(
         .ok_or_else(|| type_error("stale or removed DOM element handle"));
     }
     let handle = require_live_handle(vm, this)?;
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let raw = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -655,7 +655,7 @@ pub(super) fn class_list_snapshot(vm: &Vm, this: JsValue) -> EcmaResult<Vec<Stri
     let tl = require_token_list_handle(vm, this)?;
     let handle = tl.element;
     let attr = tl.attr;
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)

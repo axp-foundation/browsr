@@ -8,7 +8,7 @@ use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, js_bool, js_num, js_str, js_undef, string_of,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 use crate::js::iframe_lifecycle::active_doc_id;
 
 pub(super) use super::interface_protos::{
@@ -203,7 +203,7 @@ fn format_pi_attrs(attrs: &[(String, String)]) -> String {
 
 fn require_pi_data(vm: &Vm, this: JsValue) -> EcmaResult<(ElementHandle, String)> {
     let handle = require_live_handle(vm, this)?;
-    let data = with_doc_dom(vm, handle.doc_id, |state| {
+    let data = read_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         match &node.kind {
             NodeKind::ProcessingInstruction { data, .. } => Some(data.clone()),
@@ -285,7 +285,7 @@ fn pi_toggle_attribute(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
 }
 
 fn read_char_data(vm: &Vm, handle: &ElementHandle) -> EcmaResult<String> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return String::new();
         };
@@ -549,7 +549,7 @@ pub(crate) fn node_prepend(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
 
 fn char_data_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let detached = with_doc_dom(vm, handle.doc_id, |state| {
+    let detached = change_doc_dom(vm, handle.doc_id, |vm, state| {
         let parent = state
             .dom
             .get_checked(handle.slot, handle.generation)

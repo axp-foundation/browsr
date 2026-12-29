@@ -18,7 +18,7 @@ use crate::js::element::{
     ElementHandle, dom_prototypes, element_append_child, make_element_object,
     read_handle_from_value, require_live_handle,
 };
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 use crate::js::observer::element_get_children;
 
 const MAX_TRAVERSAL_NODES: usize = 65_536;
@@ -356,7 +356,7 @@ fn shadow_get_selection(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
 
 fn require_shadow_handle(vm: &Vm, this: JsValue) -> EcmaResult<ElementHandle> {
     let handle = require_live_handle(vm, this)?;
-    let is_shadow = with_doc_dom(vm, handle.doc_id, |state| {
+    let is_shadow = read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -416,7 +416,7 @@ fn shadow_set_text(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&text, max_bytes, "textContent")?;
     let (removed_iframes, parent_connected, existing_children) =
-        with_doc_dom(vm, handle.doc_id, |state| {
+        change_doc_dom(vm, handle.doc_id, |vm, state| {
             let parent_connected =
                 crate::js::dom_bridge::is_node_connected(&state.dom, handle.slot);
             let existing = state
@@ -474,7 +474,7 @@ fn shadow_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
         ));
     };
     let remaining = crate::js::dom_bridge::remaining_dom_node_budget(vm, handle.doc_id)?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = change_doc_dom(vm, handle.doc_id, |vm, state| {
         if total_nodes > remaining {
             return Err(());
         }

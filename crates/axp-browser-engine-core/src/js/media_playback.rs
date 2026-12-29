@@ -18,7 +18,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_with_options;
 use crate::js::focus_forms::resolve_url_attr;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 use crate::js::iframe_store::ChildFrameDoc;
 use crate::js::media_clock::PlayFlags;
 use crate::js::media_ranges::is_http_media_url;
@@ -126,7 +126,7 @@ fn read_facts(state: &DomBridgeState, handle: &ElementHandle) -> Option<MediaFac
 
 /// Read the attributes of `handle`, or fail when it is not a media element any more.
 pub(crate) fn facts_of(vm: &Vm, handle: &ElementHandle) -> EcmaResult<MediaFacts> {
-    with_doc_dom(vm, handle.doc_id, |state| read_facts(state, handle))?
+    read_doc_dom(vm, handle.doc_id, |state| read_facts(state, handle))?
         .ok_or_else(|| type_error("not a live media element"))
 }
 
@@ -143,7 +143,7 @@ fn facts_of_all(vm: &Vm) -> EcmaResult<Vec<MediaFacts>> {
     })?);
     let mut all = Vec::new();
     for doc_id in docs {
-        with_doc_dom(vm, doc_id, |state| {
+        read_doc_dom(vm, doc_id, |state| {
             for node in state.dom.iter_slots() {
                 if node.tag().is_some_and(is_media_tag) {
                     let handle = ElementHandle {
@@ -416,7 +416,7 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
 
 /// Tell the layout the size that the box takes without CSS.
 fn set_natural_size(vm: &Vm, key: MediaKey, size: (u32, u32)) -> EcmaResult<()> {
-    with_doc_dom(vm, key.doc_id, |state| {
+    read_doc_dom(vm, key.doc_id, |state| {
         let changed = state.dom.get_mut(key.slot).is_some_and(|node| {
             node.generation == key.generation && node.natural_size.replace(size) != Some(size)
         });

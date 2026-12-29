@@ -19,7 +19,7 @@ use crate::js::element::{
     require_live_handle,
 };
 use crate::js::html_serialize::children_html;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::attributes::element_get_attributes;
@@ -300,7 +300,7 @@ fn element_set_class_name(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     } else {
         std::borrow::Cow::Owned(crate::js::ecmar_rt::to_dom_string(vm, val_arg)?)
     };
-    crate::js::iframe::with_target_dom_mut(vm, handle.doc_id, |dom, mutated, limits, _| {
+    crate::js::iframe::edit_target_dom(vm, handle.doc_id, |dom, mutated, limits, _| {
         check_string_limit(value_cow.as_ref(), limits.max_string_bytes, "className")?;
         let track_index = !dom.is_index_full_dirty();
         let Some(node) = dom.get_mut(handle.slot) else {
@@ -323,6 +323,7 @@ fn element_set_class_name(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
         *mutated = true;
         Ok(())
     })??;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     Ok(js_undef())
 }
 
@@ -435,7 +436,7 @@ pub(crate) fn element_remove_child(
     let child_val = arg(args, 0);
     let child = read_handle_from_value(vm, child_val)
         .ok_or_else(|| type_error("removeChild requires a DOM node"))?;
-    let removed = with_doc_dom(vm, parent.doc_id, |state| {
+    let removed = change_doc_dom(vm, parent.doc_id, |vm, state| {
         if parent.doc_id != child.doc_id {
             return None;
         }
@@ -536,7 +537,7 @@ fn element_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     )
     .unwrap_or((handle.slot, handle.generation));
     let (removed_iframes, parent_connected, existing_children) =
-        with_doc_dom(vm, handle.doc_id, |state| {
+        read_doc_dom(vm, handle.doc_id, |state| {
             if state.dom.get_checked(target_slot, target_gen).is_none() {
                 return (Vec::new(), false, Vec::new());
             }
@@ -589,6 +590,7 @@ fn element_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
             state.dom_mutated = true;
             (iframes, parent_connected, existing_children)
         })?;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     crate::js::iframe_globals::cleanup_removed_iframes(vm, handle.doc_id, &removed_iframes);
     if !existing_children.is_empty() {
         crate::js::ecmar_rt::detach_subtrees_tree_group(

@@ -10,7 +10,7 @@ use crate::js::dom_extras::sync_scroll_globals;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data};
 use crate::js::element::ElementHandle;
 use crate::js::events_dispatch::dispatch_event_with_options;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 type WindowKey = (Option<u32>, u32);
 type Positions = HashMap<WindowKey, (f32, f32)>;
@@ -123,7 +123,7 @@ pub(crate) fn sync_scroll_positions(vm: &mut Vm) -> EcmaResult<()> {
 
 /// Return whether an element of the document `doc_id` scrolled after its last `scroll` event.
 fn has_moved_elements(vm: &Vm, doc_id: Option<u32>) -> bool {
-    with_doc_dom(vm, doc_id, |state| state.dom.has_moved_elements()).unwrap_or(false)
+    read_doc_dom(vm, doc_id, |state| state.dom.has_moved_elements()).unwrap_or(false)
 }
 
 /// Return whether a document or an element scrolled after its last `scroll` event.

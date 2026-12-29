@@ -11,7 +11,7 @@ use crate::js::ecmar_rt::{
     throw_dom_exception,
 };
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::class_list::{
@@ -135,7 +135,7 @@ pub(super) fn class_list_add_single(
             throw_dom_exception(vm, name, msg)
         });
     }
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err(dom_exception(
                 "HierarchyRequestError",
@@ -161,6 +161,7 @@ pub(super) fn class_list_add_single(
         Ok(true)
     })?;
     drop(token);
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     outcome?;
     Ok(js_undef())
 }
@@ -185,7 +186,7 @@ pub(super) fn class_list_remove_single(
             throw_dom_exception(vm, name, msg)
         });
     }
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err(dom_exception(
                 "HierarchyRequestError",
@@ -213,6 +214,7 @@ pub(super) fn class_list_remove_single(
         Ok(true)
     })?;
     drop(token);
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     outcome?;
     Ok(js_undef())
 }
@@ -243,7 +245,7 @@ pub(super) fn class_list_toggle(
         Some(arg_bool(vm, args, 1))
     };
 
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err(dom_exception(
                 "HierarchyRequestError",
@@ -282,6 +284,7 @@ pub(super) fn class_list_toggle(
         Ok((should_add, true))
     })?;
     drop(token);
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     let (present, _) = outcome?;
     Ok(js_bool(present))
 }

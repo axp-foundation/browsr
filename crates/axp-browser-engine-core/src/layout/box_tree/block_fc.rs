@@ -439,6 +439,7 @@ pub(super) struct BlockChildrenOutput {
     pub(super) collapsed_top: f32,
     pub(super) collapsed_bottom: f32,
     pub(super) baseline: Option<f32>,
+    pub(super) last_baseline: Option<f32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -498,6 +499,11 @@ fn layout_inline_children(
             child.y += content_y0;
         }
     }
+    let bl_off = if style.writing_mode.is_vertical() {
+        content_x0
+    } else {
+        content_y0
+    };
     BlockChildrenOutput {
         content_h: f.height,
         children: f.children,
@@ -505,7 +511,8 @@ fn layout_inline_children(
         inline_fragments: f.inline_fragments,
         collapsed_top: 0.0,
         collapsed_bottom: 0.0,
-        baseline: f.baseline.map(|b| content_y0 + b),
+        baseline: f.baseline.map(|b| bl_off + b),
+        last_baseline: f.last_baseline.map(|b| bl_off + b),
     }
 }
 

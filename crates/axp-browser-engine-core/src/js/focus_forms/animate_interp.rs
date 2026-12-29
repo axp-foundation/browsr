@@ -11,7 +11,7 @@ use crate::css::{
 use crate::js::dom_extras::{camel_to_kebab, set_style_prop};
 use crate::js::ecmar_rt::{get_prop, js_str};
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 
 #[derive(Clone)]
 pub(super) struct Keyframe {
@@ -472,7 +472,7 @@ pub(super) fn parse_options(vm: &mut Vm, val: JsValue) -> AnimationOptions {
 }
 
 fn read_inline_style(vm: &Vm, target: &ElementHandle, prop: &str) -> String {
-    with_doc_dom(vm, target.doc_id, |state| {
+    read_doc_dom(vm, target.doc_id, |state| {
         let node = state.dom.get(target.slot)?;
         if node.generation != target.generation {
             return None;
@@ -729,14 +729,14 @@ pub(super) fn resolve_keyframe_keywords(
     }
 }
 
-pub(super) fn apply_styles(vm: &Vm, target: &ElementHandle, styles: &[(String, String)]) {
+pub(super) fn apply_styles(vm: &mut Vm, target: &ElementHandle, styles: &[(String, String)]) {
     for (prop, value) in styles {
         set_style_prop(vm, target, prop, value);
     }
 }
 
 pub(super) fn restore_inline_styles(
-    vm: &Vm,
+    vm: &mut Vm,
     target: &ElementHandle,
     orig: &HashMap<String, String>,
 ) {

@@ -20,7 +20,7 @@ use crate::js::event_ctors::{
 };
 use crate::js::events_plain::plain_dispatch_event;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::{get_or_create_child_document, with_doc_dom};
+use crate::js::iframe::{get_or_create_child_document, read_doc_dom, with_doc_dom};
 use crate::js::inline_handlers::element_handler;
 use crate::js::window_events::{
     is_window_handle, onerror_args, replace_current_event, window_dispatch_event, window_handle,
@@ -55,7 +55,7 @@ fn collect_ancestors_root_to_parent(
             NO_NODE
         }
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let mut ancestors = Vec::new();
         let mut cur = state
             .dom
@@ -294,7 +294,7 @@ fn is_document_handle(vm: &Vm, handle: &ElementHandle) -> bool {
             .is_none_or(|id| state.child_frames.contains_key(&id))
     })
     .unwrap_or(false)
-        && with_doc_dom(vm, handle.doc_id, |state| {
+        && read_doc_dom(vm, handle.doc_id, |state| {
             state.dom.document_slot() == handle.slot
         })
         .unwrap_or(false)
@@ -324,7 +324,7 @@ fn window_ancestor(
     if event_type == "load" || is_window_handle(top) {
         return Ok(None);
     }
-    let reaches_document = with_doc_dom(vm, top.doc_id, |state| {
+    let reaches_document = read_doc_dom(vm, top.doc_id, |state| {
         state.dom.document_slot() == top.slot
     })?;
     Ok(if reaches_document {
@@ -374,7 +374,7 @@ fn collect_composed_path_nodes(
     composed: bool,
     vm: &Vm,
 ) -> EcmaResult<(Vec<(RawPathNode, usize)>, bool)> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(start) = state.dom.get_checked(handle.slot, handle.generation) else {
             return (Vec::new(), false);
         };

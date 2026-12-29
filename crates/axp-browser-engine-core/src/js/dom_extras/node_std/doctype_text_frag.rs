@@ -10,7 +10,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, make_element_object, require_live_handle, with_live_handle,
 };
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::doc_std::{install_document_std_proto, is_real_element};
@@ -222,7 +222,7 @@ fn fragment_get_element_by_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
     if id.is_empty() {
         return Ok(js_null());
     }
-    let found = with_doc_dom(vm, handle.doc_id, |state| {
+    let found = read_doc_dom(vm, handle.doc_id, |state| {
         let mut stack: Vec<u32> = state
             .dom
             .get_checked(handle.slot, handle.generation)?

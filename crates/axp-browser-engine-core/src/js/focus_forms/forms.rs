@@ -15,7 +15,7 @@ use crate::js::ecmar_rt::{
     get_vm_data_mut, js_bool, js_num, js_str, js_undef, make_resolved_promise,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 #[derive(Default)]
 pub(super) struct FormControlState {
@@ -317,7 +317,7 @@ pub(super) fn collect_descendants(
     root: &ElementHandle,
     mut pred: impl FnMut(&str) -> bool,
 ) -> EcmaResult<Vec<ElementHandle>> {
-    with_doc_dom(vm, root.doc_id, |state| {
+    read_doc_dom(vm, root.doc_id, |state| {
         let mut out = Vec::new();
         let mut stack = vec![root.slot];
         while let Some(slot_idx) = stack.pop() {
@@ -352,7 +352,7 @@ fn form_get_elements(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResul
 }
 
 fn read_img_src(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<String>> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)

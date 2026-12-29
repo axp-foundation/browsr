@@ -23,7 +23,7 @@ use crate::js::element::{ElementHandle, make_element_object, require_live_handle
 use crate::js::fetch_api::global_fetch;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::history::install_history_api;
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 use crate::js::iframe_lifecycle::{drain_unhandled_rejections, with_doc_context};
 use crate::js::location::install_location_api;
 use crate::js::observer::drain_mutation_observers;
@@ -371,7 +371,7 @@ pub(crate) fn document_query_selector_all(
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&selector, max_bytes, "selector")?;
     let handles = if let Some(simple) = classify_simple_selector(&selector) {
-        with_doc_dom(vm, doc_id, |state| {
+        read_doc_dom(vm, doc_id, |state| {
             state
                 .with_dom_index_if_ready(doc_id, |dom, index| {
                     index
@@ -420,7 +420,7 @@ pub(crate) fn element_remove_attribute(
     let name = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&name, max_bytes, "attribute name")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err("cannot remove attribute on document node");
         }
@@ -441,6 +441,7 @@ pub(crate) fn element_remove_attribute(
         }
         Ok(None)
     })?;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     if let Some((attr_name, _prev_val)) =
         outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?
     {

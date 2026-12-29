@@ -103,7 +103,22 @@ pub(crate) fn with_target_dom<R>(
 }
 
 /// Execute `f` mutably against `doc_id`'s [`SlabDom`] without swapping `state.active_doc`.
+///
+/// `f` can change the DOM. The observers hear of it in the next microtask.
 pub(crate) fn with_target_dom_mut<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&mut SlabDom, &mut bool, &JsLimits, bool) -> R,
+) -> EcmaResult<R> {
+    let out = edit_target_dom(vm, doc_id, f)?;
+    crate::js::mutation_observer::report_changes(vm, doc_id);
+    Ok(out)
+}
+
+/// Execute `f` as [`with_target_dom_mut`] does, while the caller still reads script values.
+///
+/// The caller must call `mutation_observer::report_changes` after it.
+pub(crate) fn edit_target_dom<R>(
     vm: &Vm,
     doc_id: Option<u32>,
     f: impl FnOnce(&mut SlabDom, &mut bool, &JsLimits, bool) -> R,
@@ -118,7 +133,37 @@ pub(crate) fn with_target_dom_mut<R>(
 }
 
 /// Execute `f` with `doc_id`'s [`SlabDom`] temporarily swapped into `state.dom`.
+///
+/// `f` can change the DOM. The observers hear of it in the next microtask.
 pub(crate) fn with_doc_dom<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&mut DomBridgeState) -> R,
+) -> EcmaResult<R> {
+    change_doc_dom(vm, doc_id, |_, state| f(state))
+}
+
+/// Execute `f` as [`with_doc_dom`] does. `f` can read script values too.
+pub(crate) fn change_doc_dom<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&Vm, &mut DomBridgeState) -> R,
+) -> EcmaResult<R> {
+    let shared = &*vm;
+    let (out, has_changes) = read_doc_dom(shared, doc_id, |state| {
+        let out = f(shared, state);
+        (out, state.dom.has_new_changes())
+    })?;
+    if has_changes {
+        crate::js::mutation_observer::queue_delivery(vm);
+    }
+    Ok(out)
+}
+
+/// Execute `f`, which only reads the DOM of `doc_id`.
+///
+/// When `f` changes the DOM, the caller must call `mutation_observer::report_changes` after it.
+pub(crate) fn read_doc_dom<R>(
     vm: &Vm,
     doc_id: Option<u32>,
     f: impl FnOnce(&mut DomBridgeState) -> R,
@@ -437,7 +482,7 @@ pub(crate) fn element_get_content_window(
 
 /// Return `true` when the node is in the tree of its document. Only then a frame has a window.
 fn is_connected(vm: &Vm, handle: &ElementHandle) -> EcmaResult<bool> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         crate::js::dom_index::is_connected_to_document(&state.dom, handle.slot)
     })
 }

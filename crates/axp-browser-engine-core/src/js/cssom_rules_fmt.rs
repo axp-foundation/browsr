@@ -1,14 +1,22 @@
 //! Rule block splitting, nested rule formatting, and declaration helpers for CSSOM rules.
 
+use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
+
 use crate::css::{
     is_supported_property, is_valid_custom_property_name, parse_an_plus_b,
     parse_selector_list_strict, validate_property_value,
 };
-
-use super::cssom_nested_helpers::{
-    is_font_face_width_keyword, is_non_neg_pct, normalize_decl_value,
+use crate::js::ecmar_rt::{
+    alloc_array, arg, arg_str, define_method, define_symbol_iterator, get_prop,
+    get_property_with_receiver, install_host_data_object, js_null, js_num, js_undef,
 };
-use super::cssom_sheet::{normalize_escaped_eof, split_top_level_rules, step_css_quote};
+use crate::js::idl_core_ctors::core_iface_proto;
+
+use super::cssom_nested_helpers::normalize_decl_value;
+use super::cssom_rules::{SheetRefData, build_css_rule_obj, wrap_proxy};
+use super::cssom_sheet::{
+    CssStyleSheetData, normalize_escaped_eof, split_top_level_rules, step_css_quote,
+};
 
 /// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
 /// `:nth-last-child(...)` / `:nth-last-of-type(...)` `An+B` expressions in a selector.
@@ -215,9 +223,7 @@ pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
 }
 
 pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String>, Vec<String>) {
-    let mut decls = Vec::new();
-    let mut nested = Vec::new();
-    let mut pending = Vec::new();
+    let (mut decls, mut nested, mut pending) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen_rule = is_group_rule;
     for part in split_top_level_rules(body) {
         if part.contains('{') {
@@ -232,7 +238,7 @@ pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String
             seen_rule = true;
             nested.push(part);
         } else {
-            let trimmed = part.trim_end_matches(';').trim();
+            let trimmed = strip_leading_comments(&part).trim_end_matches(';').trim();
             if !trimmed.is_empty() && trimmed.contains(':') {
                 pending.push(format!("{trimmed};"));
             }
@@ -240,9 +246,9 @@ pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String
     }
     if !pending.is_empty() {
         if seen_rule {
-            let formatted = format_decl_list(&pending.join(" "));
-            if !formatted.is_empty() {
-                nested.push(formatted);
+            let f = format_decl_list(&pending.join(" "));
+            if !f.is_empty() {
+                nested.push(f);
             }
         } else {
             decls.extend(pending);
@@ -284,9 +290,41 @@ pub(super) fn media_condition_from_selector(sel: &str) -> String {
     t.get(6..).map_or_else(String::new, |s| s.trim().to_owned())
 }
 
+pub(super) fn strip_leading_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("/*") {
+            let Some(end) = rest.find("*/") else {
+                return "";
+            };
+            s = &rest[end + 2..];
+        } else {
+            return s;
+        }
+    }
+}
+
 pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[String]) -> String {
+    let clean = strip_leading_comments(selector);
+    let is_at = clean.starts_with('@');
+    format_rule_css_text_ctx(clean, decls, nested, !is_at, is_scope_selector(clean))
+}
+
+fn format_rule_css_text_ctx(
+    selector: &str,
+    decls: &[String],
+    nested: &[String],
+    in_style: bool,
+    in_scope: bool,
+) -> String {
     let is_group = is_group_at_rule_selector(selector);
-    if nested.is_empty() {
+    let items: Vec<String> = nested
+        .iter()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| format_nested_item_ctx(n, in_style, in_scope))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if items.is_empty() {
         if decls.is_empty() {
             return if is_group {
                 format!("{selector} {{\n}}")
@@ -294,12 +332,13 @@ pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[S
                 format!("{selector} {{ }}")
             };
         }
-        if is_group {
-            return format!("{selector} {{\n  {}\n}}", decls.join(" "));
-        }
-        return format!("{selector} {{ {} }}", decls.join(" "));
+        return if is_group {
+            format!("{selector} {{\n  {}\n}}", decls.join(" "))
+        } else {
+            format!("{selector} {{ {} }}", decls.join(" "))
+        };
     }
-    let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
+    let mut lines = Vec::with_capacity(decls.len() + items.len() + 2);
     lines.push(format!("{selector} {{"));
     if is_group {
         if !decls.is_empty() {
@@ -310,8 +349,8 @@ pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[S
             lines.push(format!("  {d}"));
         }
     }
-    for n in nested {
-        lines.push(format!("  {}", format_nested_block(n)));
+    for n in items {
+        lines.push(format!("  {n}"));
     }
     lines.push("}".to_owned());
     lines.join("\n")
@@ -329,14 +368,17 @@ pub(super) fn format_nested_item_ctx(
     let Some((prelude, body, _)) = split_rule_block(css) else {
         return format_decl_list(css);
     };
-    let raw_sel = prelude.trim_end_matches('{').trim();
+    let raw_sel = strip_leading_comments(prelude.trim_end_matches('{')).trim();
     let is_at = raw_sel.starts_with('@');
+    if is_at && (inside_style_rule || inside_scope) && !is_group_at_rule_selector(raw_sel) {
+        return String::new();
+    }
     let sel = if !is_at && inside_style_rule && !inside_scope {
         crate::css::canonicalize_nested_selector(raw_sel)
     } else {
         raw_sel.to_owned()
     };
-    let (decls, nested) = split_body_parts(body);
+    let (decls, nested) = split_body_ordered(body, is_group_at_rule_selector(raw_sel));
     let formatted_decls: Vec<String> = decls
         .iter()
         .map(|d| {
@@ -344,7 +386,14 @@ pub(super) fn format_nested_item_ctx(
             if f.is_empty() { d.clone() } else { f }
         })
         .collect();
-    format_rule_css_text(&sel, &formatted_decls, &nested)
+    let child_in_style = (!is_at) || (inside_style_rule && !is_scope_selector(raw_sel));
+    format_rule_css_text_ctx(
+        &sel,
+        &formatted_decls,
+        &nested,
+        child_in_style,
+        is_scope_selector(raw_sel),
+    )
 }
 
 pub(super) fn strip_nested_blocks(input: &str) -> String {
@@ -462,107 +511,29 @@ pub(super) fn selector_for_rule(
         })
 }
 
-/// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
-pub(super) fn is_font_face_width_desc(name: &str) -> bool {
-    let k = name.trim();
-    k.eq_ignore_ascii_case("font-stretch") || k.eq_ignore_ascii_case("font-width")
-}
+pub(super) use super::cssom_rule_style::{
+    is_font_face_width_desc, read_font_face_width_decl, serialize_font_feature_settings,
+    set_font_face_width_decl,
+};
 
-/// Validate a `@font-face` `font-stretch` / `font-width` descriptor value.
-pub(super) fn is_valid_font_face_width(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.contains(',') {
-        return false;
-    }
-    let toks: Vec<&str> = trimmed.split_ascii_whitespace().collect();
-    match toks.as_slice() {
-        [single] => is_font_face_width_keyword(single) || is_non_neg_pct(single),
-        [a, b] => is_non_neg_pct(a) && is_non_neg_pct(b),
-        _ => false,
-    }
-}
-
-/// Read the effective `@font-face` `font-stretch` / `font-width` descriptor value.
-pub(super) fn read_font_face_width_decl(decls: &str) -> String {
-    decl_entries(decls)
-        .rev()
-        .find(|(k, v)| is_font_face_width_desc(k) && is_valid_font_face_width(v))
-        .map_or_else(String::new, |(_, v)| v.to_owned())
-}
-
-/// Write or remove a `@font-face` `font-stretch` / `font-width` descriptor.
-pub(super) fn set_font_face_width_decl(decls: &str, value: &str) -> Option<String> {
-    let val = value.trim();
-    if !val.is_empty() && !is_valid_font_face_width(val) {
-        return None;
-    }
-    let mut parts: Vec<String> = decl_entries(decls)
-        .filter(|(k, _)| !is_font_face_width_desc(k))
-        .map(|(k, v)| format!("{k}: {v}"))
-        .collect();
-    if !val.is_empty() {
-        parts.push(format!("font-stretch: {val}"));
-    }
-    Some(parts.join("; "))
-}
-
-pub(super) fn serialize_font_feature_settings(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("normal") {
-        return Some("normal".to_owned());
-    }
-    let mut out = Vec::new();
-    for part in trimmed.split(',') {
-        let seg = part.trim();
-        let first = seg.as_bytes().first().copied()?;
-        if first != b'"' && first != b'\'' {
-            return None;
-        }
-        let close = seg[1..].find(first as char)? + 1;
-        let tag = &seg[1..close];
-        if tag.len() != 4 || !tag.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-            return None;
-        }
-        let rest = seg[close + 1..].trim();
-        if rest.is_empty() || rest.eq_ignore_ascii_case("on") {
-            out.push(format!("\"{tag}\""));
-        } else if rest.eq_ignore_ascii_case("off") {
-            out.push(format!("\"{tag}\" 0"));
-        } else if let Ok(n) = rest.parse::<u32>() {
-            out.push(if n == 1 {
-                format!("\"{tag}\"")
-            } else {
-                format!("\"{tag}\" {n}")
-            });
-        } else {
-            return None;
-        }
-    }
-    (!out.is_empty()).then(|| out.join(", "))
-}
-
-fn rule_at(
-    vm: &mut ecmar::Vm,
-    sheet: ecmar::Handle,
-    idx: usize,
-    missing: ecmar::JsValue,
-) -> ecmar::EcmaResult<ecmar::JsValue> {
+fn rule_at(vm: &mut Vm, sheet: Handle, idx: usize, missing: JsValue) -> EcmaResult<JsValue> {
     let (cached, text) = {
-        let Some(d) = vm.host_data::<super::cssom_sheet::CssStyleSheetData>(sheet) else {
+        let Some(d) = vm.host_data::<CssStyleSheetData>(sheet) else {
             return Ok(missing);
         };
-        let c = d.rule_objects.get(idx).copied().flatten();
-        let t = d.rules.get(idx).cloned();
-        (c, t)
+        (
+            d.rule_objects.get(idx).copied().flatten(),
+            d.rules.get(idx).cloned(),
+        )
     };
     if let Some(h) = cached {
-        return Ok(ecmar::JsValue::from_handle(h));
+        return Ok(JsValue::from_handle(h));
     }
     let Some(t) = text else {
         return Ok(missing);
     };
-    let h = super::cssom_rules::build_css_rule_obj(vm, sheet, idx, &t)?;
-    if let Some(d) = vm.host_data_mut::<super::cssom_sheet::CssStyleSheetData>(sheet) {
+    let h = build_css_rule_obj(vm, sheet, idx, &t)?;
+    if let Some(d) = vm.host_data_mut::<CssStyleSheetData>(sheet) {
         if d.rule_objects.len() < d.rules.len() {
             d.rule_objects.resize(d.rules.len(), None);
         }
@@ -570,22 +541,11 @@ fn rule_at(
             *slot = Some(h);
         }
     }
-    Ok(ecmar::JsValue::from_handle(h))
+    Ok(JsValue::from_handle(h))
 }
 
 /// Build a live `CSSRuleList` proxy backed by `sheet`.
-pub(super) fn build_css_rule_list_proxy(
-    vm: &mut ecmar::Vm,
-    sheet: ecmar::Handle,
-) -> ecmar::EcmaResult<ecmar::Handle> {
-    use super::cssom_rules::{SheetRefData, read_ref_data, wrap_proxy};
-    use super::cssom_sheet::CssStyleSheetData;
-    use crate::js::ecmar_rt::{
-        alloc_array, arg, define_method, define_symbol_iterator, install_host_data_object, js_null,
-        js_undef,
-    };
-    use crate::js::idl_core_ctors::core_iface_proto;
-
+pub(super) fn build_css_rule_list_proxy(vm: &mut Vm, sheet: Handle) -> EcmaResult<Handle> {
     let proto = core_iface_proto(vm, "CSSRuleList").or_else(|| vm.object_proto());
     let data = SheetRefData {
         sheet,
@@ -626,32 +586,22 @@ pub(super) fn build_css_rule_list_proxy(
                 vals.push(rule_at(vm, d.sheet, i, js_undef())?);
             }
             let arr = alloc_array(vm, vals)?;
-            if let Ok(iter_fn) = vm.get_property(ecmar::JsValue::from_handle(arr), "values") {
-                return vm.call_value(iter_fn, ecmar::JsValue::from_handle(arr), &[]);
+            if let Ok(iter_fn) = vm.get_property(JsValue::from_handle(arr), "values") {
+                return vm.call_value(iter_fn, JsValue::from_handle(arr), &[]);
             }
-            Ok(ecmar::JsValue::from_handle(arr))
+            Ok(JsValue::from_handle(arr))
         }),
     )?;
     wrap_proxy(vm, target, rule_list_proxy_get, None)
 }
 
-fn rule_list_proxy_get(
-    vm: &mut ecmar::Vm,
-    _this: ecmar::JsValue,
-    args: &[ecmar::JsValue],
-) -> ecmar::EcmaResult<ecmar::JsValue> {
-    use super::cssom_rules::read_ref_data;
-    use super::cssom_sheet::CssStyleSheetData;
-    use crate::js::ecmar_rt::{
-        arg, arg_str, get_prop, get_property_with_receiver, js_num, js_undef,
-    };
-
+fn rule_list_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = arg(args, 0);
     let Some(tobj) = target.as_handle() else {
         return Ok(js_undef());
     };
     if let Some(h) = arg(args, 1).as_handle()
-        && h.kind() == ecmar::HeapKind::Symbol
+        && h.kind() == HeapKind::Symbol
         && let Some(sym) = vm.heap.symbol(h)
     {
         let receiver = args.get(2).copied().unwrap_or(target);
@@ -722,31 +672,57 @@ pub(super) fn is_scope_selector(sel: &str) -> bool {
 }
 
 pub(super) fn read_nested_list_at(rule: &str, nested_idx: Option<usize>) -> Vec<String> {
+    read_nested_list_ctx(rule, nested_idx, false)
+}
+
+fn read_nested_list_ctx(rule: &str, nested_idx: Option<usize>, in_style: bool) -> Vec<String> {
     let Some((prelude, body, _)) = split_rule_block(rule) else {
         return Vec::new();
     };
-    let sel = prelude.trim_end_matches('{').trim();
+    let sel = strip_leading_comments(prelude.trim_end_matches('{')).trim();
     let is_style = !sel.is_empty() && !sel.starts_with('@');
+    let child_in_style = is_style || in_style;
     let (_, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
-    if is_style {
+    if child_in_style {
         nested.retain(|item| {
             if !item.contains('{') {
                 return true;
             }
-            let item_sel = extract_selector_text(item);
+            let item_sel = strip_leading_comments(extract_selector_text(item));
             if item_sel.starts_with('@') {
-                return true;
+                return is_group_at_rule_selector(item_sel);
             }
             crate::css::is_valid_nested_style_selector(item_sel)
         });
     }
     if let Some(ni) = nested_idx {
-        let Some(sub) = nested.get(ni) else {
-            return Vec::new();
-        };
-        return read_nested_list_at(sub, None);
+        return nested.get(ni).map_or_else(Vec::new, |sub| {
+            read_nested_list_ctx(sub, None, child_in_style)
+        });
     }
     nested
+}
+
+pub(super) fn read_ref_data(vm: &Vm, val: JsValue) -> Option<super::cssom_rules::SheetRefData> {
+    vm.host_data::<super::cssom_rules::SheetRefData>(crate::js::element::unwrap_proxy_target(
+        vm,
+        val.as_handle()?,
+    ))
+    .copied()
+}
+
+pub(super) fn read_rule_decls(vm: &Vm, d: super::cssom_rules::SheetRefData) -> String {
+    vm.host_data::<CssStyleSheetData>(d.sheet)
+        .and_then(|s| {
+            Some(super::cssom_nested_helpers::read_rule_nested_decls(
+                s,
+                d.rule_idx?,
+                d.kf_idx,
+                d.nested_idx,
+                d.sub_nested_idx,
+            ))
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn read_effective_nested_list(rule: &str, nested_idx: Option<usize>) -> Vec<String> {
@@ -881,6 +857,25 @@ mod tests {
         assert_eq!(get_decl(r"--foo:1foo\", "--foo"), "1foo\u{FFFD}");
         assert_eq!(get_decl(r"--foo:url(foo\", "--foo"), "url(foo\u{FFFD})");
         assert_eq!(get_decl(r#"--foo:"foo\"#, "--foo"), r#""foo""#);
+    }
+
+    #[test]
+    fn omits_empty_nested_declarations_and_invalid_inner_at_rules() {
+        assert_eq!(
+            format_rule_css_text(
+                ".a",
+                &[],
+                &["& { }".to_owned(), String::new(), "& { }".to_owned()]
+            ),
+            ".a {\n  & { }\n  & { }\n}"
+        );
+        let invalid = "div {\n  /* c */\n  @font-face { &.a { font-size: 10px; } }\n  @media screen { &.a { color: red; } /* c */ @font-face { &.a { font-size: 10px; } } }\n}";
+        assert_eq!(
+            format_nested_block(invalid),
+            "div {\n  @media screen {\n  &.a { color: red; }\n}\n}"
+        );
+        assert_eq!(read_nested_list_at(invalid, None).len(), 1);
+        assert_eq!(read_nested_list_at(invalid, Some(0)).len(), 1);
     }
 
     #[test]

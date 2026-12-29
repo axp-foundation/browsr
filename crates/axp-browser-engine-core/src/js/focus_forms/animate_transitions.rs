@@ -24,7 +24,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::event_ctors::build_event_object;
 use crate::js::events_dispatch::element_dispatch_event;
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 
 use super::animate::{active_web_animations, active_web_animations_for_element};
 
@@ -150,7 +150,7 @@ fn dispatch_transition_end(
 
 /// Note that the animated style of `target` changed.
 fn mark_target_dirty(vm: &Vm, target: &ElementHandle) {
-    let _ = with_doc_dom(vm, target.doc_id, |state| {
+    let _ = read_doc_dom(vm, target.doc_id, |state| {
         state.dom.bump_mutation_epoch();
         state.dom.mark_style_dirty(target.slot);
     });

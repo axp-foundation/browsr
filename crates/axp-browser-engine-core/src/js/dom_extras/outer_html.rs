@@ -7,7 +7,7 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{arg, arg_str, dom_exception, js_null, js_str, js_undef, to_dom_string};
 use crate::js::element::{ElementHandle, reclaim_unwrapped_subtrees, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 
 pub(super) fn element_get_outer_html(
     vm: &mut Vm,
@@ -40,7 +40,7 @@ pub(super) fn element_set_outer_html(
     check_string_limit(&html, max_bytes, "outerHTML")?;
     let is_empty = html.is_empty();
     let is_plain_text = !is_empty && !html.contains('<') && !html.contains('&');
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = change_doc_dom(vm, handle.doc_id, |vm, state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return Ok((Vec::new(), Vec::new(), NO_NODE, false));
         };
@@ -133,7 +133,7 @@ pub(super) fn element_set_outer_text(
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     let text = to_dom_string(vm, arg(args, 0))?;
     check_string_limit(&text, max_bytes, "outerText")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = change_doc_dom(vm, handle.doc_id, |vm, state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return Err("This element has no parent node.");
         };
@@ -238,7 +238,7 @@ pub(super) fn element_set_node_value(
 }
 
 pub(super) fn element_is_hidden_or_detached(vm: &Vm, handle: &ElementHandle) -> bool {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return true;
         };

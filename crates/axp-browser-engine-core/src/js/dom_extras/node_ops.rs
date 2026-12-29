@@ -13,7 +13,9 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
-use crate::js::iframe::{ChildFrameDoc, child_window_store_mut, read_doc_id, with_doc_dom};
+use crate::js::iframe::{
+    ChildFrameDoc, child_window_store_mut, read_doc_dom, read_doc_id, with_doc_dom,
+};
 use crate::js::web_apis::{arg_str_cow, find_first_matching, string_args};
 
 const MAX_CLONE_DEPTH: usize = 64;
@@ -550,7 +552,7 @@ pub(super) fn el_insert_adjacent_html(
     let args = &string_args(vm, args, &[1])?;
     let html = arg_str_cow(vm, args, 1);
     check_string_limit(&html, max_bytes, "insertAdjacentHTML")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |st| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |st| {
         let Some(node) = st.dom.get_checked(handle.slot, handle.generation) else {
             return Ok(());
         };
@@ -610,6 +612,7 @@ pub(super) fn el_insert_adjacent_html(
         st.dom_mutated = true;
         Ok(())
     })?;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     outcome.map_err(|name| throw_dom_exception(vm, name, "The element has no parent."))?;
     Ok(js_undef())
 }
@@ -638,7 +641,7 @@ pub(super) fn el_insert_adjacent_text(
     let args = &string_args(vm, args, &[1])?;
     let data = arg_str_cow(vm, args, 1);
     check_string_limit(&data, max_bytes, "insertAdjacentText")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |st| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |st| {
         let Some(node) = st.dom.get_checked(handle.slot, handle.generation) else {
             return Ok(());
         };
@@ -667,6 +670,7 @@ pub(super) fn el_insert_adjacent_text(
         st.dom_mutated = true;
         Ok(())
     })?;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?;
     Ok(js_undef())
 }

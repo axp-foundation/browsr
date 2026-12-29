@@ -17,7 +17,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, read_element_handle};
 use crate::js::events::is_callable;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 /// Compiled handlers kept per realm set. The cache empties when it reaches this size.
 const MAX_COMPILED_HANDLERS: usize = 1_024;
@@ -212,7 +212,7 @@ pub(super) fn element_handler(
 
 fn window_handler_target(vm: &Vm, handle: &ElementHandle, name: &str) -> Option<Handle> {
     let on_window = WINDOW_HANDLERS.contains(&name)
-        && with_doc_dom(vm, handle.doc_id, |state| {
+        && read_doc_dom(vm, handle.doc_id, |state| {
             state
                 .dom
                 .get_checked(handle.slot, handle.generation)

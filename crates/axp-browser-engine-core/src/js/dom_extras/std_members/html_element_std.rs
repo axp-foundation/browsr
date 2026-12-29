@@ -15,7 +15,7 @@ use crate::js::ecmar_rt::{
     throw_dom_exception,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, with_doc_dom};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -166,7 +166,7 @@ fn el_get_popover(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<J
 fn el_set_popover(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let h = require_live_handle(vm, this)?;
     let raw = arg(args, 0);
-    with_doc_dom(vm, h.doc_id, |state| {
+    change_doc_dom(vm, h.doc_id, |vm, state| {
         if let Some(n) = state.dom.get_mut(h.slot)
             && n.generation == h.generation
         {

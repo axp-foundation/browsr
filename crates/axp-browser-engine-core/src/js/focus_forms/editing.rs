@@ -17,7 +17,7 @@ use crate::field_undo::FieldState;
 use crate::js::dom_ranges::RangeInner;
 use crate::js::ecmar_rt::{arg_str, js_bool};
 use crate::js::element::ElementHandle;
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 use crate::js::rich_edit::{
     EditCommand, command_named, cut_selection, exec_edit, fire_field_input, is_edit_command,
     is_enabled,
@@ -50,7 +50,7 @@ fn is_dom_range_editable(vm: &Vm, inner: &RangeInner) -> EcmaResult<bool> {
     let Some(ref container) = inner.start_container else {
         return Ok(false);
     };
-    with_doc_dom(vm, container.doc_id, |state| {
+    read_doc_dom(vm, container.doc_id, |state| {
         state
             .dom
             .get_checked(container.slot, container.generation)

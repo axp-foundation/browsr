@@ -404,6 +404,7 @@ pub(super) fn finalize_block_fragment(
         width: border_box_w,
         height: border_box_h,
         baseline: out.baseline,
+        last_baseline: out.last_baseline,
         overflow_width: overflow_w,
         overflow_height: overflow_h,
         margin_collapsed_top: out.collapsed_top,

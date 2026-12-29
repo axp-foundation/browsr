@@ -5,7 +5,7 @@ use ecmar::{EcmaResult, JsValue, Vm};
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::notify_ranges_remove;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 const MAX_IMPORT_DEPTH: usize = 64;
 
@@ -157,7 +157,7 @@ pub(crate) fn notify_removed_ranges(
     removed_list: Vec<(u32, u32, usize)>,
 ) {
     if !removed_list.is_empty() {
-        let _ = with_doc_dom(vm, parent.doc_id, |state| {
+        let _ = read_doc_dom(vm, parent.doc_id, |state| {
             for (rem_slot, rem_parent, rem_idx) in removed_list {
                 notify_ranges_remove(vm, &state.dom, parent.doc_id, rem_slot, rem_parent, rem_idx);
             }

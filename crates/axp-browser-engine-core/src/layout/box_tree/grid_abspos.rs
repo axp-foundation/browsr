@@ -597,6 +597,149 @@ pub(super) fn taffy_child_constraint_space(
     }
 }
 
+/// Resolve direct out-of-flow children for a flex or grid container.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_flex_grid_direct_oof(
+    is_grid: bool,
+    tree: &BoxTree,
+    root_id: BoxId,
+    styles: &StyleMap,
+    container_edges: BoxEdgesResolved,
+    rw: f32,
+    rh: f32,
+    edges: BoxEdgesResolved,
+    viewport: crate::layout::Viewport,
+    fonts: super::block_fc::FontContext<'_>,
+    memo: &mut LayoutMemo,
+    direct_oof: &mut Vec<OutOfFlowEntry>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+) {
+    if is_grid {
+        resolve_grid_direct_oof(tree, root_id, styles, rw, rh, edges, direct_oof, parent_oof);
+    } else {
+        apply_flex_oof_static_positions(
+            tree,
+            root_id,
+            styles,
+            container_edges,
+            rw,
+            rh,
+            viewport,
+            fonts,
+            memo,
+            direct_oof,
+        );
+        parent_oof.append(direct_oof);
+    }
+}
+
+/// Build `taffy::LayoutInput` for a flex or grid container node.
+pub(super) fn build_flex_grid_layout_inputs(
+    run_mode: taffy::RunMode,
+    known_w: Option<f32>,
+    known_h: Option<f32>,
+    space: ConstraintSpace,
+) -> taffy::LayoutInput {
+    taffy::LayoutInput {
+        run_mode,
+        sizing_mode: taffy::SizingMode::InherentSize,
+        axis: taffy::RequestedAxis::Both,
+        known_dimensions: taffy::Size {
+            width: known_w,
+            height: known_h,
+        },
+        known_dimensions_are_definite: taffy::Size {
+            width: known_w.is_some(),
+            height: known_h.is_some(),
+        },
+        parent_size: taffy::Size {
+            width: space.pct_base_width,
+            height: space.pct_base_height,
+        },
+        available_space: taffy::Size {
+            width: crate::layout::taffy_tracks::available_to_taffy(space.available_width),
+            height: crate::layout::taffy_tracks::available_to_taffy(space.available_height),
+        },
+        vertical_margins_are_collapsible: taffy::Line::FALSE,
+    }
+}
+
+/// Run post-layout baseline alignment and resolve `(first, last)` baselines for flex/grid.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_flex_grid_post_layout_baselines(
+    is_grid: bool,
+    tree: &BoxTree,
+    root_id: BoxId,
+    styles: &StyleMap,
+    root_style: &taffy::Style,
+    root_writing_mode: crate::css::WritingMode,
+    container_edges: BoxEdgesResolved,
+    base_space: ConstraintSpace,
+    is_auto_w: bool,
+    is_vertical_grid: bool,
+    fonts: super::block_fc::FontContext<'_>,
+    memo: &mut LayoutMemo,
+    children: &mut [super::fc::PlacedChild],
+    detailed_grid_info: Option<&taffy::DetailedGridInfo>,
+    child_styles: &[taffy::Style],
+    root_size: &mut taffy::Size<f32>,
+    overflow_w: f32,
+    overflow_h: f32,
+    baselines: taffy::Baselines,
+) -> (f32, f32, Option<f32>, Option<f32>) {
+    if is_grid {
+        let ds = ComputedStyle::default();
+        let cs = tree.box_style_of(root_id, styles, &ds);
+        let bl_ctx = super::grid_baseline::GridBaselineContext {
+            tree,
+            styles,
+            container_style: cs,
+            root_style,
+            root_writing_mode,
+            container_edges,
+            space: base_space,
+            is_auto_w,
+            is_vertical_grid,
+        };
+        let (ow, oh) = super::grid_baseline::apply_grid_baseline_alignment(
+            &bl_ctx,
+            fonts,
+            memo,
+            children,
+            detailed_grid_info,
+            child_styles,
+            root_size,
+            overflow_w,
+            overflow_h,
+        );
+        let fb = crate::layout::taffy_tracks::resolve_grid_first_baseline(
+            children,
+            detailed_grid_info,
+            child_styles,
+            root_style.align_items,
+            root_size.height,
+            container_edges.margin[2],
+            is_vertical_grid,
+            baselines.first,
+        );
+        (ow, oh, fb, baselines.last)
+    } else {
+        let (ow, oh) = super::flex_baseline::apply_flex_baseline_alignment(
+            tree,
+            root_id,
+            styles,
+            container_edges,
+            base_space,
+            children,
+            *root_size,
+            overflow_w,
+            overflow_h,
+        );
+        let (fb, lb) = super::flex_baseline::resolve_flex_baselines(children, baselines);
+        (ow, oh, fb, lb)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::css::compute_styles;

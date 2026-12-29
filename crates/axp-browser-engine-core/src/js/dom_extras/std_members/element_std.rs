@@ -20,7 +20,7 @@ use crate::js::element::{
     require_live_handle,
 };
 use crate::js::html_serialize::children_html;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
@@ -119,7 +119,7 @@ fn el_set_slot(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
     let args = &string_args(vm, args, &[0])?;
     let val = arg_str_cow(vm, args, 0);
     check_string_limit(&val, max_bytes, "slot")?;
-    with_doc_dom(vm, h.doc_id, |state| {
+    read_doc_dom(vm, h.doc_id, |state| {
         if let Some(n) = state.dom.get_mut(h.slot)
             && n.generation == h.generation
         {
@@ -127,6 +127,7 @@ fn el_set_slot(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
             state.dom_mutated = true;
         }
     })?;
+    crate::js::mutation_observer::report_changes(vm, h.doc_id);
     Ok(js_undef())
 }
 
@@ -160,7 +161,7 @@ fn el_get_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
     let ns_filter = normalize_ns_arg(vm, arg(args, 0));
     let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
-    let found = with_doc_dom(vm, h.doc_id, |state| {
+    let found = read_doc_dom(vm, h.doc_id, |state| {
         let node = state.dom.get_checked(h.slot, h.generation)?;
         let idx = match_attr_ns(vm, &h, &node.attrs, ns_filter.as_deref(), &local_name)?;
         node.attrs.get(idx).map(|(_, v)| v.clone())
@@ -176,7 +177,7 @@ fn el_has_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
     let ns_filter = normalize_ns_arg(vm, arg(args, 0));
     let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
-    let has = with_doc_dom(vm, h.doc_id, |state| {
+    let has = read_doc_dom(vm, h.doc_id, |state| {
         state
             .dom
             .get_checked(h.slot, h.generation)
@@ -191,8 +192,8 @@ fn el_remove_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     let h = require_live_handle(vm, this)?;
     let ns_filter = normalize_ns_arg(vm, arg(args, 0));
     let args = &string_args(vm, args, &[1])?;
-    let local_name = arg_str_cow(vm, args, 1);
-    let removed_key = with_doc_dom(vm, h.doc_id, |state| {
+    let local_name = arg_str(vm, args, 1);
+    let removed_key = change_doc_dom(vm, h.doc_id, |vm, state| {
         let node = state.dom.get_checked(h.slot, h.generation)?;
         let idx = match_attr_ns(vm, &h, &node.attrs, ns_filter.as_deref(), &local_name)?;
         let (k, old) = node.attrs.get(idx)?.clone();

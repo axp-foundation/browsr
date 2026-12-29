@@ -16,7 +16,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::events::dispatch_event_with_options;
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 use crate::js::web_apis::find_first_matching;
 
 /// Per-document focus state stored in `Vm` host state.
@@ -369,7 +369,7 @@ fn active_in_tree(vm: &Vm, doc_id: Option<u32>, scope: u32) -> EcmaResult<Option
     let Some(active) = active_element_for_doc(vm, doc_id) else {
         return Ok(None);
     };
-    with_doc_dom(vm, doc_id, |state| {
+    read_doc_dom(vm, doc_id, |state| {
         let dom = &state.dom;
         dom.get_checked(active.slot, active.generation)?;
         if !dom.is_connected(active.slot) {

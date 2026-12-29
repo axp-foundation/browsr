@@ -16,7 +16,7 @@ use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::layout::{
     CachedBoxTree, FragmentBoxGeom, LayoutTree, PlacedChild, Viewport, fragment_to_layout_tree,
     query_fragment_geometry,
@@ -241,7 +241,7 @@ pub(crate) fn lookup_active_image(
 pub(crate) fn main_document_has_pending_images(vm: &Vm) -> EcmaResult<bool> {
     let base_url = with_bridge(vm, |s| s.base_url.clone()).ok().flatten();
     let cache = get_vm_data::<ActiveImages>(vm).map(|i| Arc::clone(&i.cache));
-    with_doc_dom(vm, None, |state| {
+    read_doc_dom(vm, None, |state| {
         state.dom.iter_slots().any(|slot| {
             if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")) {
                 return false;
@@ -501,7 +501,7 @@ impl LayoutQueryCtx {
         {
             return Ok(None);
         }
-        with_doc_dom(vm, doc_id, |state| {
+        read_doc_dom(vm, doc_id, |state| {
             let res_epoch = if doc_id.is_none() {
                 state.layout_resources.resource_epoch
             } else {

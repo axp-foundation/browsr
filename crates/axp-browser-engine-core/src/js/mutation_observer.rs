@@ -16,7 +16,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::iframe_lifecycle::call_in_doc;
 use crate::js::observer::is_callable;
 
@@ -58,6 +58,10 @@ pub(crate) struct ObserverEntry {
 pub(crate) struct ObserverStore {
     pub(crate) entries: Vec<ObserverEntry>,
     gc_root: Option<Handle>,
+    /// Function that calls the observers in a microtask.
+    deliver: Option<Handle>,
+    /// The microtask waits to run.
+    is_queued: bool,
 }
 
 /// `MutationObserver.prototype` of a realm.
@@ -327,7 +331,7 @@ fn watch_doc(vm: &Vm, doc_id: Option<u32>) {
                 .collect()
         })
         .unwrap_or_default();
-    let _ = with_doc_dom(vm, doc_id, |state| state.dom.watch_changes(watched));
+    let _ = read_doc_dom(vm, doc_id, |state| state.dom.watch_changes(watched));
 }
 
 /// Return the record of `change` for an observer with `targets`.
@@ -485,6 +489,51 @@ fn build_records(vm: &mut Vm, records: Vec<Record>) -> EcmaResult<JsValue> {
     array
 }
 
+/// Queue the microtask that calls the observers when the DOM of `doc_id` has new changes.
+pub(crate) fn report_changes(vm: &mut Vm, doc_id: Option<u32>) {
+    let is_empty = |store: &ObserverStore| store.entries.is_empty() || store.is_queued;
+    if get_vm_data::<ObserverStore>(vm).is_none_or(is_empty) {
+        return;
+    }
+    if read_doc_dom(vm, doc_id, |state| state.dom.has_new_changes()).unwrap_or(false) {
+        queue_delivery(vm);
+    }
+}
+
+/// Queue the microtask that calls the observers, unless it waits already.
+pub(crate) fn queue_delivery(vm: &mut Vm) {
+    let Some(store) = get_vm_data_mut::<ObserverStore>(vm) else {
+        return;
+    };
+    if store.is_queued || store.entries.is_empty() {
+        return;
+    }
+    let known = store.deliver;
+    let Some(deliver) = known.or_else(|| {
+        let function = vm.alloc_host_method(Box::new(deliver_records)).ok()?;
+        let function = function.as_handle()?;
+        pin_internal_gc_root(vm, function);
+        Some(function)
+    }) else {
+        return;
+    };
+    if let Some(store) = get_vm_data_mut::<ObserverStore>(vm) {
+        store.deliver = Some(deliver);
+        store.is_queued = true;
+    }
+    vm.enqueue_microtask(JsValue::from_handle(deliver));
+}
+
+fn deliver_records(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    // Observers can run other microtasks, and those can change the DOM again.
+    if let Some(store) = get_vm_data_mut::<ObserverStore>(vm) {
+        store.is_queued = false;
+    }
+    // The end of the task reports the records that this microtask leaves.
+    let _ = drain_mutation_observers(vm, None);
+    Ok(js_undef())
+}
+
 /// Call the observers that have records, up to `max_observer_drains` times.
 pub(crate) fn drain_mutation_observers(
     vm: &mut Vm,
@@ -551,6 +600,59 @@ mod tests {
         eval("$('log').textContent = out.join('; ')");
         let log = dom.iter_slots().find(|n| n.attr("id") == Some("log"));
         dom.text_content(log.expect("log").slot_index)
+    }
+
+    #[test]
+    fn the_records_come_in_the_order_of_the_microtasks() {
+        // Each kind of change queues the observer at its place between the promises.
+        let changes = [
+            "t.style.height = '9px'",
+            "t.style.cssText = 'height: 9px'",
+            "t.setAttribute('title', 'x')",
+            "t.removeAttribute('lang')",
+            "t.classList.add('x')",
+            "t.dataset.x = '1'",
+            "t.id = 'other'",
+            "t.slot = 'x'",
+            "t.popover = 'auto'",
+            "t.textContent = 'x'",
+            "t.innerHTML = '<b>x</b>'",
+            "t.append('x')",
+            "t.firstChild.data = 'x'",
+            "t.firstChild.remove()",
+            "t.insertAdjacentHTML('beforeend', '<b>x</b>')",
+            "t.insertAdjacentText('beforeend', 'x')",
+        ];
+        for change in changes {
+            let script = format!(
+                "const t = $('t'), all = {{subtree: true, childList: true, attributes: true,
+                   characterData: true}};
+                 new MutationObserver(() => out.push('seen')).observe(t, all);
+                 Promise.resolve().then(() => {{ out.push(1);
+                   Promise.resolve().then(() => out.push(3)); }});
+                 {change};
+                 Promise.resolve().then(() => out.push(2));"
+            );
+            let log = run("<p id=t lang=en>text</p>", &script);
+            assert_eq!(log, "1; seen; 2; 3", "{change}");
+        }
+    }
+
+    #[test]
+    fn a_change_in_a_promise_is_seen_before_the_next_promise() {
+        let log = run(
+            "<p id=t></p>",
+            "let seen = 0;
+             const t = $('t');
+             new MutationObserver(() => { seen += 1; }).observe(t, {attributes: true});
+             t.style.height = '100px';
+             Promise.resolve().then(() => {
+               out.push(seen);
+               t.style.cssText = 'height:100px';
+               Promise.resolve().then(() => out.push(seen));
+             });",
+        );
+        assert_eq!(log, "1; 2");
     }
 
     #[test]

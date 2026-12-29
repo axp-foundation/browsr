@@ -21,7 +21,7 @@ use crate::js::events::{
 use crate::js::focus_forms::{
     collect_listed_form_controls, commit_user_edit, form_reset, radio_group, set_checkedness,
 };
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::location::{
     compute_next_href, is_hash_only_change, navigate_to_fragment, validate_script_navigation_url,
 };
@@ -412,7 +412,7 @@ fn labeled_control(vm: &Vm, label: &ElementHandle) -> EcmaResult<Option<ElementH
                 .attr("type")
                 .is_some_and(|t| is_tag(n, "input") && t.eq_ignore_ascii_case("hidden"))
     };
-    with_doc_dom(vm, label.doc_id, |st| {
+    read_doc_dom(vm, label.doc_id, |st| {
         let node = st.dom.get(label.slot)?;
         let found = if let Some(id) = node.attr("for") {
             st.dom.iter_slots().find(|n| {

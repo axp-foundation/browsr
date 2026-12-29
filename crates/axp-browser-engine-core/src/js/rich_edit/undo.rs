@@ -9,7 +9,7 @@ use crate::dom_changes::{ChangeKind, DomChange, NodeId};
 use crate::js::dom_ranges::RangeInner;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data};
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, with_doc_dom};
 
 use super::tree::children;
 
@@ -92,7 +92,7 @@ fn free_removed_nodes(vm: &mut Vm, step: &Step) {
         _ => [].iter().chain(&[]).copied(),
     });
     let nodes: Vec<NodeId> = nodes.collect();
-    let _ = with_doc_dom(vm, doc_id, |state| {
+    let _ = change_doc_dom(vm, doc_id, |vm, state| {
         let mut roots: Vec<u32> = nodes
             .iter()
             .filter(|(slot, generation)| {

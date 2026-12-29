@@ -16,7 +16,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
-use crate::js::iframe::{DocumentHandle, with_doc_dom};
+use crate::js::iframe::{DocumentHandle, read_doc_dom, with_doc_dom};
 
 pub(super) const MAX_WALKER_STEPS: usize = 65_536;
 pub(super) const MAX_ANCESTOR_HOPS: usize = 512;
@@ -169,7 +169,7 @@ pub(super) fn read_node_or_doc_handle(vm: &Vm, val: JsValue) -> Option<ElementHa
         return Some(h);
     }
     let doc_id = get_this_data::<DocumentHandle>(vm, val)?.doc_id;
-    with_doc_dom(vm, doc_id, |state| {
+    read_doc_dom(vm, doc_id, |state| {
         let slot = state.dom.document_slot();
         let generation = state.dom.get(slot).map_or(0, |n| n.generation);
         ElementHandle {
@@ -203,7 +203,7 @@ fn next_sibling_or_climb(
         if cursor == *root {
             return Ok(None);
         }
-        let step = with_doc_dom(vm, cursor.doc_id, |state| {
+        let step = read_doc_dom(vm, cursor.doc_id, |state| {
             let parent = state.dom.get(cursor.slot)?.parent;
             if parent == NO_NODE {
                 return None;
@@ -276,7 +276,7 @@ fn node_edge_child(
     node: &ElementHandle,
     first: bool,
 ) -> EcmaResult<Option<ElementHandle>> {
-    with_doc_dom(vm, node.doc_id, |state| {
+    read_doc_dom(vm, node.doc_id, |state| {
         let children = &state.dom.get(node.slot)?.children;
         let c = if first {
             children.first().copied()?
@@ -293,7 +293,7 @@ fn node_edge_child(
 }
 
 fn node_prev_sibling(vm: &Vm, node: &ElementHandle) -> EcmaResult<Option<ElementHandle>> {
-    with_doc_dom(vm, node.doc_id, |state| {
+    read_doc_dom(vm, node.doc_id, |state| {
         let parent = state.dom.get(node.slot)?.parent;
         if parent == NO_NODE {
             return None;

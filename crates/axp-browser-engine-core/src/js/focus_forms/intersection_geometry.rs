@@ -6,7 +6,7 @@ use crate::css::Overflow;
 use crate::js::doc_layout_cache::compute_client_layout;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 
 /// Most frames around an element that its visible part is cut to.
 const MAX_FRAME_DEPTH: usize = 16;
@@ -239,7 +239,7 @@ fn grown(root: Edges, [top, right, bottom, left]: [Margin; 4]) -> Edges {
 /// Return the `<iframe>` element that shows the document `doc_id`.
 fn frame_element(vm: &Vm, doc_id: u32) -> Option<ElementHandle> {
     let (parent, slot) = with_bridge(vm, |s| s.frame_tree.lookup_parent_and_slot(doc_id)).ok()?;
-    let generation = with_doc_dom(vm, parent, |state| {
+    let generation = read_doc_dom(vm, parent, |state| {
         state.dom.get(slot).map(|node| node.generation)
     })
     .ok()

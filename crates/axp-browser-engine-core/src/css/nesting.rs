@@ -298,6 +298,14 @@ fn has_top_level_combinator(s: &str) -> bool {
     false
 }
 
+/// Return `true` when `@<kw>` is allowed as a nested group rule inside a style rule.
+pub(super) fn is_valid_nested_at_keyword(kw: &str) -> bool {
+    matches!(
+        kw,
+        "media" | "supports" | "container" | "scope" | "layer" | "starting-style"
+    )
+}
+
 /// Extract the lowercased keyword from a `@<kw>...` prelude, if present.
 pub(super) fn extract_at_keyword(prelude: &str) -> Option<String> {
     prelude.strip_prefix('@').map(|after_at| {
@@ -560,5 +568,29 @@ mod tests {
         assert!(is_valid_nested_style_selector("&:hover"));
         assert!(is_valid_nested_style_selector("&[attr]"));
         assert!(is_valid_nested_style_selector("&&"));
+    }
+
+    #[test]
+    fn validates_nested_at_rule_keywords() {
+        for kw in [
+            "media",
+            "supports",
+            "container",
+            "scope",
+            "layer",
+            "starting-style",
+        ] {
+            assert!(is_valid_nested_at_keyword(kw), "{kw}");
+        }
+        for kw in [
+            "font-face",
+            "keyframes",
+            "property",
+            "page",
+            "import",
+            "charset",
+        ] {
+            assert!(!is_valid_nested_at_keyword(kw), "{kw}");
+        }
     }
 }

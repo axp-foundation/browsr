@@ -15,7 +15,7 @@ use crate::js::dom_ranges::{adopt_node_into_doc, is_fragment_node};
 use crate::js::ecmar_rt::{string_of, throw_dom_exception, type_error};
 use crate::js::element::{ElementHandle, is_ancestor_or_too_deep};
 use crate::js::focus_forms::{notify_ranges_insert, notify_ranges_remove_from_current_parent};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::change_doc_dom;
 use crate::js::iframe_globals::{cleanup_removed_iframes, collect_removed_iframes};
 
 /// Positioning mode for [`dom_insert_nodes`].
@@ -558,7 +558,7 @@ pub(crate) fn dom_insert_nodes(
 ) -> EcmaResult<()> {
     let inputs = parse_insert_inputs(vm, &parent, args, allow_strings, method_name)?;
     let has_ranges = crate::js::focus_forms::has_live_ranges(vm);
-    let plan = with_doc_dom(vm, parent.doc_id, |state| {
+    let plan = change_doc_dom(vm, parent.doc_id, |vm, state| {
         plan_and_apply_in_dom(vm, state, &parent, &mode, &inputs, has_ranges)
     })?
     .map_err(|(name, msg)| throw_dom_exception(vm, name, msg))?;

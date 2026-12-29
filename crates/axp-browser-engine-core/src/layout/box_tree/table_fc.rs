@@ -131,6 +131,7 @@ pub(super) fn layout_table_box(
         width: final_w,
         height: final_h,
         baseline: None,
+        last_baseline: None,
         overflow_width: overflow_w.max(final_w),
         overflow_height: final_h.max(cursor_y + edges.border[2] + edges.padding[2]),
         margin_collapsed_top: 0.0,

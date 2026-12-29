@@ -137,16 +137,19 @@ pub(super) fn layout_multicol_box(
         axes.block_rtl,
         axes.inline_reversed,
     );
-    let baseline = placed_children.first().and_then(|c| {
-        c.fragment
-            .baseline
-            .map(|b| if axes.is_vertical { c.x + b } else { c.y + b })
-    });
+    let (baseline, last_baseline) = super::flex_baseline::resolve_multicol_baselines(
+        &placed_children,
+        &items,
+        &flow,
+        axes.is_vertical,
+        axes.block_rtl,
+    );
 
     Fragment {
         width: final_w,
         height: final_h,
         baseline,
+        last_baseline,
         overflow_width: overflow_w,
         overflow_height: overflow_h,
         margin_collapsed_top: 0.0,
@@ -538,10 +541,15 @@ fn build_band_fragments(frag: &Fragment, bands: &[(f32, f32)], is_vertical: bool
                 .baseline
                 .filter(|&b| b >= b0 - 0.5 && b <= b1 + 0.5)
                 .map(|b| b - b0);
+            let last_baseline = frag
+                .last_baseline
+                .filter(|&b| b >= b0 - 0.5 && b <= b1 + 0.5)
+                .map(|b| b - b0);
             Fragment {
                 width,
                 height,
                 baseline,
+                last_baseline,
                 overflow_width: width,
                 overflow_height: height,
                 margin_collapsed_top: 0.0,

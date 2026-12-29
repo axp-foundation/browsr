@@ -19,7 +19,7 @@ use crate::js::focus_forms::range_spec::{
     compare_boundary_points_opt, is_text_slot, resolve_node_handle, root_of_slot,
     to_unsigned_short_arg, validate_range_insert_node,
 };
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 const MAX_CLONE_DEPTH: usize = 128;
 const MAX_RANGE_NODES: usize = 65_536;
@@ -629,7 +629,7 @@ pub(crate) fn range_insert_node(
         notify_ranges_split_text(vm, &split_info);
     }
     if let Some((rem_slot, rem_parent, rem_idx)) = info.removed {
-        let _ = with_doc_dom(vm, doc_id, |state| {
+        let _ = read_doc_dom(vm, doc_id, |state| {
             notify_ranges_remove(vm, &state.dom, doc_id, rem_slot, rem_parent, rem_idx);
         });
     }

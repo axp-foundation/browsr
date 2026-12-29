@@ -14,7 +14,7 @@ use crate::js::element::{
 };
 use crate::js::events::element_dispatch_event;
 use crate::js::focus_forms::{find_form_owner_slot, node_value_string};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::location::{compute_next_href, validate_script_navigation_url};
 
 const MAX_SUBMITTED_FORMS: usize = 64;
@@ -197,7 +197,7 @@ pub(crate) fn form_entries(
     submitter: Option<&ElementHandle>,
 ) -> EcmaResult<Vec<FormEntry>> {
     let shared: &Vm = vm;
-    let candidates = with_doc_dom(shared, form.doc_id, |state| {
+    let candidates = read_doc_dom(shared, form.doc_id, |state| {
         let dom = &state.dom;
         let mut out = Vec::new();
         if !dom
@@ -243,7 +243,7 @@ pub(crate) fn form_entries(
 
 fn read_form(vm: &Vm, this: JsValue) -> EcmaResult<ElementHandle> {
     let handle = require_live_handle(vm, this)?;
-    let is_form = with_doc_dom(vm, handle.doc_id, |state| {
+    let is_form = read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -340,7 +340,7 @@ fn read_request(
     form: &ElementHandle,
     submitter: Option<&ElementHandle>,
 ) -> EcmaResult<Option<Request>> {
-    with_doc_dom(vm, form.doc_id, |state| {
+    read_doc_dom(vm, form.doc_id, |state| {
         let node = state.dom.get_checked(form.slot, form.generation)?;
         if !state.dom.is_connected(form.slot) {
             return None;

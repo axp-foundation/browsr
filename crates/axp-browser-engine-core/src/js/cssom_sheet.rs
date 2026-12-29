@@ -16,7 +16,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::ElementHandle;
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id};
 
 use super::cssom_nested_helpers::{
     RuleCascadeClass, classify_rule_cascade, validate_and_canonicalize_style_rule,
@@ -608,7 +608,7 @@ fn sheet_get_disabled(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResu
         return Ok(js_bool(false));
     };
     if let Some(owner) = data.owner.clone() {
-        let owner_disabled = with_doc_dom(vm, owner.doc_id, |st| {
+        let owner_disabled = read_doc_dom(vm, owner.doc_id, |st| {
             st.dom
                 .get_checked(owner.slot, owner.generation)
                 .is_some_and(|n| n.attr("disabled").is_some())

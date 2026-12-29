@@ -14,7 +14,7 @@ use crate::js::ecmar_rt::{
     get_this_data, install_host_data_object, js_bool, js_num, js_str, js_undef,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 
 use super::computed_style::resolve_computed_style_data;
 
@@ -112,7 +112,7 @@ fn is_sizing_prop(key: &str) -> bool {
 }
 
 fn inline_calc_size_value(vm: &Vm, handle: &ElementHandle, key: &str) -> Option<String> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let css = state
             .dom
             .get_checked(handle.slot, handle.generation)

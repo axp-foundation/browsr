@@ -8,7 +8,7 @@ use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_index::{find_descendants, try_descendants_by_name_indexed};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::collect_listed_form_controls;
-use crate::js::iframe::{with_doc_dom, with_target_dom};
+use crate::js::iframe::{read_doc_dom, with_target_dom};
 use crate::js::web_apis::{SimpleSelector, find_all_matching, slot_to_handle};
 
 use super::proxy::LiveCollectionSpec;
@@ -483,7 +483,7 @@ fn snapshot_direct_children(
 /// Compute a fresh live snapshot of DOM handles matching `spec`.
 fn compute_snapshot(vm: &mut Vm, spec: &LiveCollectionSpec) -> EcmaResult<Vec<ElementHandle>> {
     let doc_id = spec.doc_id;
-    with_doc_dom(vm, doc_id, |state| match &spec.kind {
+    read_doc_dom(vm, doc_id, |state| match &spec.kind {
         LiveCollectionKind::ChildNodes => {
             snapshot_direct_children(&state.dom, spec.slot, Some(spec.generation), doc_id, 0)
         }
@@ -689,7 +689,7 @@ pub(super) fn collect_named_keys(
 
 /// Compute `selectedIndex` for a `<select>` element (used by `select.options.selectedIndex`).
 pub(super) fn select_selected_index(vm: &mut Vm, spec: &LiveCollectionSpec) -> EcmaResult<i32> {
-    with_doc_dom(vm, spec.doc_id, |state| {
+    read_doc_dom(vm, spec.doc_id, |state| {
         if !has_tag_ci(&state.dom, spec.slot, "select") {
             return -1;
         }

@@ -27,7 +27,7 @@ use crate::js::focus_forms::{
     range_set_end_before, range_set_end_spec, range_set_start_after, range_set_start_before,
     range_set_start_spec, range_surround_contents, range_to_string, register_live_range,
 };
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -283,7 +283,7 @@ pub(crate) fn utf16_offset_to_byte(s: &str, utf16_idx: usize) -> usize {
 }
 
 pub(crate) fn clamp_node_offset(vm: &Vm, handle: &ElementHandle, raw: usize) -> usize {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         node_max_offset(&state.dom, handle.slot)
     })
     .map_or(0, |max| raw.min(max))

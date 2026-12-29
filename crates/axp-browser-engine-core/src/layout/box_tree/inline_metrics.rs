@@ -106,6 +106,7 @@ pub(super) fn transpose_fragment_for_vertical(frag: &mut Fragment) {
     std::mem::swap(&mut frag.width, &mut frag.height);
     std::mem::swap(&mut frag.overflow_width, &mut frag.overflow_height);
     frag.baseline = None;
+    frag.last_baseline = None;
     for run in &mut frag.inline_runs {
         std::mem::swap(&mut run.x, &mut run.y);
         std::mem::swap(&mut run.width, &mut run.height);

@@ -108,7 +108,7 @@ fn is_default_passive_dom_target(vm: &Vm, handle: &ElementHandle) -> bool {
     if crate::js::window_events::is_window_handle(handle) {
         return true;
     }
-    crate::js::iframe::with_doc_dom(vm, handle.doc_id, |state| {
+    crate::js::iframe::read_doc_dom(vm, handle.doc_id, |state| {
         let doc_slot = state.dom.document_slot();
         if handle.slot == doc_slot {
             return true;

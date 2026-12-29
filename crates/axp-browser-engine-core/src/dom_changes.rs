@@ -93,6 +93,15 @@ impl SlabDom {
         std::mem::take(&mut self.changes.changes)
     }
 
+    /// Return whether changes wait for the observers.
+    pub(crate) fn has_new_changes(&mut self) -> bool {
+        if self.changes.recording.is_some() {
+            return false;
+        }
+        self.settle_changes();
+        self.has_changes()
+    }
+
     /// Return whether a recorded change still needs its removed nodes.
     pub(crate) const fn has_changes(&self) -> bool {
         !self.changes.changes.is_empty()

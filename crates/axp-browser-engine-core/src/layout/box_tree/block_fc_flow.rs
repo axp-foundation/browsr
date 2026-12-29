@@ -24,6 +24,7 @@ pub(super) struct BlockFlowState {
     pub(super) top_collapse_closed: bool,
     pub(super) first_collapsed_top: f32,
     pub(super) baseline: Option<f32>,
+    pub(super) last_baseline: Option<f32>,
 }
 
 pub(super) fn select_target_flow<'a>(
@@ -74,6 +75,7 @@ pub(super) fn finish_block_children(
         collapsed_top: flow.first_collapsed_top,
         collapsed_bottom: trailing_collapsed,
         baseline: flow.baseline,
+        last_baseline: flow.last_baseline,
     }
 }
 
@@ -275,6 +277,9 @@ fn place_in_flow_child(
     }
     if flow.baseline.is_none() {
         flow.baseline = frag.baseline.map(|b| content_y0 + y_pos + b);
+    }
+    if let Some(lb) = frag.last_baseline {
+        flow.last_baseline = Some(content_y0 + y_pos + lb);
     }
     flow.y = next_flow;
     flow.pending_margin = next_pending;

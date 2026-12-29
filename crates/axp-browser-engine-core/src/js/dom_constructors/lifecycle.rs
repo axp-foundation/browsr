@@ -15,13 +15,13 @@ use crate::js::events::{
     add_handle_listener, dispatch_event_args_on_handle, dispatch_event_with_options,
     remove_handle_listener,
 };
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 use crate::js::runtime::drain_all_microtasks_watched;
 use crate::js::web_apis::{dispatch_document_load_event, fire_load_unless_iframes_load};
 
 /// Return the event target of the document `doc_id`.
 pub(crate) fn document_handle(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<Option<ElementHandle>> {
-    with_doc_dom(vm, doc_id, |state| {
+    read_doc_dom(vm, doc_id, |state| {
         let slot = state.dom.document_slot();
         state.dom.get(slot).map(|node| ElementHandle {
             slot,
@@ -69,12 +69,12 @@ pub(crate) fn document_dispatch_event(
 
 /// Return the loading progress of the document `doc_id`.
 pub(crate) fn document_readiness(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<DocumentReadiness> {
-    with_doc_dom(vm, doc_id, |state| state.dom.readiness)
+    read_doc_dom(vm, doc_id, |state| state.dom.readiness)
 }
 
 /// Mark the document `doc_id` as loading without firing an event.
 pub(crate) fn begin_document_load(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<()> {
-    with_doc_dom(vm, doc_id, |state| {
+    read_doc_dom(vm, doc_id, |state| {
         state.dom.readiness = DocumentReadiness::Loading;
     })
 }
@@ -120,7 +120,7 @@ pub(crate) fn fire_at_document(vm: &mut Vm, doc_id: Option<u32>, name: &str) -> 
 
 /// Return whether an `<iframe>` of the main document still loads.
 pub(crate) fn main_document_has_loading_iframes(vm: &Vm) -> EcmaResult<bool> {
-    with_doc_dom(vm, None, |state| {
+    read_doc_dom(vm, None, |state| {
         state
             .dom
             .load_delaying_iframes()

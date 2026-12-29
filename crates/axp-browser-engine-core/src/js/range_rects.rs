@@ -12,14 +12,14 @@ use crate::js::dom_extras::build_dom_rect_list;
 use crate::js::dom_ranges::{RangeInner, build_dom_rect, read_range};
 use crate::js::element::ElementHandle;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 use crate::layout::{LayoutTree, Rect};
 use crate::selection::{
     SelectedText, TextPoint, caret_rect, run_font, selected_rects, text_point_at,
 };
 
 fn page_fonts(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<Arc<FontFaceRegistry>> {
-    with_doc_dom(vm, doc_id, |state| {
+    read_doc_dom(vm, doc_id, |state| {
         state
             .layout_resources
             .font_faces

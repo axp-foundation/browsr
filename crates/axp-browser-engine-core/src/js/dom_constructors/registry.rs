@@ -17,7 +17,7 @@ use crate::js::ecmar_rt::{
     type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
 
 const MAX_CUSTOM_ELEMENTS: usize = 512;
@@ -373,7 +373,7 @@ pub(crate) fn notify_custom_element_attribute_changed(
         if !reg.upgraded.contains(&key) {
             return Ok(());
         }
-        let tag = with_doc_dom(vm, handle.doc_id, |s| {
+        let tag = read_doc_dom(vm, handle.doc_id, |s| {
             s.dom
                 .get_checked(handle.slot, handle.generation)
                 .and_then(|n| n.tag())

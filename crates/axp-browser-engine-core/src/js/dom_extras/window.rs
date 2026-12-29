@@ -10,7 +10,7 @@ use crate::js::ecmar_rt::{
     js_num, js_undef, range_error, set_prop,
 };
 use crate::js::element::{ElementHandle, make_element_object, reclaim_unwrapped_subtrees};
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{change_doc_dom, read_doc_id, with_doc_dom};
 use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::page_scroll::{doc_scroll, set_doc_scroll};
 
@@ -655,7 +655,7 @@ pub(crate) fn document_writeln(
 /// Implementation of `document.open()`.
 pub(crate) fn document_open(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
-    let removed_iframes = with_doc_dom(vm, doc_id, |state| {
+    let removed_iframes = change_doc_dom(vm, doc_id, |vm, state| {
         let target = find_body_slot_fast(&state.dom).unwrap_or_else(|| state.dom.document_slot());
         let existing_children = state.dom.clear_children(target);
         let iframes = if state.has_iframes() && !existing_children.is_empty() {
