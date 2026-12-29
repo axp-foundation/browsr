@@ -8,8 +8,8 @@ use crate::dom::{NO_NODE, SlabDom, TextSelection};
 use crate::js::activation::UserEvent;
 use crate::layout::{HitTestOutcome, InlineRun, LayoutTree, Rect};
 use crate::selection::{
-    CaretPage, Motion, PageSelection, SelectedText, TextPoint, Unit, caret_rect, is_selectable,
-    run_font, text_point_at, unit_around, whole_node, word_range,
+    CaretPage, Motion, PageSelection, SelectedText, SlabDomSelectionExt, TextPoint, Unit,
+    caret_rect, is_selectable, run_font, text_point_at, unit_around, whole_node, word_range,
 };
 
 use super::child_frames::{

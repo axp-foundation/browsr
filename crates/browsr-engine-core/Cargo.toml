@@ -19,6 +19,7 @@ bench-cpu-clock = ["browsr-ipc/bench-cpu-clock"]
 site-replay = ["browsr-ipc/site-replay"]
 
 [dependencies]
+browsr-engine-dom = { workspace = true }
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
 rastr = { workspace = true, default-features = false, features = ["cpu"] }

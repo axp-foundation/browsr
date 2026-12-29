@@ -35,7 +35,8 @@ fn classify_safe_tag(raw: &str) -> Option<(&'static str, bool)> {
     None
 }
 
-pub(crate) fn is_safe_fragment_context(context_tag: &str) -> bool {
+/// Return `true` when `context_tag` can use the fast simple HTML fragment parser.
+pub fn is_safe_fragment_context(context_tag: &str) -> bool {
     if context_tag.eq_ignore_ascii_case("body") || context_tag.eq_ignore_ascii_case("form") {
         return true;
     }
@@ -352,7 +353,7 @@ fn materialize_simple_nodes(
 ///
 /// Validates the entire fragment into a temporary arena before mutating `dom`.
 /// Returns `None` on any bailout so the caller falls through to `html5ever`.
-pub(crate) fn try_parse_simple_html_fragment(
+pub fn try_parse_simple_html_fragment(
     dom: &mut SlabDom,
     parent_slot: u32,
     html: &str,

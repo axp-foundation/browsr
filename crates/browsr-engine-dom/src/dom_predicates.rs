@@ -6,7 +6,7 @@ const MAX_EDITING_ANCESTOR_HOPS: usize = 64;
 
 /// Return `true` when `slot` is a text-editable `<input>` or `<textarea>` that supports caret/selection.
 #[must_use]
-pub(crate) fn is_text_field_slot(slot: &NodeSlot) -> bool {
+pub fn is_text_field_slot(slot: &NodeSlot) -> bool {
     let Some(tag) = slot.tag() else {
         return false;
     };
@@ -31,7 +31,7 @@ pub(crate) fn is_text_field_slot(slot: &NodeSlot) -> bool {
 }
 
 /// Return the text that the field `slot` has before an edit.
-pub(crate) fn initial_field_value(dom: &SlabDom, slot: u32) -> String {
+pub fn initial_field_value(dom: &SlabDom, slot: u32) -> String {
     let Some(node) = dom.get(slot) else {
         return String::new();
     };
@@ -46,7 +46,7 @@ pub(crate) fn initial_field_value(dom: &SlabDom, slot: u32) -> String {
 }
 
 /// Return the text on the `<input>` button `node`. `None` when it is no such button.
-pub(crate) fn input_button_label(node: &NodeSlot) -> Option<&str> {
+pub fn input_button_label(node: &NodeSlot) -> Option<&str> {
     if !node.tag()?.eq_ignore_ascii_case("input") {
         return None;
     }
@@ -60,7 +60,7 @@ pub(crate) fn input_button_label(node: &NodeSlot) -> Option<&str> {
 }
 
 /// Return the outermost editable element at or around `slot`.
-pub(crate) fn editing_host(dom: &SlabDom, slot: u32) -> Option<u32> {
+pub fn editing_host(dom: &SlabDom, slot: u32) -> Option<u32> {
     let mut host = None;
     for cur in std::iter::successors(Some(slot), |&cur| {
         dom.get(cur).map(|n| n.parent).filter(|&p| p != NO_NODE)
@@ -81,7 +81,7 @@ pub(crate) fn editing_host(dom: &SlabDom, slot: u32) -> Option<u32> {
 }
 
 /// Return the `<html>` element of `dom`. It takes the part of the viewport that no box covers.
-pub(crate) fn root_slot(dom: &SlabDom) -> Option<u32> {
+pub fn root_slot(dom: &SlabDom) -> Option<u32> {
     dom.iter_slots()
         .find(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("html")))
         .map(|n| n.slot_index)

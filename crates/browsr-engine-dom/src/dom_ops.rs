@@ -65,44 +65,7 @@ fn is_form_named_tag_or_has_children(slot: &NodeSlot) -> bool {
     }
 }
 
-/// Maximum queued incremental index events before falling back to a full rebuild.
-pub(crate) const MAX_INDEX_EVENTS: usize = 256;
-
-/// One incremental mutation affecting `DomLookupIndex`.
-#[derive(Debug, Clone)]
-pub(crate) enum DomIndexEvent {
-    /// Element subtree rooted at the given slot was inserted into the connected document.
-    SubtreeInserted(u32),
-    /// Connected element with its former `(tag, id, class)` was removed from the document.
-    ElementRemoved {
-        slot: u32,
-        tag: String,
-        id: Option<String>,
-        class: Option<String>,
-    },
-    /// Connected element changed its `id` attribute from `old`.
-    IdChanged { slot: u32, old: Option<String> },
-    /// Connected element changed its `class` attribute from `old`.
-    ClassChanged { slot: u32, old: Option<String> },
-}
-
-/// Per-`SlabDom` changelog tracking incremental updates for `DomLookupIndex`.
-#[derive(Debug, Clone)]
-pub(crate) struct DomIndexTracker {
-    pub(crate) epoch: u64,
-    pub(crate) events: Vec<DomIndexEvent>,
-    pub(crate) full_dirty: bool,
-}
-
-impl Default for DomIndexTracker {
-    fn default() -> Self {
-        Self {
-            epoch: 0,
-            events: Vec::new(),
-            full_dirty: true,
-        }
-    }
-}
+pub use crate::dom_index_tracker::{DomIndexEvent, DomIndexTracker, MAX_INDEX_EVENTS};
 
 impl SlabDom {
     /// Return `true` when `slot` is live and reachable from [`Self::document_slot`]
@@ -143,7 +106,7 @@ impl SlabDom {
     }
 
     /// Add `(name, value)` attributes to `slot` when missing, tracking index changes.
-    pub(crate) fn add_attrs_if_missing_slot(&mut self, slot: u32, attrs: Vec<(String, String)>) {
+    pub fn add_attrs_if_missing_slot(&mut self, slot: u32, attrs: Vec<(String, String)>) {
         for (name, value) in attrs {
             let missing = self.get(slot).is_some_and(|s| s.attr(&name).is_none());
             if missing && let Some(s) = self.get_mut(slot) {
@@ -162,7 +125,7 @@ impl SlabDom {
 
     /// Return `true` when the incremental index tracker already fell back to full rebuild.
     #[must_use]
-    pub(crate) fn is_index_full_dirty(&self) -> bool {
+    pub fn is_index_full_dirty(&self) -> bool {
         self.index_tracker.full_dirty
     }
 }
@@ -202,7 +165,7 @@ impl NodeSlot {
 impl SlabDom {
     /// Return `true` when `slot` is reachable from `document_slot()` via direct
     /// parent links without crossing a closed shadow root.
-    pub(crate) fn is_index_connected(&self, slot: u32) -> bool {
+    pub fn is_index_connected(&self, slot: u32) -> bool {
         let doc_slot = self.document_slot();
         let mut cur = slot;
         let max_hops = self.slot_capacity().max(1);
@@ -259,8 +222,10 @@ impl SlabDom {
     }
 
     /// Record insertion of `child` under `parent` for incremental `DomLookupIndex` updates.
-    pub(crate) fn note_subtree_inserted_for_index(&mut self, parent: u32, child: u32) {
-        self.note_subtree_inserted_for_named(parent, child);
+    pub fn note_subtree_inserted_for_index(&mut self, parent: u32, child: u32) {
+        if let Some(hooks) = crate::attachments::named_mutation_hooks() {
+            (hooks.subtree_inserted)(self, parent, child);
+        }
         if self.index_tracker.full_dirty {
             return;
         }
@@ -279,8 +244,10 @@ impl SlabDom {
     }
 
     /// Record removal of `child` (and its element descendants) from connected `parent`.
-    pub(crate) fn note_subtree_removed_for_index(&mut self, parent: u32, child: u32) {
-        self.note_subtree_removed_for_named(parent, child);
+    pub fn note_subtree_removed_for_index(&mut self, parent: u32, child: u32) {
+        if let Some(hooks) = crate::attachments::named_mutation_hooks() {
+            (hooks.subtree_removed)(self, parent, child);
+        }
         if self.index_tracker.full_dirty || parent == NO_NODE {
             return;
         }
@@ -333,8 +300,10 @@ impl SlabDom {
     }
 
     /// Record removal of all direct children of `parent` before `clear_children` detaches them.
-    pub(crate) fn note_children_cleared_for_index(&mut self, parent: u32) {
-        self.note_children_cleared_for_named(parent);
+    pub fn note_children_cleared_for_index(&mut self, parent: u32) {
+        if let Some(hooks) = crate::attachments::named_mutation_hooks() {
+            (hooks.children_cleared)(self, parent);
+        }
         if self.index_tracker.full_dirty || !self.is_index_connected(parent) {
             return;
         }
@@ -353,7 +322,7 @@ impl SlabDom {
     ///
     /// Ignores attributes other than `id` and `class`, no-op writes, and detached or
     /// non-element slots.
-    pub(crate) fn note_index_attr_change(
+    pub fn note_index_attr_change(
         &mut self,
         slot: u32,
         name: &str,
@@ -370,8 +339,10 @@ impl SlabDom {
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
             self.bump_form_named_epoch();
         }
-        if is_id || is_name {
-            self.note_attr_changed_for_named(slot, is_id, old_val.as_deref());
+        if (is_id || is_name)
+            && let Some(hooks) = crate::attachments::named_mutation_hooks()
+        {
+            (hooks.attr_changed)(self, slot, is_id, old_val.as_deref());
         }
         if !is_id && !is_class {
             return;
@@ -397,7 +368,8 @@ impl SlabDom {
         self.index_tracker.events.push(event);
     }
 
-    pub(crate) fn set_links(&mut self, slot: u32, parent: u32, prev: u32, next: u32) {
+    /// Set parent and sibling link pointers directly on `slot`.
+    pub fn set_links(&mut self, slot: u32, parent: u32, prev: u32, next: u32) {
         if let Some(s) = self.slots.get_mut(slot as usize).and_then(Option::as_mut) {
             (s.parent, s.prev_sibling, s.next_sibling) = (parent, prev, next);
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
@@ -405,7 +377,8 @@ impl SlabDom {
         }
     }
 
-    pub(crate) fn unlink_siblings(&mut self, prev: u32, next: u32) {
+    /// Unlink `prev` and `next` sibling pointers around a detached node.
+    pub fn unlink_siblings(&mut self, prev: u32, next: u32) {
         if prev != NO_NODE
             && let Some(s) = self.slots.get_mut(prev as usize).and_then(Option::as_mut)
         {
@@ -422,7 +395,8 @@ impl SlabDom {
         }
     }
 
-    pub(crate) fn slot_affects_style(&self, slot_index: u32) -> bool {
+    /// Return `true` when mutating `slot_index` can affect any `<style>` element.
+    pub fn slot_affects_style(&self, slot_index: u32) -> bool {
         let Some(slot) = self.get(slot_index) else {
             return false;
         };
@@ -456,13 +430,15 @@ impl SlabDom {
         false
     }
 
-    pub(crate) fn register_style_slot(&mut self, slot_index: u32) {
+    /// Track a newly inserted `<style>` element slot.
+    pub fn register_style_slot(&mut self, slot_index: u32) {
         self.style_slots.push(slot_index);
         self.style_epoch = self.style_epoch.wrapping_add(1);
         self.mark_full_style_dirty();
     }
 
-    pub(crate) fn note_child_form_named_change(&mut self, child: u32) {
+    /// Bump form/named epochs when `child` contains form or named elements.
+    pub fn note_child_form_named_change(&mut self, child: u32) {
         if self
             .get(child)
             .is_some_and(is_form_named_tag_or_has_children)
@@ -471,7 +447,8 @@ impl SlabDom {
         }
     }
 
-    pub(crate) fn note_children_cleared_for_form_named(&mut self, parent: u32) {
+    /// Bump form/named epochs when cleared children contained form or named elements.
+    pub fn note_children_cleared_for_form_named(&mut self, parent: u32) {
         let any = self.get(parent).is_some_and(|p| {
             p.children.iter().any(|&child| {
                 self.get(child)
@@ -483,7 +460,8 @@ impl SlabDom {
         }
     }
 
-    pub(crate) fn note_child_inserted_for_style(&mut self, parent: u32, child: u32) {
+    /// Update style and lookup-index tracking after inserting `child` under `parent`.
+    pub fn note_child_inserted_for_style(&mut self, parent: u32, child: u32) {
         self.note_subtree_inserted_for_index(parent, child);
         if self.style_slots.is_empty() {
             return;
@@ -504,7 +482,8 @@ impl SlabDom {
         }
     }
 
-    pub(crate) fn note_child_detached_for_style(&mut self, parent: u32, child: u32) {
+    /// Update style tracking after detaching `child` from `parent`.
+    pub fn note_child_detached_for_style(&mut self, parent: u32, child: u32) {
         if self.style_slots.is_empty() {
             return;
         }
@@ -518,14 +497,16 @@ impl SlabDom {
         }
     }
 
-    pub(crate) fn note_children_cleared_for_style(&mut self, parent: u32) {
+    /// Update style tracking after clearing all children of `parent`.
+    pub fn note_children_cleared_for_style(&mut self, parent: u32) {
         if !self.style_slots.is_empty() && self.slot_affects_style(parent) {
             self.style_epoch = self.style_epoch.wrapping_add(1);
             self.mark_full_style_dirty();
         }
     }
 
-    pub(crate) fn note_slot_removed_for_style(&mut self, slot: &NodeSlot, slot_index: u32) {
+    /// Remove `slot_index` from `<style>` tracking if it is a `<style>` element.
+    pub fn note_slot_removed_for_style(&mut self, slot: &NodeSlot, slot_index: u32) {
         if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")) {
             self.style_slots.retain(|&s| s != slot_index);
             self.style_epoch = self.style_epoch.wrapping_add(1);
@@ -544,7 +525,7 @@ impl SlabDom {
         let is_laid_out = |slot: &NodeSlot| {
             slot.tag()
                 .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"))
-                || crate::engine::input_button_label(slot).is_some()
+                || crate::dom_predicates::input_button_label(slot).is_some()
         };
         let changes = |slot: &NodeSlot| slot.value.as_ref() != Some(&value) && is_laid_out(slot);
         if self.get(slot_index).is_some_and(changes) {
@@ -767,7 +748,7 @@ impl SlabDom {
     }
 
     /// Append a parsed `#doctype` node to the document root.
-    pub(crate) fn append_doctype(&mut self, name: &str, public_id: &str, system_id: &str) {
+    pub fn append_doctype(&mut self, name: &str, public_id: &str, system_id: &str) {
         let doc_slot = self.document_slot();
         let attrs = vec![
             ("name".to_owned(), name.to_owned()),

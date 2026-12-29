@@ -9,6 +9,7 @@ use browsr_ipc::{
 
 use crate::css::{Display, StyleMap, Visibility};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
+use crate::inner_text::SlabDomInnerTextExt;
 use crate::layout::LayoutTree;
 
 /// Reference to a matching slot inside a `SlabDom`.

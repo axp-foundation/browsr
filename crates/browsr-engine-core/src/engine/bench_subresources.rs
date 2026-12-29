@@ -8,6 +8,7 @@ use std::sync::Arc;
 use browsr_ipc::{WireSubresourceHint, WireSubresourceKind};
 
 use crate::dom::NodeKind;
+use crate::inner_text::SlabDomInnerTextExt;
 use crate::js::{
     TurnState, decode_data_url_script, parse_dynamic_module_imports, parse_static_module_imports,
 };

@@ -7,18 +7,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom, TextSelection};
 
 /// Per-DOM atomic mirror of `form_named_epoch` cloned with a fresh counter.
-pub(crate) struct SharedEpoch(Arc<AtomicU64>);
+pub struct SharedEpoch(Arc<AtomicU64>);
 
 impl SharedEpoch {
-    pub(crate) fn new(value: u64) -> Self {
+    /// Create a new shared atomic epoch initialized to `value`.
+    pub fn new(value: u64) -> Self {
         Self(Arc::new(AtomicU64::new(value)))
     }
 
-    pub(crate) fn store(&self, value: u64) {
+    /// Store `value` into the atomic epoch.
+    pub fn store(&self, value: u64) {
         self.0.store(value, Ordering::Relaxed);
     }
 
-    pub(crate) fn handle(&self) -> Arc<AtomicU64> {
+    /// Clone the underlying shared atomic counter handle.
+    pub fn handle(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.0)
     }
 }
@@ -295,7 +298,8 @@ impl SlabDom {
         removed
     }
 
-    pub(crate) fn insert_before_sibling(
+    /// Insert `child` immediately before `sibling` in its parent's child list.
+    pub fn insert_before_sibling(
         &mut self,
         sibling: u32,
         child: html5ever::tree_builder::NodeOrText<crate::dom::DomHandle>,
@@ -347,12 +351,7 @@ impl SlabDom {
     /// Update an `<input>` slot's dirty checked state without mutating attributes.
     ///
     /// Returns `true` when the effective `:checked` state changed.
-    pub(crate) fn set_dirty_checked_state(
-        &mut self,
-        slot_index: u32,
-        generation: u32,
-        val: bool,
-    ) -> bool {
+    pub fn set_dirty_checked_state(&mut self, slot_index: u32, generation: u32, val: bool) -> bool {
         let Some(Some(node)) = self.slots.get_mut(slot_index as usize) else {
             return false;
         };
@@ -376,12 +375,7 @@ impl SlabDom {
     }
 
     /// Select a part of the text of a control. No style depends on it.
-    pub(crate) fn set_text_selection(
-        &mut self,
-        slot: u32,
-        generation: u32,
-        selection: TextSelection,
-    ) {
+    pub fn set_text_selection(&mut self, slot: u32, generation: u32, selection: TextSelection) {
         if let Some(node) = self.slots.get_mut(slot as usize).and_then(Option::as_mut)
             && node.generation == generation
         {
@@ -392,7 +386,7 @@ impl SlabDom {
     /// Update an `<option>` slot's dirty selected state without mutating attributes.
     ///
     /// Returns `true` when the effective `:checked` state changed.
-    pub(crate) fn set_dirty_selected_state(
+    pub fn set_dirty_selected_state(
         &mut self,
         slot_index: u32,
         generation: u32,

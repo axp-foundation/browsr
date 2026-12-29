@@ -9,14 +9,17 @@ use tendril::StrTendril;
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode, SlabDom};
 
+/// Node handle wrapping a slab slot and its HTML5 `QualName`.
 #[derive(Clone, Debug)]
-pub(crate) struct DomHandle {
-    pub(crate) slot: u32,
+pub struct DomHandle {
+    /// Slab slot index.
+    pub slot: u32,
     qual_name: QualName,
 }
 
 impl DomHandle {
-    pub(crate) fn new(slot: u32, qual_name: QualName) -> Self {
+    /// Create a new handle for `slot` and `qual_name`.
+    pub fn new(slot: u32, qual_name: QualName) -> Self {
         Self { slot, qual_name }
     }
 }
@@ -25,7 +28,8 @@ fn empty_qual_name() -> QualName {
     QualName::new(None, Namespace::default(), LocalName::from(""))
 }
 
-pub(crate) struct SlabDomSink<'a> {
+/// `html5ever` `TreeSink` writing parsed nodes directly into a [`SlabDom`].
+pub struct SlabDomSink<'a> {
     dom: RefCell<&'a mut SlabDom>,
     document: DomHandle,
     is_fragment: bool,
@@ -33,12 +37,14 @@ pub(crate) struct SlabDomSink<'a> {
 }
 
 impl<'a> SlabDomSink<'a> {
-    pub(crate) fn for_document(dom: &'a mut SlabDom) -> Self {
+    /// Construct a sink targeting the root document node of `dom`.
+    pub fn for_document(dom: &'a mut SlabDom) -> Self {
         let doc_slot = dom.document_slot();
         Self::new(dom, doc_slot, false)
     }
 
-    pub(crate) fn for_fragment(dom: &'a mut SlabDom, frag_root: u32) -> Self {
+    /// Construct a sink targeting a fragment root slot in `dom`.
+    pub fn for_fragment(dom: &'a mut SlabDom, frag_root: u32) -> Self {
         Self::new(dom, frag_root, true)
     }
 

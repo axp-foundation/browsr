@@ -20,14 +20,14 @@ pub(super) fn ingest_stylesheet_body_and_imports(
     let is_pending_import = frame
         .dom
         .css_imports
-        .as_deref()
+        .get::<crate::css::CssImportStore>()
         .is_some_and(|s| s.is_pending_import(stylesheet_base_url));
     let matches_link =
         raw_url.is_some_and(|raw| has_matching_stylesheet_link(&frame.dom, &frame.url, raw));
     let parent_depth = frame
         .dom
         .css_imports
-        .as_deref()
+        .get::<crate::css::CssImportStore>()
         .and_then(|s| s.import_depth(stylesheet_base_url))
         .unwrap_or(0);
 

@@ -5,7 +5,7 @@ use markup5ever::interface::tree_builder::QuirksMode;
 use tendril::StrTendril;
 
 pub use crate::dom_offsets::{utf8_to_utf16_offset, utf16_to_utf8_offset};
-pub(crate) use crate::dom_tree_sink::{DomHandle, SlabDomSink};
+pub use crate::dom_tree_sink::{DomHandle, SlabDomSink};
 
 /// Chunk size fed incrementally into `html5ever` (`64 KiB`).
 pub const HTML_CHUNK_BYTES: usize = 64 * 1024;
@@ -90,9 +90,9 @@ pub struct NodeSlot {
     /// Whether open as a popover (`:popover-open`).
     pub popover_open: bool,
     /// Live dirty `checked` state written via `HTMLInputElement.prototype.checked`.
-    pub(crate) dirty_checked: Option<bool>,
+    pub dirty_checked: Option<bool>,
     /// Live dirty `selected` state written via `HTMLOptionElement.prototype.selected`.
-    pub(crate) dirty_selected: Option<bool>,
+    pub dirty_selected: Option<bool>,
     /// Attached shadow root slot index, if this element is a shadow host.
     pub shadow_root: Option<u32>,
     /// Host element slot index, if this node is a shadow root.
@@ -102,7 +102,7 @@ pub struct NodeSlot {
     /// HTML `<script>` "already started" flag (copied by `cloneNode`, set by fragment parsing).
     pub script_already_started: bool,
     /// Index of the last attribute that was set to the value it had, for `MutationObserver`.
-    pub(crate) same_attr: Option<u16>,
+    pub same_attr: Option<u16>,
 }
 
 impl NodeSlot {
@@ -177,33 +177,58 @@ impl NodeSlot {
 /// Generational slab-backed DOM tree with free-list slot reuse.
 #[derive(Debug, Clone)]
 pub struct SlabDom {
-    pub(crate) slots: Vec<Option<NodeSlot>>,
+    /// Arena of optional node slots indexed by slot ID.
+    pub slots: Vec<Option<NodeSlot>>,
     generations: Vec<u32>,
-    pub(crate) free_list: Vec<u32>,
+    /// Free list of reusable slot indices.
+    pub free_list: Vec<u32>,
     document_slot: u32,
-    pub(crate) live_count: usize,
-    pub(crate) quirks_mode: QuirksMode,
-    pub(crate) mutation_epoch: u64,
-    pub(crate) structure_epoch: u64,
-    pub(crate) form_named_epoch: u64,
-    pub(crate) form_named_epoch_shared: crate::dom_mutate::SharedEpoch,
-    pub(crate) style_slots: Vec<u32>,
-    pub(crate) style_epoch: u64,
-    pub(crate) has_element_in_style: bool,
-    pub(crate) dom_id: crate::dom_style_dirty::DomInstanceId,
-    pub(crate) style_dirty: crate::dom_style_dirty::StyleDirtyLog,
-    pub(crate) has_utf8_bom: bool,
-    pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
-    pub(crate) named_tracker: crate::js::window_named_index::WindowNamedTracker,
-    pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
-    pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
-    pub(crate) scrolls: crate::dom_scroll::ElementScrolls,
-    pub(crate) page_selection: Option<crate::selection::PageSelection>,
-    pub(crate) changes: crate::dom_changes::ChangeLog,
-    pub(crate) reactions: crate::dom_reactions::ReactionLog,
-    pub(crate) field_history: crate::field_undo::FieldHistory,
-    pub(crate) user_state: crate::dom_user_state::UserStateLog,
-    pub(crate) open_layers: Vec<crate::dom_top_layer::OpenLayer>,
+    /// Number of live allocated nodes.
+    pub live_count: usize,
+    /// Parsed HTML quirks mode.
+    pub quirks_mode: QuirksMode,
+    /// Monotonic mutation epoch.
+    pub mutation_epoch: u64,
+    /// Monotonic DOM tree structure epoch.
+    pub structure_epoch: u64,
+    /// Epoch bumped when form or named-element state changes.
+    pub form_named_epoch: u64,
+    /// Shared epoch mirror for form/named-element lookups.
+    pub form_named_epoch_shared: crate::dom_mutate::SharedEpoch,
+    /// Slot indices of `<style>` elements.
+    pub style_slots: Vec<u32>,
+    /// Monotonic style invalidation epoch.
+    pub style_epoch: u64,
+    /// Whether any `<style>` element exists in the document.
+    pub has_element_in_style: bool,
+    /// Unique identifier for this DOM instance.
+    pub dom_id: crate::dom_style_dirty::DomInstanceId,
+    /// Independent script and paint style-dirty logs.
+    pub style_dirty: crate::dom_style_dirty::StyleDirtyLog,
+    /// Whether the decoded source had a UTF-8 BOM.
+    pub has_utf8_bom: bool,
+    /// Incremental selector lookup index tracker.
+    pub index_tracker: crate::dom_ops::DomIndexTracker,
+    /// Opaque `window` named-property tracker attachment owned by `browsr-engine-core`.
+    pub named_tracker: crate::attachments::AttachmentSlot,
+    /// Opaque CSS `@import` store attachment owned by `browsr-engine-core`.
+    pub css_imports: crate::attachments::AttachmentSlot,
+    /// Document load readiness state.
+    pub readiness: crate::dom_readiness::DocumentReadiness,
+    /// Per-element scroll offsets.
+    pub scrolls: crate::dom_scroll::ElementScrolls,
+    /// Opaque document text selection attachment owned by `browsr-engine-core`.
+    pub page_selection: crate::attachments::AttachmentSlot,
+    /// MutationObserver change log.
+    pub changes: crate::dom_changes::ChangeLog,
+    /// Custom element reaction queue.
+    pub reactions: crate::dom_reactions::ReactionLog,
+    /// Field undo/redo history.
+    pub field_history: crate::field_undo::FieldHistory,
+    /// Live user focus/hover/active state log.
+    pub user_state: crate::dom_user_state::UserStateLog,
+    /// Active top-layer modal dialogs and popovers.
+    pub open_layers: Vec<crate::dom_top_layer::OpenLayer>,
 }
 
 impl Default for SlabDom {
@@ -234,11 +259,11 @@ impl SlabDom {
             style_dirty: crate::dom_style_dirty::StyleDirtyLog::new(),
             has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
-            named_tracker: crate::js::window_named_index::WindowNamedTracker::default(),
-            css_imports: None,
+            named_tracker: crate::attachments::AttachmentSlot::default(),
+            css_imports: crate::attachments::AttachmentSlot::default(),
             readiness: crate::dom_readiness::DocumentReadiness::default(),
             scrolls: crate::dom_scroll::ElementScrolls::default(),
-            page_selection: None,
+            page_selection: crate::attachments::AttachmentSlot::default(),
             changes: crate::dom_changes::ChangeLog::default(),
             reactions: crate::dom_reactions::ReactionLog::default(),
             field_history: crate::field_undo::FieldHistory::default(),
@@ -306,7 +331,7 @@ impl SlabDom {
     /// Set the live checked state of `slot`. Return whether the visible state changed.
     ///
     /// Later changes of the `checked` attribute no longer affect the control.
-    pub(crate) fn set_checked(&mut self, slot: u32, checked: bool) -> bool {
+    pub fn set_checked(&mut self, slot: u32, checked: bool) -> bool {
         let Some(changed) = self.get(slot).map(|node| node.is_checked() != checked) else {
             return false;
         };

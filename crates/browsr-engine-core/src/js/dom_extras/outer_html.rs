@@ -3,6 +3,7 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
+use crate::inner_text::SlabDomInnerTextExt;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{arg, arg_str, dom_exception, js_null, js_str, js_undef, to_dom_string};

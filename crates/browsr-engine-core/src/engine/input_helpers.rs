@@ -63,7 +63,7 @@ pub(super) fn editable_value(dom: &SlabDom, slot: u32) -> String {
         .unwrap_or_else(|| initial_field_value(dom, slot))
 }
 
-pub(crate) use crate::dom_predicates::{initial_field_value, input_button_label};
+pub(crate) use crate::dom_predicates::initial_field_value;
 
 /// Return the part of `text` that `maxlength` permits after `value`. The limit counts UTF-16 units.
 pub(super) fn limit_to_max_length(dom: &SlabDom, slot: u32, value: &str, text: &str) -> String {

@@ -35,6 +35,32 @@ pub(crate) struct WindowNamedTracker {
     pub(crate) full_dirty: bool,
 }
 
+impl crate::attachments::DomAttachment for WindowNamedTracker {
+    fn clone_box(&self) -> Box<dyn crate::attachments::DomAttachment> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn tracker_full_dirty(dom: &SlabDom) -> bool {
+    dom.named_tracker
+        .get::<WindowNamedTracker>()
+        .is_none_or(|t| t.full_dirty)
+}
+
+fn tracker_epoch(dom: &SlabDom) -> u64 {
+    dom.named_tracker
+        .get::<WindowNamedTracker>()
+        .map_or(0, |t| t.epoch)
+}
+
 impl Default for WindowNamedTracker {
     fn default() -> Self {
         Self {
@@ -148,29 +174,58 @@ fn subtree_has_named_element(dom: &SlabDom, root: u32) -> bool {
     false
 }
 
-impl SlabDom {
-    fn push_named_event(&mut self, event: WindowNamedEvent) {
-        self.named_tracker.epoch = self.named_tracker.epoch.wrapping_add(1);
-        if self.named_tracker.events.len() >= MAX_NAMED_EVENTS {
-            self.named_tracker.full_dirty = true;
-            self.named_tracker.events.clear();
-            return;
-        }
-        self.named_tracker.events.push(event);
-    }
+/// Register `browsr-engine-dom` animation teardown and named-property mutation hooks once.
+pub(crate) fn ensure_dom_hooks() {
+    static HOOK_INIT: std::sync::Once = std::sync::Once::new();
+    HOOK_INIT.call_once(|| {
+        crate::attachments::register_forget_animations_hook(crate::css::forget_animations);
+        crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
+            subtree_inserted: |dom, parent, child| {
+                dom.note_subtree_inserted_for_named(parent, child)
+            },
+            subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
+            children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
+            attr_changed: |dom, slot, is_id, old_val| {
+                dom.note_attr_changed_for_named(slot, is_id, old_val);
+            },
+        });
+    });
+}
 
-    pub(crate) fn note_subtree_inserted_for_named(&mut self, parent: u32, child: u32) {
-        if self.named_tracker.full_dirty
+/// Incremental `window` named-property tracker hooks on [`SlabDom`].
+pub(crate) trait SlabDomNamedExt {
+    fn note_subtree_inserted_for_named(&mut self, parent: u32, child: u32);
+    fn note_subtree_removed_for_named(&mut self, parent: u32, child: u32);
+    fn note_children_cleared_for_named(&mut self, parent: u32);
+    fn note_attr_changed_for_named(&mut self, slot: u32, is_id: bool, old_val: Option<&str>);
+}
+
+fn push_named_event(dom: &mut SlabDom, event: WindowNamedEvent) {
+    let tracker = dom
+        .named_tracker
+        .get_or_insert_with(WindowNamedTracker::default);
+    tracker.epoch = tracker.epoch.wrapping_add(1);
+    if tracker.events.len() >= MAX_NAMED_EVENTS {
+        tracker.full_dirty = true;
+        tracker.events.clear();
+        return;
+    }
+    tracker.events.push(event);
+}
+
+impl SlabDomNamedExt for SlabDom {
+    fn note_subtree_inserted_for_named(&mut self, parent: u32, child: u32) {
+        if tracker_full_dirty(self)
             || !is_named_insertion_connected(self, parent)
             || !subtree_has_named_element(self, child)
         {
             return;
         }
-        self.push_named_event(WindowNamedEvent::SubtreeInserted(child));
+        push_named_event(self, WindowNamedEvent::SubtreeInserted(child));
     }
 
-    pub(crate) fn note_subtree_removed_for_named(&mut self, parent: u32, child: u32) {
-        if self.named_tracker.full_dirty
+    fn note_subtree_removed_for_named(&mut self, parent: u32, child: u32) {
+        if tracker_full_dirty(self)
             || parent == NO_NODE
             || !is_named_insertion_connected(self, parent)
         {
@@ -198,15 +253,15 @@ impl SlabDom {
             }
         }
         for ev in removed {
-            self.push_named_event(ev);
-            if self.named_tracker.full_dirty {
+            push_named_event(self, ev);
+            if tracker_full_dirty(self) {
                 return;
             }
         }
     }
 
-    pub(crate) fn note_children_cleared_for_named(&mut self, parent: u32) {
-        if self.named_tracker.full_dirty || !is_named_insertion_connected(self, parent) {
+    fn note_children_cleared_for_named(&mut self, parent: u32) {
+        if tracker_full_dirty(self) || !is_named_insertion_connected(self, parent) {
             return;
         }
         let Some(children) = self.get(parent).map(|p| p.children.clone()) else {
@@ -214,19 +269,14 @@ impl SlabDom {
         };
         for child in children {
             self.note_subtree_removed_for_named(parent, child);
-            if self.named_tracker.full_dirty {
+            if tracker_full_dirty(self) {
                 return;
             }
         }
     }
 
-    pub(crate) fn note_attr_changed_for_named(
-        &mut self,
-        slot: u32,
-        is_id: bool,
-        old_val: Option<&str>,
-    ) {
-        if self.named_tracker.full_dirty || !is_named_slot_connected(self, slot) {
+    fn note_attr_changed_for_named(&mut self, slot: u32, is_id: bool, old_val: Option<&str>) {
+        if tracker_full_dirty(self) || !is_named_slot_connected(self, slot) {
             return;
         }
         let Some(node) = self.get(slot) else {
@@ -244,7 +294,7 @@ impl SlabDom {
         } else {
             WindowNamedEvent::NameChanged { slot, old }
         };
-        self.push_named_event(event);
+        push_named_event(self, event);
     }
 }
 
@@ -347,7 +397,10 @@ impl WindowNamedIndex {
     }
 
     fn sync_incremental(&mut self, dom: &mut SlabDom, doc_id: Option<u32>) {
-        let events = std::mem::take(&mut dom.named_tracker.events);
+        let events = dom
+            .named_tracker
+            .get_mut::<WindowNamedTracker>()
+            .map_or_else(Vec::new, |t| std::mem::take(&mut t.events));
         let mut inserted_roots = Vec::new();
         let mut dirty_slots = Vec::new();
 
@@ -405,7 +458,7 @@ impl WindowNamedIndex {
             }
         }
 
-        self.named_epoch = dom.named_tracker.epoch;
+        self.named_epoch = tracker_epoch(dom);
         #[cfg(test)]
         {
             self.incremental_sync_count = self.incremental_sync_count.saturating_add(1);
@@ -414,17 +467,20 @@ impl WindowNamedIndex {
 
     fn ensure_fresh(&mut self, dom: &mut SlabDom, doc_id: Option<u32>) {
         let dom_id = dom.dom_id.get();
-        if self.dom_id == Some(dom_id) && !dom.named_tracker.full_dirty {
-            if self.named_epoch == dom.named_tracker.epoch {
+        if self.dom_id == Some(dom_id) && !tracker_full_dirty(dom) {
+            if self.named_epoch == tracker_epoch(dom) {
                 return;
             }
             self.sync_incremental(dom, doc_id);
             return;
         }
         self.dom_id = Some(dom_id);
-        self.named_epoch = dom.named_tracker.epoch;
-        dom.named_tracker.full_dirty = false;
-        dom.named_tracker.events.clear();
+        let tracker = dom
+            .named_tracker
+            .get_or_insert_with(WindowNamedTracker::default);
+        self.named_epoch = tracker.epoch;
+        tracker.full_dirty = false;
+        tracker.events.clear();
         self.entries.clear();
         #[cfg(test)]
         {
@@ -616,6 +672,7 @@ mod tests {
 
     #[test]
     fn lookup_updates_incrementally_on_insert_rename_and_remove() {
+        ensure_dom_hooks();
         let mut dom = parse(r#"<div id="alpha"></div><a name="beta"></a>"#);
         let mut idx = WindowNamedIndex::default();
 
@@ -681,6 +738,7 @@ mod tests {
 
     #[test]
     fn incremental_rename_and_remove_handle_same_id_and_name() {
+        ensure_dom_hooks();
         let mut dom = parse(r#"<a id="same" name="same"></a>"#);
         let mut idx = WindowNamedIndex::default();
 

@@ -7,7 +7,7 @@ use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 
 /// How an open element behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LayerKind {
+pub enum LayerKind {
     /// Dialog that blocks the rest of the document.
     Modal,
     /// Dialog in the normal flow of the document.
@@ -22,7 +22,7 @@ pub(crate) enum LayerKind {
 
 impl LayerKind {
     /// Return the kind of popover for the value of a `popover` attribute.
-    pub(crate) fn of_popover(value: &str) -> Self {
+    pub fn of_popover(value: &str) -> Self {
         let value = value.trim();
         if value.is_empty() || value.eq_ignore_ascii_case("auto") {
             Self::AutoPopover
@@ -34,27 +34,30 @@ impl LayerKind {
     }
 
     /// Return whether the element is a dialog.
-    pub(crate) const fn is_dialog(self) -> bool {
+    pub const fn is_dialog(self) -> bool {
         matches!(self, Self::Modal | Self::Dialog)
     }
 
     /// Return whether a click elsewhere closes the popover.
-    pub(crate) const fn is_light_popover(self) -> bool {
+    pub const fn is_light_popover(self) -> bool {
         matches!(self, Self::AutoPopover | Self::HintPopover)
     }
 }
 
 /// One open dialog or popover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OpenLayer {
-    pub(crate) slot: u32,
-    pub(crate) generation: u32,
-    pub(crate) kind: LayerKind,
+pub struct OpenLayer {
+    /// Element slot index.
+    pub slot: u32,
+    /// Element slot generation.
+    pub generation: u32,
+    /// Top-layer kind (dialog or popover).
+    pub kind: LayerKind,
 }
 
 impl SlabDom {
     /// Put the element in `slot` on top of the other open elements.
-    pub(crate) fn open_layer(&mut self, slot: u32, kind: LayerKind) {
+    pub fn open_layer(&mut self, slot: u32, kind: LayerKind) {
         self.close_layer(slot);
         let Some(node) = self.get_mut(slot) else {
             return;
@@ -71,7 +74,7 @@ impl SlabDom {
     }
 
     /// Forget that the element in `slot` is open. Return its kind when it was.
-    pub(crate) fn close_layer(&mut self, slot: u32) -> Option<LayerKind> {
+    pub fn close_layer(&mut self, slot: u32) -> Option<LayerKind> {
         let index = self.open_layers.iter().position(|l| l.slot == slot)?;
         let layer = self.open_layers.remove(index);
         let node = self.get_mut(slot)?;
@@ -82,7 +85,7 @@ impl SlabDom {
     }
 
     /// Close what left the document. It stays closed when a script puts it back.
-    pub(crate) fn close_removed_layers(&mut self) {
+    pub fn close_removed_layers(&mut self) {
         if self.open_layers.is_empty() {
             return;
         }
@@ -98,7 +101,7 @@ impl SlabDom {
     }
 
     /// Return the open elements, from the first to the last that opened.
-    pub(crate) fn live_layers(&self) -> impl DoubleEndedIterator<Item = OpenLayer> + '_ {
+    pub fn live_layers(&self) -> impl DoubleEndedIterator<Item = OpenLayer> + '_ {
         self.open_layers.iter().copied().filter(|layer| {
             self.get_checked(layer.slot, layer.generation)
                 .is_some_and(|node| {
@@ -112,20 +115,20 @@ impl SlabDom {
     }
 
     /// Return how the element in `slot` is open. `None` is a closed element.
-    pub(crate) fn layer_kind(&self, slot: u32) -> Option<LayerKind> {
+    pub fn layer_kind(&self, slot: u32) -> Option<LayerKind> {
         let mut layers = self.live_layers();
         layers.find(|l| l.slot == slot).map(|l| l.kind)
     }
 
     /// Return the place of `slot` among the elements that paint above the document.
-    pub(crate) fn top_layer_place(&self, slot: u32) -> Option<usize> {
+    pub fn top_layer_place(&self, slot: u32) -> Option<usize> {
         self.live_layers()
             .filter(|layer| layer.kind != LayerKind::Dialog)
             .position(|layer| layer.slot == slot)
     }
 
     /// Return the modal dialog that blocks the rest of the document.
-    pub(crate) fn modal_dialog(&self) -> Option<u32> {
+    pub fn modal_dialog(&self) -> Option<u32> {
         let mut layers = self.live_layers().rev();
         layers
             .find(|layer| layer.kind == LayerKind::Modal)
@@ -133,7 +136,7 @@ impl SlabDom {
     }
 
     /// Return whether the user cannot reach the node in `slot`.
-    pub(crate) fn is_inert(&self, slot: u32) -> bool {
+    pub fn is_inert(&self, slot: u32) -> bool {
         let modal = self.modal_dialog();
         for node in self.with_ancestors(slot) {
             if node.attr("inert").is_some() {
@@ -148,13 +151,13 @@ impl SlabDom {
     }
 
     /// Return whether `slot` is `ancestor` or inside it, also through shadow trees.
-    pub(crate) fn is_within(&self, slot: u32, ancestor: u32) -> bool {
+    pub fn is_within(&self, slot: u32, ancestor: u32) -> bool {
         self.with_ancestors(slot)
             .any(|node| node.slot_index == ancestor)
     }
 
     /// Return the node in `slot` and everything around it, also through shadow trees.
-    pub(crate) fn with_ancestors(&self, slot: u32) -> impl Iterator<Item = &NodeSlot> {
+    pub fn with_ancestors(&self, slot: u32) -> impl Iterator<Item = &NodeSlot> {
         std::iter::successors(self.get(slot), |node| {
             let next = if node.parent == NO_NODE {
                 node.shadow_host?
@@ -169,7 +172,7 @@ impl SlabDom {
     /// Return the element that gets the mouse at a point where the layout found `slot`.
     ///
     /// A modal dialog also gets what the user does around it.
-    pub(crate) fn pointer_target(&self, slot: u32) -> Option<u32> {
+    pub fn pointer_target(&self, slot: u32) -> Option<u32> {
         if !self.is_inert(slot) {
             return Some(slot);
         }

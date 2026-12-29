@@ -923,6 +923,7 @@ name = "browsr-engine-core"
 version = "0.0.0-alpha.1"
 dependencies = [
  "brotli",
+ "browsr-engine-dom",
  "browsr-ipc",
  "browsr-proto",
  "cssparser",
@@ -948,6 +949,15 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "vello_cpu",
+]
+
+[[package]]
+name = "browsr-engine-dom"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "html5ever",
+ "markup5ever",
+ "tendril",
 ]
 
 [[package]]

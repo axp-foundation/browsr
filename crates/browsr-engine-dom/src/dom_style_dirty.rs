@@ -7,17 +7,17 @@ use crate::hash::{FxHashMap, FxHashSet};
 
 /// Compact summary of child-list mutations under a single parent slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ChildListDirty {
+pub struct ChildListDirty {
     /// True if a child was inserted or removed before the end of `parent.children`.
-    pub(crate) has_middle_change: bool,
+    pub has_middle_change: bool,
     /// Number of middle changes recorded (saturated at `2`).
-    pub(crate) middle_changes: u8,
+    pub middle_changes: u8,
     /// True if a child was appended or removed at the tail of `parent.children`.
-    pub(crate) tail_changed: bool,
+    pub tail_changed: bool,
     /// Minimum child index affected by a child-list mutation.
-    pub(crate) min_index: usize,
+    pub min_index: usize,
     /// Previous last real-element child captured before the first tail change in this batch.
-    pub(crate) prev_last_element: u32,
+    pub prev_last_element: u32,
 }
 
 impl Default for ChildListDirty {
@@ -33,7 +33,8 @@ impl Default for ChildListDirty {
 }
 
 impl ChildListDirty {
-    pub(crate) fn record_tail(&mut self, index: usize, prev_last_element: u32) {
+    /// Record a change appended at the tail of a child list.
+    pub fn record_tail(&mut self, index: usize, prev_last_element: u32) {
         if !self.tail_changed {
             self.tail_changed = true;
             self.prev_last_element = prev_last_element;
@@ -41,13 +42,15 @@ impl ChildListDirty {
         self.min_index = self.min_index.min(index);
     }
 
-    pub(crate) fn record_middle(&mut self, index: usize) {
+    /// Record a change in the middle of a child list.
+    pub fn record_middle(&mut self, index: usize) {
         self.has_middle_change = true;
         self.middle_changes = self.middle_changes.saturating_add(1).min(2);
         self.min_index = self.min_index.min(index);
     }
 
-    pub(crate) fn record_unknown(&mut self) {
+    /// Mark the child list as having an unbounded structural change.
+    pub fn record_unknown(&mut self) {
         self.has_middle_change = true;
         self.middle_changes = 2;
         self.tail_changed = true;
@@ -60,22 +63,24 @@ impl ChildListDirty {
 /// Allocates a fresh ID on [`Clone`] so cloned DOMs never collide in
 /// `style_epoch`-keyed stylesheet caches.
 #[derive(Debug)]
-pub(crate) struct DomInstanceId(u64);
+pub struct DomInstanceId(u64);
 
 impl DomInstanceId {
-    pub(crate) fn next() -> Self {
+    /// Allocate a fresh globally unique DOM instance identifier.
+    pub fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
-    pub(crate) fn get(&self) -> u64 {
+    /// Return the numeric identifier value.
+    pub fn get(&self) -> u64 {
         self.0
     }
 }
 
 impl Drop for DomInstanceId {
     fn drop(&mut self) {
-        crate::css::forget_animations(self.0);
+        crate::attachments::notify_forget_animations(self.0);
     }
 }
 
@@ -92,7 +97,7 @@ impl Clone for DomInstanceId {
 /// Each consumer tracks `self` and `child_list` roots separately with O(1)
 /// deduplication and no bounded log eviction or overflow-induced full restyle.
 #[derive(Debug, Clone)]
-pub(crate) struct StyleDirtyLog {
+pub struct StyleDirtyLog {
     style_change_seq: u64,
     script_self: FxHashSet<u32>,
     script_child_list: FxHashMap<u32, ChildListDirty>,
@@ -115,7 +120,8 @@ impl Default for StyleDirtyLog {
 }
 
 impl StyleDirtyLog {
-    pub(crate) fn new() -> Self {
+    /// Create a new dirty log with both script and paint consumers flagged full.
+    pub fn new() -> Self {
         // Start with both consumers flagged full so each performs an initial
         // full restyle before incremental updates.
         Self {
@@ -132,11 +138,13 @@ impl StyleDirtyLog {
         }
     }
 
-    pub(crate) fn style_change_seq(&self) -> u64 {
+    /// Return the monotonic style-change sequence number.
+    pub fn style_change_seq(&self) -> u64 {
         self.style_change_seq
     }
 
-    pub(crate) fn mark_dirty(&mut self, slot: u32) {
+    /// Mark `slot` dirty for both script and paint consumers.
+    pub fn mark_dirty(&mut self, slot: u32) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full {
             self.script_self.insert(slot);
@@ -149,7 +157,7 @@ impl StyleDirtyLog {
     }
 
     /// Record that an animation moved. No selector can match `slot` in another way after that.
-    pub(crate) fn mark_animated(&mut self, slot: u32) {
+    pub fn mark_animated(&mut self, slot: u32) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full && self.script_self.insert(slot) {
             self.script_animated.insert(slot);
@@ -160,16 +168,17 @@ impl StyleDirtyLog {
     }
 
     /// Return `true` when `slot` changed after the last painted styles.
-    pub(crate) fn is_newer_than_paint(&self, slot: u32) -> bool {
+    pub fn is_newer_than_paint(&self, slot: u32) -> bool {
         self.paint_self.contains(&slot)
     }
 
     /// Return `true` when the set that a consumer took last has `slot` only for an animation.
-    pub(crate) fn is_only_animated(&self, slot: u32) -> bool {
+    pub fn is_only_animated(&self, slot: u32) -> bool {
         self.taken_animated.contains(&slot)
     }
 
-    pub(crate) fn mark_child_list_dirty(&mut self, slot: u32) {
+    /// Mark `slot`'s child list dirty with unknown structure change.
+    pub fn mark_child_list_dirty(&mut self, slot: u32) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full {
             self.script_child_list
@@ -185,12 +194,8 @@ impl StyleDirtyLog {
         }
     }
 
-    pub(crate) fn mark_child_list_tail_dirty(
-        &mut self,
-        slot: u32,
-        index: usize,
-        prev_last_element: u32,
-    ) {
+    /// Mark `slot`'s child list dirty at the tail starting at `index`.
+    pub fn mark_child_list_tail_dirty(&mut self, slot: u32, index: usize, prev_last_element: u32) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full {
             self.script_child_list
@@ -206,7 +211,8 @@ impl StyleDirtyLog {
         }
     }
 
-    pub(crate) fn mark_child_list_middle_dirty(&mut self, slot: u32, index: usize) {
+    /// Mark `slot`'s child list dirty in the middle at `index`.
+    pub fn mark_child_list_middle_dirty(&mut self, slot: u32, index: usize) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full {
             self.script_child_list
@@ -222,7 +228,8 @@ impl StyleDirtyLog {
         }
     }
 
-    pub(crate) fn mark_full_dirty(&mut self) {
+    /// Mark both consumers as requiring a full restyle.
+    pub fn mark_full_dirty(&mut self) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         self.script_full = true;
         self.script_self.clear();
@@ -232,7 +239,8 @@ impl StyleDirtyLog {
         self.paint_child_list.clear();
     }
 
-    pub(crate) fn clear_all(&mut self) {
+    /// Clear all pending dirty flags and root sets.
+    pub fn clear_all(&mut self) {
         self.script_full = false;
         self.script_self.clear();
         self.script_child_list.clear();
@@ -241,7 +249,8 @@ impl StyleDirtyLog {
         self.paint_child_list.clear();
     }
 
-    pub(crate) fn take_paint(&mut self) -> (bool, Vec<u32>) {
+    /// Drain pending dirty state for the paint consumer.
+    pub fn take_paint(&mut self) -> (bool, Vec<u32>) {
         self.taken_animated = std::mem::take(&mut self.paint_animated);
         let (full, self_roots, child_list_roots) = take_consumer_detailed(
             &mut self.paint_full,
@@ -252,18 +261,21 @@ impl StyleDirtyLog {
         merge_taken(full, self_roots, child_slots)
     }
 
-    pub(crate) fn take_script(&mut self) -> (bool, Vec<u32>) {
+    /// Drain pending dirty state for the script consumer.
+    pub fn take_script(&mut self) -> (bool, Vec<u32>) {
         let (full, self_roots, child_list_roots) = self.take_script_split();
         merge_taken(full, self_roots, child_list_roots)
     }
 
-    pub(crate) fn take_script_split(&mut self) -> (bool, Vec<u32>, Vec<u32>) {
+    /// Drain pending dirty state for the script consumer split into self and child-list roots.
+    pub fn take_script_split(&mut self) -> (bool, Vec<u32>, Vec<u32>) {
         let (full, self_roots, child_list_roots) = self.take_script_detailed();
         let child_slots = child_list_roots.into_iter().map(|(s, _)| s).collect();
         (full, self_roots, child_slots)
     }
 
-    pub(crate) fn take_script_detailed(&mut self) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+    /// Drain pending dirty state for the script consumer with detailed child-list metadata.
+    pub fn take_script_detailed(&mut self) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
         self.taken_animated = std::mem::take(&mut self.script_animated);
         take_consumer_detailed(
             &mut self.script_full,
@@ -272,20 +284,24 @@ impl StyleDirtyLog {
         )
     }
 
-    pub(crate) fn has_paint_dirty(&self) -> bool {
+    /// Return `true` when the paint consumer has pending dirty state.
+    pub fn has_paint_dirty(&self) -> bool {
         self.paint_full || !self.paint_self.is_empty() || !self.paint_child_list.is_empty()
     }
 
-    pub(crate) fn has_script_dirty(&self) -> bool {
+    /// Return `true` when the script consumer has pending dirty state.
+    pub fn has_script_dirty(&self) -> bool {
         self.script_full || !self.script_self.is_empty() || !self.script_child_list.is_empty()
     }
 
-    pub(crate) fn is_paint_full_dirty(&self) -> bool {
+    /// Return `true` when the paint consumer requires a full restyle.
+    pub fn is_paint_full_dirty(&self) -> bool {
         self.paint_full
     }
 
+    /// Return total number of retained dirty entries across both consumers.
     #[cfg(test)]
-    pub(crate) fn retained_len(&self) -> usize {
+    pub fn retained_len(&self) -> usize {
         self.script_self.len()
             + self.script_child_list.len()
             + self.paint_self.len()
@@ -334,7 +350,7 @@ fn merge_taken(
 impl SlabDom {
     /// Return the unique instance ID for this [`SlabDom`].
     #[must_use]
-    pub(crate) fn instance_id(&self) -> u64 {
+    pub fn instance_id(&self) -> u64 {
         self.dom_id.get()
     }
 
@@ -354,7 +370,7 @@ impl SlabDom {
 
     /// Return a shared read-only handle mirroring [`Self::form_named_epoch`].
     #[must_use]
-    pub(crate) fn form_named_epoch_handle(&self) -> std::sync::Arc<AtomicU64> {
+    pub fn form_named_epoch_handle(&self) -> std::sync::Arc<AtomicU64> {
         self.form_named_epoch_shared.handle()
     }
 
@@ -372,7 +388,7 @@ impl SlabDom {
     }
 
     /// Record that an animation gives connected `slot_index` another style.
-    pub(crate) fn mark_animated(&mut self, slot_index: u32) {
+    pub fn mark_animated(&mut self, slot_index: u32) {
         if self.is_connected(slot_index) {
             self.bump_mutation_epoch();
             self.style_dirty.mark_animated(slot_index);
@@ -380,12 +396,12 @@ impl SlabDom {
     }
 
     /// Return `true` when the element at `slot` changed after the last painted styles.
-    pub(crate) fn is_newer_than_paint(&self, slot: u32) -> bool {
+    pub fn is_newer_than_paint(&self, slot: u32) -> bool {
         self.style_dirty.is_newer_than_paint(slot)
     }
 
     /// Return `true` when the last taken set has `slot_index` only for an animation.
-    pub(crate) fn is_only_animated(&self, slot_index: u32) -> bool {
+    pub fn is_only_animated(&self, slot_index: u32) -> bool {
         self.style_dirty.is_only_animated(slot_index)
     }
 
@@ -397,7 +413,8 @@ impl SlabDom {
     }
 
     /// Record a tail insertion/removal under connected `parent` at `index`.
-    pub(crate) fn mark_child_list_tail_dirty(
+    /// Mark `slot`'s child list dirty at the tail starting at `index`.
+    pub fn mark_child_list_tail_dirty(
         &mut self,
         parent: u32,
         index: usize,
@@ -410,14 +427,14 @@ impl SlabDom {
     }
 
     /// Record a non-tail insertion/removal under connected `parent` at `index`.
-    pub(crate) fn mark_child_list_middle_dirty(&mut self, parent: u32, index: usize) {
+    pub fn mark_child_list_middle_dirty(&mut self, parent: u32, index: usize) {
         if self.is_connected(parent) {
             self.style_dirty.mark_child_list_middle_dirty(parent, index);
         }
     }
 
     /// Return the last real-element child slot of `parent`, or `NO_NODE` if none exists.
-    pub(crate) fn last_real_element_child(&self, parent: u32) -> u32 {
+    pub fn last_real_element_child(&self, parent: u32) -> u32 {
         let Some(p) = self.get(parent) else {
             return NO_NODE;
         };
@@ -458,7 +475,7 @@ impl SlabDom {
     }
 
     /// Consume `(full_dirty, self_dirty_roots, child_list_dirty_details)` for the script consumer.
-    pub(crate) fn take_script_style_dirty_detailed(
+    pub fn take_script_style_dirty_detailed(
         &mut self,
     ) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
         self.style_dirty.take_script_detailed()

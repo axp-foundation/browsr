@@ -23,6 +23,20 @@ pub(crate) struct CssImportStore {
     revision: u64,
 }
 
+impl crate::attachments::DomAttachment for CssImportStore {
+    fn clone_box(&self) -> Box<dyn crate::attachments::DomAttachment> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 impl CssImportStore {
     /// Return the document base URL used to resolve inline `<style>` `@import` rules.
     pub(crate) fn document_base_url(&self) -> Option<&str> {
@@ -85,19 +99,19 @@ pub(crate) fn resolve_import_url(base_url: &str, raw: &str) -> String {
 
 /// Store the document base URL on `dom`'s lazy [`CssImportStore`].
 pub(crate) fn set_document_base_url(dom: &mut SlabDom, url: String) {
-    let store = dom.css_imports.get_or_insert_with(Box::default);
+    let store = dom.css_imports.get_or_insert_with(CssImportStore::default);
     store.document_base_url = Some(url);
 }
 
 /// Associate an external `<style>` element slot with its resolved stylesheet URL.
 pub(crate) fn set_style_base_url(dom: &mut SlabDom, slot: u32, url: String) {
-    let store = dom.css_imports.get_or_insert_with(Box::default);
+    let store = dom.css_imports.get_or_insert_with(CssImportStore::default);
     store.style_base_urls.insert(slot, url);
 }
 
 /// Insert or replace an imported stylesheet body on `dom` and invalidate style caches.
 pub(crate) fn insert_imported_stylesheet(dom: &mut SlabDom, url: String, css: String) {
-    let store = dom.css_imports.get_or_insert_with(Box::default);
+    let store = dom.css_imports.get_or_insert_with(CssImportStore::default);
     store.imported_stylesheets.insert(url, css);
     store.revision = store.revision.wrapping_add(1);
     dom.style_epoch = dom.style_epoch.wrapping_add(1);
@@ -168,7 +182,7 @@ pub(crate) fn collect_doc_import_hints(
         return Vec::new();
     }
     set_document_base_url(dom, doc_url.to_owned());
-    let store = dom.css_imports.get_or_insert_with(Box::default);
+    let store = dom.css_imports.get_or_insert_with(CssImportStore::default);
     let mut out = Vec::new();
     for resolved in discovered {
         if store.record_import_request(resolved.clone(), 1) {
@@ -195,7 +209,7 @@ pub(crate) fn collect_nested_import_hints(
     if urls.is_empty() {
         return Vec::new();
     }
-    let store = dom.css_imports.get_or_insert_with(Box::default);
+    let store = dom.css_imports.get_or_insert_with(CssImportStore::default);
     let mut out = Vec::new();
     for resolved in urls {
         if store.record_import_request(resolved.clone(), child_depth) {

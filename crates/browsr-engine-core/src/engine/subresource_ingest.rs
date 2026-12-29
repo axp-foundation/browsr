@@ -339,7 +339,7 @@ impl CoreRenderer {
                 let is_top_pending_import = frame
                     .dom
                     .css_imports
-                    .as_deref()
+                    .get::<crate::css::CssImportStore>()
                     .is_some_and(|s| s.is_pending_import(&stylesheet_base_url));
                 let matches_top = is_top_pending_import
                     || super::subresource_ingest_helpers::has_matching_stylesheet_link(

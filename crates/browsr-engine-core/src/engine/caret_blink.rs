@@ -5,7 +5,7 @@ use super::frame_state::FrameState;
 use super::input_helpers::is_text_field;
 use crate::dom::TextSelection;
 use crate::js::rich_edit::editing_host;
-use crate::selection::TextPoint;
+use crate::selection::{SlabDomSelectionExt, TextPoint};
 
 /// Time that the caret stays on, and then off.
 const HALF_PERIOD_MS: u64 = 500;

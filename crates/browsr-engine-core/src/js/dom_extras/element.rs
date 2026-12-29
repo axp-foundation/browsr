@@ -790,6 +790,7 @@ use super::node_position::element_get_client_rects;
 #[cfg(test)]
 mod tests {
     use crate::dom::parse_html_chunked;
+    use crate::inner_text::SlabDomInnerTextExt;
     use crate::js::backend::JsLimits;
     use crate::js::realm::FrameJsRealm;
 

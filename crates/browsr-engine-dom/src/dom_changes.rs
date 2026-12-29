@@ -8,44 +8,60 @@ const MAX_ANCESTOR_HOPS: usize = 512;
 const MAX_CHANGES: usize = 65_536;
 
 /// Slot and generation of a node.
-pub(crate) type NodeId = (u32, u32);
+pub type NodeId = (u32, u32);
 
 /// Changes that one observer wants for one node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Watch {
-    pub(crate) node: NodeId,
+pub struct Watch {
+    /// Watched node identifier.
+    pub node: NodeId,
     /// Changes below the node count too.
-    pub(crate) subtree: bool,
-    pub(crate) children: bool,
-    pub(crate) attributes: bool,
-    pub(crate) text: bool,
+    pub subtree: bool,
+    /// Watch child list mutations.
+    pub children: bool,
+    /// Watch attribute mutations.
+    pub attributes: bool,
+    /// Watch character data mutations.
+    pub text: bool,
 }
 
 /// What changed in a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChangeKind {
+pub enum ChangeKind {
+    /// Child list changed.
     Children {
+        /// Added child nodes.
         added: Vec<NodeId>,
+        /// Removed child nodes.
         removed: Vec<NodeId>,
+        /// Previous sibling before the change.
         previous: Option<NodeId>,
+        /// Next sibling after the change.
         next: Option<NodeId>,
     },
+    /// Element attribute changed.
     Attribute {
+        /// Attribute name.
         name: String,
+        /// Previous attribute value.
         old: Option<String>,
     },
+    /// Text node content changed.
     Text {
+        /// Previous text content.
         old: String,
     },
 }
 
 /// One change of a watched node.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DomChange {
-    pub(crate) target: NodeId,
-    pub(crate) kind: ChangeKind,
+pub struct DomChange {
+    /// Target node of the mutation.
+    pub target: NodeId,
+    /// Kind of mutation recorded.
+    pub kind: ChangeKind,
     /// Watched nodes at or above the target when it changed.
-    pub(crate) seen_by: Vec<NodeId>,
+    pub seen_by: Vec<NodeId>,
     /// Operation that made the change.
     group: u64,
 }
@@ -61,7 +77,7 @@ struct Snapshot {
 
 /// Changes of the watched nodes of one document.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ChangeLog {
+pub struct ChangeLog {
     watched: Vec<Watch>,
     changes: Vec<DomChange>,
     snapshot: Option<Snapshot>,
@@ -82,19 +98,19 @@ fn text_of(kind: &NodeKind) -> Option<&String> {
 
 impl SlabDom {
     /// Record the changes of these nodes from now on. An empty list stops it.
-    pub(crate) fn watch_changes(&mut self, watched: Vec<Watch>) {
+    pub fn watch_changes(&mut self, watched: Vec<Watch>) {
         self.settle_changes();
         self.changes.watched = watched;
     }
 
     /// Return the recorded changes, the oldest first.
-    pub(crate) fn take_changes(&mut self) -> Vec<DomChange> {
+    pub fn take_changes(&mut self) -> Vec<DomChange> {
         self.settle_changes();
         std::mem::take(&mut self.changes.changes)
     }
 
     /// Return whether changes wait for the observers.
-    pub(crate) fn has_new_changes(&mut self) -> bool {
+    pub fn has_new_changes(&mut self) -> bool {
         if self.changes.recording.is_some() {
             return false;
         }
@@ -103,19 +119,19 @@ impl SlabDom {
     }
 
     /// Return whether a recorded change still needs its removed nodes.
-    pub(crate) const fn has_changes(&self) -> bool {
+    pub const fn has_changes(&self) -> bool {
         !self.changes.changes.is_empty()
     }
 
     /// Record all changes until `stop_recording`.
-    pub(crate) fn start_recording(&mut self) {
+    pub fn start_recording(&mut self) {
         self.settle_changes();
         self.changes.group = self.changes.group.wrapping_add(1);
         self.changes.recording = Some(self.changes.changes.len());
     }
 
     /// Return the changes since `start_recording`, the oldest first.
-    pub(crate) fn stop_recording(&mut self) -> Vec<DomChange> {
+    pub fn stop_recording(&mut self) -> Vec<DomChange> {
         self.settle_changes();
         let log = &mut self.changes;
         log.group = log.group.wrapping_add(1);
@@ -129,14 +145,15 @@ impl SlabDom {
     }
 
     /// Start a new operation. Changes of one operation can share a record.
-    pub(crate) fn begin_change_group(&mut self) {
+    pub fn begin_change_group(&mut self) {
         if self.is_watched() && self.changes.recording.is_none() {
             self.settle_changes();
             self.changes.group = self.changes.group.wrapping_add(1);
         }
     }
 
-    pub(crate) const fn is_watched(&self) -> bool {
+    /// Return `true` when any mutation observer, recorder, or custom element reaction is active.
+    pub const fn is_watched(&self) -> bool {
         !self.changes.watched.is_empty()
             || self.changes.recording.is_some()
             || self.reactions.is_on()
@@ -172,7 +189,7 @@ impl SlabDom {
     }
 
     /// Keep the state of `slot` before a caller changes it.
-    pub(crate) fn note_node_access(&mut self, slot: u32) {
+    pub fn note_node_access(&mut self, slot: u32) {
         self.settle_changes();
         let is_recording = self.changes.recording.is_some();
         let is_custom = self
@@ -203,7 +220,7 @@ impl SlabDom {
     }
 
     /// Record that a script set the attribute `name` of `slot` to the value it has.
-    pub(crate) fn note_same_attr(&mut self, slot: u32, name: &str) {
+    pub fn note_same_attr(&mut self, slot: u32, name: &str) {
         if !self.is_watched() {
             return;
         }
@@ -227,7 +244,7 @@ impl SlabDom {
     }
 
     /// Record what the last caller of `get_mut` changed.
-    pub(crate) fn settle_changes(&mut self) {
+    pub fn settle_changes(&mut self) {
         let Some(before) = self.changes.snapshot.take() else {
             return;
         };
@@ -290,7 +307,7 @@ impl SlabDom {
     }
 
     /// Record that `added` came into `parent` between `previous` and `next`.
-    pub(crate) fn note_children_added(
+    pub fn note_children_added(
         &mut self,
         parent: u32,
         added: &[u32],
@@ -322,7 +339,7 @@ impl SlabDom {
     }
 
     /// Record that `removed` left `parent`, where it was between `previous` and `next`.
-    pub(crate) fn note_children_removed(
+    pub fn note_children_removed(
         &mut self,
         parent: u32,
         removed: &[u32],

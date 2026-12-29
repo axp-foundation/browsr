@@ -3,7 +3,7 @@
 use browsr_ipc::MAX_COPIED_TEXT_BYTES;
 
 use crate::dom::TextSelection;
-use crate::selection::PageSelection;
+use crate::selection::{PageSelection, SlabDomSelectionExt};
 
 use super::input_context::{ElementRef, InputContext};
 use super::menu_target::{is_password, selected_in_field};

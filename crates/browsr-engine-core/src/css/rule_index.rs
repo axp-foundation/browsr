@@ -212,7 +212,7 @@ pub(super) fn get_or_compile_ruleset_with_shadow(
                 (slot_idx, css, owner_parent, shadow_root)
             })
             .collect();
-    let import_store = dom.css_imports.as_deref();
+    let import_store = dom.css_imports.get::<CssImportStore>();
     let import_rev = import_store.map_or(0, CssImportStore::revision);
     let key = compute_ruleset_cache_key(
         &style_slot_texts,

@@ -6,7 +6,7 @@ use crate::dom::SlabDom;
 ///
 /// `document.readyState` reports [`Self::Interactive`] and [`Self::ContentLoaded`] alike.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DocumentReadiness {
+pub enum DocumentReadiness {
     /// Parser-inserted classic scripts still run.
     Loading,
     /// Deferred and module scripts run. `DOMContentLoaded` has not fired.
@@ -20,7 +20,7 @@ pub(crate) enum DocumentReadiness {
 
 impl DocumentReadiness {
     /// Return the `document.readyState` keyword.
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Loading => "loading",
             Self::Interactive | Self::ContentLoaded => "interactive",
@@ -45,7 +45,7 @@ impl SlabDom {
     /// Return `(slot, generation)` of every connected `<iframe>` whose document delays `load`.
     ///
     /// `loading="lazy"` frames never delay it.
-    pub(crate) fn load_delaying_iframes(&self) -> Vec<(u32, u32)> {
+    pub fn load_delaying_iframes(&self) -> Vec<(u32, u32)> {
         let mut frames = Vec::new();
         let mut stack = vec![self.document_slot()];
         while let Some(idx) = stack.pop() {
@@ -74,7 +74,7 @@ impl SlabDom {
     }
 
     /// Return whether the document has images or style sheets that delay its `load` event.
-    pub(crate) fn has_load_delaying_resources(&self) -> bool {
+    pub fn has_load_delaying_resources(&self) -> bool {
         let is_fetched = |value: Option<&str>| {
             let url = value.unwrap_or_default().trim();
             let is_inline = url

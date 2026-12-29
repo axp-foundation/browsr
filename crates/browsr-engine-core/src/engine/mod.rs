@@ -138,7 +138,6 @@ pub(crate) use frame_font::{
     resolve_system_fallback_for_char, resolve_system_fallback_with_id_for_char,
 };
 pub use ime::ImeTraceEvent;
-pub(crate) use input_helpers::input_button_label;
 #[allow(unused_imports)]
 pub(crate) use port_table::{MessagePortTable, PortEntry, PortOwner};
 pub use renderer::CoreRenderer;

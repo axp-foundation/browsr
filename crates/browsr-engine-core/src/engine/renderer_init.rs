@@ -123,6 +123,7 @@ fn finish_initial_frame_state(
     mut frame: FrameState,
     focus_change: &crate::js::focus_forms::FocusChange,
 ) -> FrameState {
+    crate::js::window_named_index::ensure_dom_hooks();
     super::input_context::apply_focus_change(&mut frame, focus_change);
     super::history_steps::begin_history(&mut frame);
     frame

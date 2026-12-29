@@ -1,30 +1,19 @@
 //! Lightweight HTML5/DOM core renderer backend (`R1` Candidate B) for `browsr`.
 
+pub use browsr_engine_dom::{
+    attachments, dom, dom_changes, dom_mutate, dom_offsets, dom_ops, dom_predicates, dom_reactions,
+    dom_readiness, dom_scroll, dom_simple_fragment, dom_style_dirty, dom_top_layer, dom_tree_sink,
+    dom_user_state, field_undo, geom, hash,
+};
+
 mod canvas2d;
 mod css;
-mod dom;
-mod dom_changes;
-mod dom_mutate;
-mod dom_offsets;
-mod dom_ops;
-mod dom_predicates;
-mod dom_reactions;
-mod dom_readiness;
-mod dom_scroll;
-mod dom_simple_fragment;
-mod dom_style_dirty;
-mod dom_top_layer;
-mod dom_tree_sink;
-mod dom_user_state;
 mod engine;
 mod error;
-mod field_undo;
 mod font_fallback_cache;
 mod fonts;
 mod fonts_slab;
 mod frame_tree;
-mod geom;
-mod hash;
 mod images;
 mod inner_text;
 mod js;

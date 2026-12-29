@@ -586,7 +586,7 @@ pub(super) fn ingest_stylesheet_into_child_frames(
         let is_pending_import = child
             .dom
             .css_imports
-            .as_deref()
+            .get::<crate::css::CssImportStore>()
             .is_some_and(|s| s.is_pending_import(stylesheet_base_url));
         let matches_link =
             has_matching_stylesheet_link(&child.dom, &child.url, stylesheet_base_url)
@@ -598,7 +598,7 @@ pub(super) fn ingest_stylesheet_into_child_frames(
         let parent_depth = child
             .dom
             .css_imports
-            .as_deref()
+            .get::<crate::css::CssImportStore>()
             .and_then(|s| s.import_depth(stylesheet_base_url))
             .unwrap_or(0);
         if is_pending_import && !matches_link {

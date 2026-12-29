@@ -9,6 +9,7 @@ pub(crate) use super::element_proto::{
     install_specific_element_proto_members,
 };
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
+use crate::inner_text::SlabDomInnerTextExt;
 use crate::js::backend::JsLimits;
 use crate::js::dom_bridge::{
     DomBridgeState, cache_detached_element_wrapper, check_string_limit, get_cached_element_wrapper,

@@ -18,6 +18,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::events::dispatch_event_with_options;
 use crate::js::iframe::with_doc_dom;
+use crate::selection::SlabDomSelectionExt;
 use crate::selection::{PageSelection, SelectedText, TextPoint};
 
 const MAX_ANCESTOR_HOPS: usize = 512;

@@ -230,16 +230,20 @@ impl WalkState {
     }
 }
 
-impl SlabDom {
+/// Rendered text extraction (`innerText` semantics) on [`SlabDom`].
+pub(crate) trait SlabDomInnerTextExt {
     /// Extract rendered visible text (`innerText` semantics) without computed styles.
-    #[must_use]
-    pub fn inner_text(&self, slot_index: u32) -> String {
+    fn inner_text(&self, slot_index: u32) -> String;
+    /// Extract rendered visible text (`innerText` semantics) using computed `styles`.
+    fn inner_text_with_styles(&self, slot_index: u32, styles: &StyleMap) -> String;
+}
+
+impl SlabDomInnerTextExt for SlabDom {
+    fn inner_text(&self, slot_index: u32) -> String {
         extract_inner_text(self, slot_index, None)
     }
 
-    /// Extract rendered visible text (`innerText` semantics) using computed `styles`.
-    #[must_use]
-    pub fn inner_text_with_styles(&self, slot_index: u32, styles: &StyleMap) -> String {
+    fn inner_text_with_styles(&self, slot_index: u32, styles: &StyleMap) -> String {
         extract_inner_text(self, slot_index, Some(styles))
     }
 }

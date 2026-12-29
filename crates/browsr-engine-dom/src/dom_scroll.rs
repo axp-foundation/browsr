@@ -11,7 +11,7 @@ type Node = (u32, u32);
 
 /// Offsets of the scrolled elements of one document.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ElementScrolls {
+pub struct ElementScrolls {
     offsets: HashMap<Node, (f32, f32)>,
     /// Elements that scrolled after their last `scroll` event.
     moved: Vec<Node>,
@@ -20,12 +20,12 @@ pub(crate) struct ElementScrolls {
 
 impl SlabDom {
     /// Return a number that changes with each scroll of an element.
-    pub(crate) fn scroll_epoch(&self) -> u64 {
+    pub fn scroll_epoch(&self) -> u64 {
         self.scrolls.epoch
     }
 
     /// Return the scroll offset that `slot` asks for. Its content can be too small for it.
-    pub(crate) fn element_scroll(&self, slot: u32) -> (f32, f32) {
+    pub fn element_scroll(&self, slot: u32) -> (f32, f32) {
         if self.scrolls.offsets.is_empty() {
             return (0.0, 0.0);
         }
@@ -36,7 +36,7 @@ impl SlabDom {
     }
 
     /// Scroll the element `slot` to `to`. Return whether it moved.
-    pub(crate) fn set_element_scroll(&mut self, slot: u32, to: (f32, f32)) -> bool {
+    pub fn set_element_scroll(&mut self, slot: u32, to: (f32, f32)) -> bool {
         if !to.0.is_finite() || !to.1.is_finite() || self.element_scroll(slot) == to {
             return false;
         }
@@ -57,12 +57,12 @@ impl SlabDom {
     }
 
     /// Return whether an element scrolled after its last `scroll` event.
-    pub(crate) fn has_moved_elements(&self) -> bool {
+    pub fn has_moved_elements(&self) -> bool {
         !self.scrolls.moved.is_empty()
     }
 
     /// Take the slot and generation of each element that waits for its `scroll` event.
-    pub(crate) fn take_moved_elements(&mut self) -> Vec<Node> {
+    pub fn take_moved_elements(&mut self) -> Vec<Node> {
         std::mem::take(&mut self.scrolls.moved)
     }
 }

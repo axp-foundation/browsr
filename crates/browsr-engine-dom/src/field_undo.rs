@@ -10,9 +10,11 @@ const MAX_TEXT_BYTES: usize = 256 * 1024;
 
 /// Text and selection of a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FieldState {
-    pub(crate) value: String,
-    pub(crate) selection: TextSelection,
+pub struct FieldState {
+    /// Field text value.
+    pub value: String,
+    /// Selection range in UTF-16 offsets.
+    pub selection: TextSelection,
 }
 
 #[derive(Debug, Clone)]
@@ -34,14 +36,14 @@ struct FieldSteps {
 
 /// Steps of the text fields of one document. The last one is the field that changed last.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FieldHistory(Vec<FieldSteps>);
+pub struct FieldHistory(Vec<FieldSteps>);
 
 /// Most fields that keep their steps.
 const MAX_FIELDS: usize = 32;
 
 impl SlabDom {
     /// Keep a change that the user or an editing command made in the field `slot`.
-    pub(crate) fn keep_field_step(
+    pub fn keep_field_step(
         &mut self,
         slot: u32,
         before: FieldState,
@@ -94,7 +96,7 @@ impl SlabDom {
     }
 
     /// Return whether the field `slot` has a step to take back, or to do again for `redo`.
-    pub(crate) fn has_field_step(&self, slot: u32, value: &str, redo: bool) -> bool {
+    pub fn has_field_step(&self, slot: u32, value: &str, redo: bool) -> bool {
         let Some(node) = self.get(slot) else {
             return false;
         };
@@ -111,12 +113,7 @@ impl SlabDom {
     }
 
     /// Return the state after the last step of the field `slot` is taken back, or done again.
-    pub(crate) fn take_field_step(
-        &mut self,
-        slot: u32,
-        value: &str,
-        redo: bool,
-    ) -> Option<FieldState> {
+    pub fn take_field_step(&mut self, slot: u32, value: &str, redo: bool) -> Option<FieldState> {
         let generation = self.get(slot)?.generation;
         let mut fields = self.field_history.0.iter_mut();
         let field = fields.find(|f| (f.slot, f.generation) == (slot, generation))?;

@@ -7,7 +7,7 @@ const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
 /// Fast, non-cryptographic hasher for internal engine lookup tables.
 #[derive(Default)]
-pub(crate) struct FxHasher(u64);
+pub struct FxHasher(u64);
 
 impl FxHasher {
     #[inline]
@@ -64,8 +64,8 @@ impl Hasher for FxHasher {
 }
 
 /// [`BuildHasherDefault`] alias using [`FxHasher`].
-pub(crate) type FxBuildHasher = BuildHasherDefault<FxHasher>;
+pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
 /// [`HashMap`] alias using [`FxHasher`] for non-adversarial internal tables.
-pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 /// [`HashSet`] alias using [`FxHasher`] for non-adversarial internal tables.
-pub(crate) type FxHashSet<T> = HashSet<T, FxBuildHasher>;
+pub type FxHashSet<T> = HashSet<T, FxBuildHasher>;

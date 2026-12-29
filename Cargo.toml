@@ -100,6 +100,7 @@ browsr-proto = { path = "crates/browsr-proto", version = "0.0.0-alpha.1" }
 browsr-sandbox = { path = "crates/browsr-sandbox", version = "0.0.0-alpha.1" }
 browsr-macos-events = { path = "crates/browsr-macos-events", version = "0.0.0-alpha.1" }
 browsr-ipc = { path = "crates/browsr-ipc", version = "0.0.0-alpha.1" }
+browsr-engine-dom = { path = "crates/browsr-engine-dom", version = "0.0.0-alpha.1" }
 browsr-engine-core = { path = "crates/browsr-engine-core", version = "0.0.0-alpha.1" }
 browsr-net = { path = "crates/browsr-net", version = "0.0.0-alpha.1" }
 browsr-projection = { path = "crates/browsr-projection", version = "0.0.0-alpha.1" }

@@ -26,15 +26,37 @@ pub(crate) struct PageSelection {
     pub(crate) focus: TextPoint,
 }
 
-impl SlabDom {
-    /// Return the selection, also when it is only a caret.
-    pub(crate) fn page_selection(&self) -> Option<PageSelection> {
-        self.page_selection
+impl crate::attachments::DomAttachment for PageSelection {
+    fn clone_box(&self) -> Box<dyn crate::attachments::DomAttachment> {
+        Box::new(*self)
     }
 
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Selection accessors attached lazily to [`SlabDom`].
+pub(crate) trait SlabDomSelectionExt {
+    /// Return the selection, also when it is only a caret.
+    fn page_selection(&self) -> Option<PageSelection>;
     /// Replace the selection. Return whether it changed.
-    pub(crate) fn set_page_selection(&mut self, selection: Option<PageSelection>) -> bool {
-        std::mem::replace(&mut self.page_selection, selection) != selection
+    fn set_page_selection(&mut self, selection: Option<PageSelection>) -> bool;
+}
+
+impl SlabDomSelectionExt for SlabDom {
+    fn page_selection(&self) -> Option<PageSelection> {
+        self.page_selection.get::<PageSelection>().copied()
+    }
+
+    fn set_page_selection(&mut self, selection: Option<PageSelection>) -> bool {
+        let prev = self.page_selection.get::<PageSelection>().copied();
+        self.page_selection.set_opt(selection);
+        prev != selection
     }
 }
 

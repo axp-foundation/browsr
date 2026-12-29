@@ -28,7 +28,8 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui`, `rastr` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-offscreen` | `browsr-proto`, `browsr-present`, `browsr-ui`, `browsr-compositor` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-ipc` | `browsr-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
-| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `shapr`, `ecmar-wasm`, `rastr`, `stylr` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
+| `browsr-engine-dom` | `browsr-proto` | Zero style, layout, paint, webapi, `ecmar`, `vello_cpu`, `skrifa`, IPC, or host deps |
+| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `browsr-engine-dom`, `shapr`, `ecmar-wasm`, `rastr`, `stylr` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
 | `shapr` | None | Zero `browsr-*` deps; standalone typography, BiDi, line-break, WOFF1/2 decode, and OpenType shaping library |
 | `ecmar-wasm` | None | Zero `browsr-*` deps; standalone ECMAScript WebAssembly API bindings over `ecmar` and `wasmtime` |
 | `rastr` | None | Zero `browsr-*` deps; standalone 2D `DisplayList` IR, `OutlinePen`, and CPU/PDF rasterization backends |
