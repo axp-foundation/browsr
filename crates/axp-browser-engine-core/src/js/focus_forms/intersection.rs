@@ -17,7 +17,8 @@ use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 
 fn is_callable(val: JsValue) -> bool {
     val.as_handle().is_some_and(|h| {
@@ -323,7 +324,7 @@ fn deliver_records(vm: &mut Vm, observer: JsValue) -> EcmaResult<()> {
         return Ok(());
     }
     let records = JsValue::from_handle(alloc_array(vm, records)?);
-    call_in_doc(vm, doc_id, callback, observer, &[records, observer])?;
+    call_listener(vm, doc_id, callback, observer, &[records, observer])?;
     Ok(())
 }
 

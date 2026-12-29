@@ -11,7 +11,8 @@ use crate::js::ecmar_rt::{
     get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_null,
     js_str, js_undef, pin_internal_gc_root, set_prop, set_vm_data,
 };
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 
 pub(super) const DEFAULT_VIEWPORT_WIDTH: f64 = 1280.0;
 pub(super) const DEFAULT_VIEWPORT_HEIGHT: f64 = 720.0;
@@ -333,7 +334,7 @@ pub(crate) fn notify_media_query_changes(vm: &mut Vm) -> EcmaResult<()> {
                 && let Ok(onchange) = get_prop(vm, mql_h, "onchange")
                 && is_callable(onchange)
             {
-                let _ = call_in_doc(vm, doc_id, onchange, this_val, &[JsValue::from_handle(ev)])?;
+                call_listener(vm, doc_id, onchange, this_val, &[JsValue::from_handle(ev)])?;
             }
         }
         for cb in listeners {

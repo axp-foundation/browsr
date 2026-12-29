@@ -572,10 +572,8 @@ fn run_script_link(vm: &mut Vm, doc_id: Option<u32>, script: &str) -> EcmaResult
         return Ok(());
     }
     crate::js::child_realm::with_doc_realm(vm, doc_id, |vm| {
-        if let Err(err) = vm.eval_source(script) {
-            crate::js::window_events::fire_window_error(vm, doc_id, &err.to_string(), None)?;
-        }
-        Ok(())
+        let result = vm.eval_source(script);
+        crate::js::uncaught::or_report(vm, doc_id, result).map(|_| ())
     })
 }
 

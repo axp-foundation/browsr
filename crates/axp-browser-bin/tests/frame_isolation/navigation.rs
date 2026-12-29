@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 
 use super::cases::build_shared_profile_state;
 use super::harness::{spawn_http_router_headers, spawn_http_router_on};
+use super::windows::{Browser, page};
 
 /// Script for the page around the iframes. It records loads and messages, and reports them.
 const RECORDER: &str = r#"
@@ -639,6 +640,85 @@ async fn an_iframe_keeps_its_document_until_the_next_one_arrives() {
     let expected = "true,true,true,true,/first,true,true,true,truetrue";
     browser
         .expect_text(browser.first_tab, "done", expected)
+        .await;
+    browser.stop().await;
+}
+
+const AROUND_NESTED: &str = r"
+    var log = '';
+    function note(what) { log += what + ';'; put('log', log); }
+    window.addEventListener('message', function (e) { note(e.data); });
+    window.addEventListener('load', function () { note('page'); });
+    var frame = document.createElement('iframe');
+    frame.onload = function () { note('iframe'); };
+    frame.src = OTHER + '/frame';
+    document.body.appendChild(frame);";
+
+const NESTED: &str = r"
+    if (location.pathname === '/frame') {
+      var inner = document.createElement('iframe');
+      inner.src = 'http://127.0.0.1:' + location.port + '/inner';
+      document.body.appendChild(inner);
+      window.addEventListener('load', function () { top.postMessage('frame', '*'); });
+    } else {
+      window.addEventListener('load', function () { top.postMessage('inner', '*'); });
+    }";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_events_wait_for_the_iframes_inside() {
+    let browser = Browser::start(AROUND_NESTED, NESTED).await;
+    let page = browser.first_tab;
+    browser
+        .expect_text(page, "log", "inner;frame;iframe;page;")
+        .await;
+    browser.stop().await;
+}
+
+const AROUND_RESOURCES: &str = r"
+    var log = '';
+    function note(what) { log += what + ';'; put('log', log); }
+    window.addEventListener('message', function (e) { note(e.data); });
+    window.addEventListener('load', function () { note('page'); });
+    var frame = document.createElement('iframe');
+    frame.src = OTHER + '/frame';
+    document.body.appendChild(frame);";
+
+const WITH_RESOURCES: &str = r"
+    var count = 0;
+    top.postMessage('start', '*');
+    function add(tag, key, url) {
+      var node = document.createElement(tag);
+      node.onload = function () { count += 1; if (count === 3) top.postMessage('all', '*'); };
+      node.rel = 'stylesheet';
+      node[key] = url;
+      document.body.appendChild(node);
+    }
+    add('img', 'src', '/200.svg');
+    add('link', 'href', '/500.css');
+    add('script', 'src', '/800.js');
+    window.addEventListener('load', function () { top.postMessage('frame', '*'); });";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_events_wait_for_what_a_script_adds_in_an_iframe_of_another_site() {
+    let browser = Browser::serve(|path, _| match path.as_str() {
+        "/" => page(AROUND_RESOURCES),
+        "/frame" => page(WITH_RESOURCES),
+        path => {
+            let (wait, kind) = path[1..].split_once('.').expect("a resource");
+            std::thread::sleep(Duration::from_millis(wait.parse().expect("a time")));
+            let (kind, body) = match kind {
+                "svg" => ("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>"),
+                "css" => ("text/css", "p { color: red }"),
+                _ => ("text/javascript", "var done = 1;"),
+            };
+            let kind = ("Content-Type".to_owned(), kind.to_owned());
+            ("200 OK".to_owned(), vec![kind], body.to_owned())
+        }
+    })
+    .await;
+    let tab = browser.first_tab;
+    browser
+        .expect_text(tab, "log", "start;all;frame;page;")
         .await;
     browser.stop().await;
 }

@@ -10,6 +10,8 @@ use crate::js::ecmar_rt::{
     throw_dom_exception, type_error,
 };
 use crate::js::fetch_response::{alloc_array_buffer, alloc_uint8_array};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_reported;
 use crate::js::webrtc::{RtcPeerData, channel_handle, dispatch_peer_event, registry_mut};
 use crate::js::webrtc_sdp::{
     MAX_DATA_CHANNEL_PAYLOAD_BYTES, RtcHandlers, RtcProtos, define_ro_prop, extract_binary_payload,
@@ -51,7 +53,7 @@ pub(super) fn emit_dc_event(
         .unwrap_or_default();
     let (this_v, ev_v) = (JsValue::from_handle(dc_h), JsValue::from_handle(ev));
     for cb in cbs {
-        let _ = vm.call_value(cb, this_v, &[ev_v])?;
+        call_reported(vm, active_doc_id(vm), cb, this_v, &[ev_v])?;
     }
     Ok(())
 }

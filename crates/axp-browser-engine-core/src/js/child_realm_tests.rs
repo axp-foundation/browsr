@@ -325,7 +325,7 @@ fn node_events_reach_window_listeners() {
     );
     assert_eq!(
         got,
-        "first = wc1,t2,db3,on3,wb3,once3,dup3\nsecond = wc1,t2,db3\nlog.join() = x2\n\
+        "first = wc1,t2,db3,wb3,once3,dup3,on3\nsecond = wc1,t2,db3\nlog.join() = x2\n\
          canceled = true\ntypeof window.event = undefined\n"
     );
 }

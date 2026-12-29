@@ -38,6 +38,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **One broken script no longer stops a page:** An exception in a script, an event handler, a timer, or an animation frame goes to `window.onerror` and to the console. The other scripts and handlers still run, as in Chrome.
+- **Custom elements:** A page component hears when it leaves the page, when it moves, and when an observed attribute changes. It hears of this before the method that made the change returns.
+- **Order of callbacks:** `queueMicrotask` callbacks and promises run in the order in which the page queued them, without a limit on their number. An `onclick` style handler runs at the place where the page set it, between the other listeners.
+- **Load event:** The `load` event waits for images, style sheets, scripts, and embedded frames, also when a script adds them, and also inside frames of other sites.
+- **Lost messages between frames:** A message that a page sends to a frame of another site while an image, a style sheet, or a script arrives is no longer lost.
+- **Style sheets load once:** A page requests each of its style sheets once. Before, it requested them twice.
 - **Menus over embedded frames:** A menu, dialog, or scroll bar of a page lies over an embedded frame and takes the clicks there, also when the frame comes from another site. Before, the frame covered it. Frames without a background show the page behind them, frames follow round corners and scrollable areas, and frames inside frames of other sites appear.
 - **Attributes set again:** Mutation observers and custom elements hear about an attribute that a script sets to the value it already has. Removing the last class of an element leaves an empty `class` attribute.
 - **Frames inside frames of other sites:** They take clicks, keys, the wheel, and the Tab key. The Page Down, Space, and arrow keys scroll the frame that has the focus. Shift+Tab goes backward into a frame of another site. Such a frame no longer stops the downloads of the page.

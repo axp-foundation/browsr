@@ -142,6 +142,7 @@ mod streams;
 #[cfg(test)]
 mod task_microtask_order_tests;
 pub(crate) mod top_layer;
+mod uncaught;
 pub(crate) mod viewport_events;
 mod wasm;
 mod web_apis;

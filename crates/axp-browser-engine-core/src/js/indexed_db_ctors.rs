@@ -18,7 +18,7 @@ use crate::js::event_ctors::{
 };
 use crate::js::events_plain::plain_dispatch_event;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::call_in_doc;
+use crate::js::uncaught::call_listener;
 
 use super::{
     DatabaseState, DbHandle, IndexedDbStore, build_request_object, db_close,
@@ -278,7 +278,7 @@ pub(super) fn dispatch_idb_event(
         let _ = plain_dispatch_event(vm, req_val, &[ev_val])?;
         let handler = get_prop(vm, request, handler_prop)?;
         if is_callable(vm, handler) {
-            let _ = call_in_doc(vm, doc_id, handler, req_val, &[ev_val])?;
+            call_listener(vm, doc_id, handler, req_val, &[ev_val])?;
         }
         Ok(())
     })();

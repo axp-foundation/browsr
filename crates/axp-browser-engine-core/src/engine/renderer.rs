@@ -2501,7 +2501,6 @@ mod tests {
                 credits: 0,
                 local_storage_writes: vec![("async_token".to_owned(), Some("TOK-W15".to_owned()))],
                 child_storage_writes: Vec::new(),
-                outbound_cross_process_messages: Vec::new(),
                 idb_ops: Vec::new(),
             }
         );

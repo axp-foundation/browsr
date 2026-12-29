@@ -14,7 +14,7 @@ use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{ChildWindowHandle, child_window_store_mut, ensure_child_frame_doc};
 use crate::js::iframe_lifecycle::{
     ChildScriptEntry, collect_child_scripts, dispatch_iframe_lifecycle_and_load,
-    eval_child_script_in_context, report_child_script_error, resolve_child_script_src,
+    eval_child_script_in_context, resolve_child_script_src,
 };
 use crate::js::location::{
     compute_next_hash, compute_next_href, compute_next_search, is_hash_only_change,
@@ -293,7 +293,7 @@ pub(crate) fn load_blob_iframe_src(
             && !src.trim().is_empty()
             && let Err(err) = eval_child_script_in_context(vm, doc_id, generation, &src)
         {
-            report_child_script_error(vm, doc_id, &err.to_string());
+            crate::js::uncaught::report_exception(vm, Some(doc_id), err)?;
         }
     }
     with_bridge(vm, |state| {

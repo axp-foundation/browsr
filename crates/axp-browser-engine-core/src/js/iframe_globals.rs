@@ -1133,7 +1133,7 @@ mod tests {
             .expect("#out");
         assert_eq!(
             dom.text_content(out_slot.slot_index),
-            "outer-start>inner>outer-end|true|true|true"
+            "outer-start>inner>outer-end|false|true|true"
         );
     }
 }

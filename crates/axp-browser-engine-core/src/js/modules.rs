@@ -613,31 +613,10 @@ impl ModuleLoader for ImportMapModuleLoader {
     }
 }
 
-/// Dispatch `window.onerror` for a static module evaluation error on the active window.
-pub(crate) fn report_module_eval_error(vm: &mut Vm, entry_url: &str, err_msg: &str) {
-    let onerror_cb = vm
-        .get_global("onerror")
-        .filter(|&v| crate::js::iframe_lifecycle::is_callable(v))
-        .or_else(|| {
-            let win = vm.get_global("window")?.as_handle()?;
-            crate::js::ecmar_rt::get_prop(vm, win, "onerror")
-                .ok()
-                .filter(|&v| crate::js::iframe_lifecycle::is_callable(v))
-        });
-    let Some(cb) = onerror_cb else {
-        return;
-    };
-    let this_val = vm
-        .get_global("window")
-        .unwrap_or_else(crate::js::ecmar_rt::js_undef);
-    let (Ok(msg), Ok(src)) = (
-        crate::js::ecmar_rt::js_str(vm, err_msg),
-        crate::js::ecmar_rt::js_str(vm, entry_url),
-    ) else {
-        return;
-    };
-    let zero = crate::js::ecmar_rt::js_num(0.0);
-    let _ = vm.call_value(cb, this_val, &[msg, src, zero, zero, msg]);
+/// Report an exception of a module script to its window.
+fn report_module_error(vm: &mut Vm, text: &str, value: Option<ecmar::JsValue>) {
+    let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
+    let _ = crate::js::uncaught::report_uncaught(vm, doc_id, text, value);
 }
 
 /// Parse, load, link, and evaluate an ES module source string (supporting cyclic graphs).
@@ -663,21 +642,21 @@ pub(crate) fn evaluate_module_source_with_loader(
             .map_err(|err| CoreEngineError::Script(err.to_string()))?;
         let drain_res = drain_all_microtasks_watched(state, vm, watchdog);
         if let Some(reason) = crate::js::ecmar_rt::rejected_promise_reason(vm, promise) {
-            report_module_eval_error(vm, entry_url, &reason);
+            let value = crate::js::ecmar_rt::rejected_promise_value(vm, promise);
+            report_module_error(vm, &reason, value);
             let _ = drain_res;
             return Err(CoreEngineError::Script(reason));
         }
         drain_res?;
         return Ok(());
     }
-    let eval_res = vm
-        .eval_module(entry_url, source)
-        .map(|_| ())
-        .map_err(|err| CoreEngineError::Script(err.to_string()));
-    let drain_res = drain_all_microtasks_watched(state, vm, watchdog);
-    if let Err(ref err) = eval_res {
-        report_module_eval_error(vm, entry_url, &err.to_string());
+    let mut eval_res = Ok(());
+    if let Err(err) = vm.eval_module(entry_url, source) {
+        let value = crate::js::uncaught::thrown_value(vm, &err);
+        report_module_error(vm, &err.to_string(), value);
+        eval_res = Err(CoreEngineError::Script(err.to_string()));
     }
+    let drain_res = drain_all_microtasks_watched(state, vm, watchdog);
     eval_res?;
     drain_res?;
     Ok(())

@@ -204,15 +204,13 @@ impl OopifProcessPoolBridge {
             Ok(Some(_)) => {}
             Ok(None) => {
                 self.release_child_at(*page_id, iframe_slot).await;
-                let messages = page
-                    .push_same_site_document_direct(
-                        *page_id,
-                        &target.parent_url,
-                        item,
-                        Some(iframe_slot),
-                    )
-                    .await;
-                self.route_cross_process_messages(*page_id, messages).await;
+                page.push_same_site_document_direct(
+                    *page_id,
+                    &target.parent_url,
+                    item,
+                    Some(iframe_slot),
+                )
+                .await;
             }
             Err(_) => {
                 self.release_child_at(*page_id, iframe_slot).await;

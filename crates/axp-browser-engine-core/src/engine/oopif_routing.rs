@@ -179,7 +179,7 @@ impl CoreRenderer {
             init,
             self.allow_jit,
         );
-        frame.remote_top_site = Some(top_site);
+        frame.remote_page = Some(super::frame_state::RemotePage::new(top_site));
         self.insert_and_finish_child_frame(
             tab_id,
             child_frame_id,
@@ -198,10 +198,13 @@ impl CoreRenderer {
         child_frame_id: u64,
         origin_id: u64,
         url: String,
-        frame: FrameState,
+        mut frame: FrameState,
         subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
         mut local_storage_writes: Vec<(String, Option<String>)>,
     ) -> Result<RendererToHost, CoreEngineError> {
+        let hints = frame.pending_tick_subresources.clone();
+        super::subresource_ingest_helpers::seed_pending_stylesheet_urls(&mut frame, &hints);
+        super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &hints);
         self.frames.insert(child_frame_id, frame);
         self.last_active_frame_id = Some(child_frame_id);
         local_storage_writes.extend(self.try_finalize_pending_scripts(child_frame_id));
@@ -545,7 +548,7 @@ fn run_child_initial_scripts(
         .collect();
     ChildInitialScriptsResult {
         js_actor: Some(actor),
-        last_script_error: err.map(|e| e.to_string()),
+        last_script_error: err.map(|e| e.to_string()).or(outcome.uncaught_error),
         console_logs: outcome.console_logs,
         console_errors: outcome.console_errors,
         unhandled_rejections: outcome.unhandled_rejections,
@@ -749,7 +752,7 @@ fn build_child_frame_state(
         pending_cancelled_fetch_ids: Vec::new(),
         pending_cookie_writes: init.pending_cookie_writes,
         pending_child_storage_writes: Vec::new(),
-        remote_top_site: None,
+        remote_page: None,
         pending_cross_process_messages: init.pending_cross_process_messages,
         pending_idb_ops: Vec::new(),
         pending_realtime_commands: init.realtime_commands,
@@ -785,7 +788,7 @@ fn build_child_frame_state(
         pending_font_urls: std::collections::HashSet::new(),
         pending_stylesheet_urls: std::collections::HashSet::new(),
         pending_image_urls: std::collections::HashSet::new(),
-        font_wait_ticks: 0,
+        style_waits: super::frame_state::StyleWaits::default(),
         autofocus_done: false,
         history_scroll: super::history_steps::HistoryScroll::default(),
     }

@@ -274,7 +274,7 @@ impl CoreRenderer {
             fetch_cache,
             pending.import_map,
         );
-        let mut outbound = outcome.outbound_agent_messages;
+        let mut outbound = std::mem::take(&mut frame.queued_agent_messages);
         if !outbound.is_empty() {
             super::agent_routing::drain_agent_messages(
                 frame,

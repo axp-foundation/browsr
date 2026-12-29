@@ -12,7 +12,7 @@ use crate::js::ecmar_rt::{
     get_vm_data, js_bool, js_num, js_str, js_undef, pin_internal_gc_root, range_error, set_prop,
     set_vm_data, throw_dom_exception, type_error,
 };
-use crate::js::iframe_lifecycle::call_in_doc;
+use crate::js::uncaught::call_listener;
 
 use super::event_source::{
     ES_CLOSED, ES_CONNECTING, ES_OPEN, EventSourceData, deliver_sse_event, deliver_sse_opened,
@@ -408,11 +408,11 @@ pub(super) fn fire_event(
     if let Ok(handler) = vm.get_property(target_val, &prop_name)
         && is_callable(vm, handler)
     {
-        let _ = call_in_doc(vm, doc_id, handler, target_val, &[ev_val])?;
+        call_listener(vm, doc_id, handler, target_val, &[ev_val])?;
     }
     for l in listeners {
         if l.event_type == event_type && is_callable(vm, l.callback) {
-            let _ = call_in_doc(vm, doc_id, l.callback, target_val, &[ev_val])?;
+            call_listener(vm, doc_id, l.callback, target_val, &[ev_val])?;
         }
     }
     Ok(())

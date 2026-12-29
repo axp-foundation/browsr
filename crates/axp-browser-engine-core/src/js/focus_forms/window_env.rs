@@ -22,6 +22,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
 use crate::js::media_state::can_play_mime;
+use crate::js::uncaught::call_listener;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 
 /// Install all Section 5 APIs onto `window`, `doc`, and `el_proto`.
@@ -415,7 +416,7 @@ fn invoke_idle_callback(vm: &mut Vm, id: u64) -> EcmaResult<JsValue> {
         return Ok(js_undef());
     };
     let deadline = make_idle_deadline(vm)?;
-    let _ = call_in_doc(vm, doc_id, cb, js_undef(), &[deadline])?;
+    call_listener(vm, doc_id, cb, js_undef(), &[deadline])?;
     Ok(js_undef())
 }
 
@@ -488,8 +489,8 @@ fn scheduler_post_task(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRes
         Ok(Some(val)) => make_resolved_promise(vm, val),
         Ok(None) => make_resolved_promise(vm, js_undef()),
         Err(err) => {
-            let msg = js_str(vm, &err.to_string())?;
-            make_rejected_promise(vm, msg)
+            let reason = crate::js::uncaught::thrown_value(vm, &err).unwrap_or_else(js_undef);
+            make_rejected_promise(vm, reason)
         }
     }
 }

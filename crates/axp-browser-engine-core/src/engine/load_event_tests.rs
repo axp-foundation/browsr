@@ -209,30 +209,110 @@ fn external_script_kinds_see_the_matching_ready_state() {
     );
 }
 
+/// Open `html` as an iframe of a page in another process.
+fn open_child(renderer: &mut CoreRenderer, html: String) -> RendererToHost {
+    let reply = renderer.open_child_frame(OpenChildFrameArgs {
+        tab_id: 1,
+        child_frame_id: 1_000_000,
+        parent_frame_id: 1,
+        top_frame_id: 1,
+        parent_length: 1,
+        viewport_width: 300,
+        viewport_height: 150,
+        referrer: String::new(),
+        attention: axp_browser_ipc::WirePageAttention::Visible,
+        url: "http://localhost:8862/child.html".to_owned(),
+        html,
+        top_url: PAGE.to_owned(),
+        local_storage_seed: Vec::new(),
+        idb_seed: Vec::new(),
+    });
+    reply.expect("open child")
+}
+
+/// Return what a child document sends: the text of a message, or `loaded`.
+fn sent(messages: Vec<WireCrossProcessMessage>) -> Vec<String> {
+    let texts = messages.into_iter().filter_map(|message| match message {
+        WireCrossProcessMessage::PostMessage { payload_json, .. } => Some(payload_json),
+        WireCrossProcessMessage::FrameLoaded { .. } => Some("loaded".to_owned()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+const TELL_LOAD: &str =
+    "<script>addEventListener('load', () => parent.postMessage('mine', '*'))</script>";
+
+#[test]
+fn a_child_of_another_process_reports_its_load_once() {
+    let mut renderer = CoreRenderer::new();
+    let RendererToHost::Navigated {
+        outbound_cross_process_messages,
+        ..
+    } = open_child(&mut renderer, TELL_LOAD.to_owned())
+    else {
+        panic!("not opened");
+    };
+    let messages = sent(outbound_cross_process_messages);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("mine") && messages[1] == "loaded");
+
+    // An image delays both the event and the report.
+    let mut renderer = CoreRenderer::new();
+    let html = format!("{TELL_LOAD}<img src='/a.png'>");
+    let reply = open_child(&mut renderer, html);
+    let RendererToHost::Navigated {
+        frame_id,
+        outbound_cross_process_messages,
+        ..
+    } = reply
+    else {
+        panic!("not opened");
+    };
+    assert!(sent(outbound_cross_process_messages).is_empty());
+    deliver(&mut renderer, frame_id, "image", "/a.png", 404, "");
+    let frame = renderer.frames.get_mut(&frame_id).expect("frame");
+    let messages = sent(std::mem::take(&mut frame.pending_cross_process_messages));
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("mine") && messages[1] == "loaded");
+    let RendererToHost::TickFrameResult {
+        outbound_cross_process_messages,
+        ..
+    } = renderer.tick_frame(frame_id, 5).expect("tick")
+    else {
+        panic!("no tick");
+    };
+    assert!(sent(outbound_cross_process_messages).is_empty());
+}
+
+#[test]
+fn images_and_style_sheets_delay_the_load_event() {
+    for (tag, kind, url) in [
+        ("<img src='/a.png'>", "image", "/a.png"),
+        (
+            "<link rel=stylesheet href='/a.css'>",
+            "stylesheet",
+            "/a.css",
+        ),
+    ] {
+        for status in [200, 404] {
+            let mut renderer = CoreRenderer::new();
+            let frame = open(&mut renderer, &format!("{LOGGER}{tag}"));
+            assert_eq!(text(&mut renderer, frame, "#log"), BEFORE_LOAD, "{tag}");
+            deliver(&mut renderer, frame, kind, url, status, "");
+            assert_eq!(text(&mut renderer, frame, "#log"), WITH_LOAD, "{tag}");
+        }
+    }
+    let mut renderer = CoreRenderer::new();
+    let frame = open(&mut renderer, &format!("{LOGGER}<img src='data:,x'>"));
+    assert_eq!(text(&mut renderer, frame, "#log"), WITH_LOAD);
+}
+
 #[test]
 fn cross_process_child_runs_inline_scripts_once() {
     let mut renderer = CoreRenderer::new();
     let html = format!("{LOGGER}<script src='/c.js'></script><script>log('after')</script>");
-    let frame = frame_of(
-        renderer
-            .open_child_frame(OpenChildFrameArgs {
-                tab_id: 1,
-                child_frame_id: 1_000_000,
-                parent_frame_id: 1,
-                top_frame_id: 1,
-                parent_length: 1,
-                viewport_width: 300,
-                viewport_height: 150,
-                referrer: String::new(),
-                attention: axp_browser_ipc::WirePageAttention::Visible,
-                url: "http://localhost:8862/child.html".to_owned(),
-                html,
-                top_url: PAGE.to_owned(),
-                local_storage_seed: Vec::new(),
-                idb_seed: Vec::new(),
-            })
-            .expect("open child"),
-    );
+    let frame = frame_of(open_child(&mut renderer, html));
     assert_eq!(text(&mut renderer, frame, "#log"), "script:loading;");
     let url = "http://localhost:8862/c.js";
     deliver(&mut renderer, frame, "script", url, 200, "log('external')");
@@ -410,5 +490,42 @@ fn failed_image_does_not_block_window_load() {
     let frame = open(&mut renderer, &html);
     assert_eq!(text(&mut renderer, frame, "#log"), BEFORE_LOAD);
     deliver(&mut renderer, frame, "image", "missing.png", 404, "");
+    assert_eq!(text(&mut renderer, frame, "#log"), WITH_LOAD);
+}
+
+#[test]
+fn load_waits_for_a_style_sheet_that_a_script_adds_and_requests_each_sheet_once() {
+    let mut renderer = CoreRenderer::new();
+    let html = format!(
+        "<link rel=stylesheet href='/page.css'>{LOGGER}<script>
+         const link = document.createElement('link');
+         link.rel = 'stylesheet'; link.href = '/added.css'; document.head.append(link);
+         </script>"
+    );
+    let opened = renderer.open_url(1, PAGE, Some(&html), Vec::new());
+    let RendererToHost::Navigated {
+        frame_id: frame,
+        subresources,
+        ..
+    } = opened.expect("open page")
+    else {
+        panic!("expected Navigated");
+    };
+    let mut requested: Vec<String> = subresources.into_iter().map(|h| h.raw_url).collect();
+    deliver(&mut renderer, frame, "stylesheet", "/page.css", 200, "p{}");
+    for _ in 0..4 {
+        let RendererToHost::TickFrameResult {
+            pending_subresources,
+            ..
+        } = renderer.tick_frame(frame, 0).expect("tick")
+        else {
+            panic!("expected TickFrameResult");
+        };
+        requested.extend(pending_subresources.into_iter().map(|hint| hint.raw_url));
+    }
+    requested.sort();
+    assert_eq!(requested, ["/added.css", "/page.css"]);
+    assert_eq!(text(&mut renderer, frame, "#log"), BEFORE_LOAD);
+    deliver(&mut renderer, frame, "stylesheet", "/added.css", 404, "");
     assert_eq!(text(&mut renderer, frame, "#log"), WITH_LOAD);
 }

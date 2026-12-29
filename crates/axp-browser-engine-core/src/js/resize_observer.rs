@@ -18,8 +18,9 @@ use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::observer::is_callable;
+use crate::js::uncaught::call_listener;
 use crate::layout::LayoutTree;
 
 const MAX_DEPTH: usize = 4_096;
@@ -434,7 +435,7 @@ fn report(vm: &mut Vm, observer: JsValue, changes: Vec<Change>) -> EcmaResult<()
         }
         let entries = JsValue::from_handle(alloc_array(vm, entries)?);
         push_gc_root(vm, entries);
-        call_in_doc(vm, doc_id, callback, observer, &[entries, observer])?;
+        call_listener(vm, doc_id, callback, observer, &[entries, observer])?;
         Ok(())
     })();
     restore_gc_roots(vm, mark);

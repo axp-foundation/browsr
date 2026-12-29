@@ -387,7 +387,7 @@ impl OopifProcessPoolBridge {
             return;
         };
         if !(200..300).contains(&item.status) {
-            let _ = parent_adapter
+            parent_adapter
                 .push_same_site_document_direct(parent_remote_fid, &base_url, &item, None)
                 .await;
             return;
@@ -442,13 +442,9 @@ impl OopifProcessPoolBridge {
                 self.release_child_at(parent_child_fid, slot).await;
             }
             // The next tick of the child sends what this document starts.
-            let outbound = parent_adapter
+            parent_adapter
                 .push_same_site_document_direct(parent_remote_fid, base_url, item, navigated_slot)
                 .await;
-            if !outbound.is_empty() {
-                self.route_cross_process_messages(parent_child_fid, outbound)
-                    .await;
-            }
             return;
         }
         Box::pin(self.place_cross_site_grandchild(
@@ -597,11 +593,12 @@ impl OopifProcessPoolBridge {
             self.route_cross_process_messages_from_slot(slot_id, gc_fid, child_outbound)
                 .await;
         }
-        self.route_host_synthesized_messages(
-            gc_fid,
-            vec![frame_loaded(parent_child_fid, gc_fid, iframe_slot)],
-        )
-        .await;
+        // A document in the process of the page has loaded here. Another one reports it itself.
+        if shared_host_fid.is_some() {
+            let loaded = frame_loaded(parent_child_fid, gc_fid, iframe_slot);
+            self.route_host_synthesized_messages(gc_fid, vec![loaded])
+                .await;
+        }
     }
 
     async fn resolve_grandchild_target(

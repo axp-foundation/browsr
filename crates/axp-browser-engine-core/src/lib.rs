@@ -7,6 +7,7 @@ mod dom_changes;
 mod dom_mutate;
 mod dom_offsets;
 mod dom_ops;
+mod dom_reactions;
 mod dom_readiness;
 mod dom_scroll;
 mod dom_simple_fragment;

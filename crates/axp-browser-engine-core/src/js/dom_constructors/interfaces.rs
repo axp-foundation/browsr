@@ -4,6 +4,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, js_bool, js_num, js_str, js_undef, string_of,
 };
@@ -21,9 +22,19 @@ pub(super) fn install_processing_instruction_proto(vm: &mut Vm, proto: Handle) -
     define_method(vm, proto, "hasAttributes", Box::new(pi_has_attributes))?;
     define_method(vm, proto, "hasAttribute", Box::new(pi_has_attribute))?;
     define_method(vm, proto, "getAttribute", Box::new(pi_get_attribute))?;
-    define_method(vm, proto, "setAttribute", Box::new(pi_set_attribute))?;
+    define_method(
+        vm,
+        proto,
+        "setAttribute",
+        Box::new(reacting!(pi_set_attribute)),
+    )?;
     define_method(vm, proto, "getAttributeNames", Box::new(pi_get_attr_names))?;
-    define_method(vm, proto, "toggleAttribute", Box::new(pi_toggle_attribute))?;
+    define_method(
+        vm,
+        proto,
+        "toggleAttribute",
+        Box::new(reacting!(pi_toggle_attribute)),
+    )?;
     Ok(())
 }
 
@@ -48,19 +59,27 @@ pub(super) fn install_character_data_proto(vm: &mut Vm, proto: Handle) -> EcmaRe
     define_method(vm, proto, "insertData", Box::new(char_data_insert))?;
     define_method(vm, proto, "deleteData", Box::new(char_data_delete))?;
     define_method(vm, proto, "replaceData", Box::new(char_data_replace))?;
-    define_method(vm, proto, "before", Box::new(char_data_before))?;
-    define_method(vm, proto, "after", Box::new(char_data_after))?;
-    define_method(vm, proto, "replaceWith", Box::new(char_data_replace_with))?;
-    define_method(vm, proto, "remove", Box::new(char_data_remove))?;
+    define_method(vm, proto, "before", Box::new(reacting!(char_data_before)))?;
+    define_method(vm, proto, "after", Box::new(reacting!(char_data_after)))?;
+    define_method(
+        vm,
+        proto,
+        "replaceWith",
+        Box::new(reacting!(char_data_replace_with)),
+    )?;
+    define_method(vm, proto, "remove", Box::new(reacting!(char_data_remove)))?;
     use crate::js::dom_html_insert as hi;
     type M = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     for (name, f) in [
-        ("beforeHTML", hi::node_before_html as M),
-        ("beforeHTMLUnsafe", hi::node_before_html_unsafe),
-        ("afterHTML", hi::node_after_html),
-        ("afterHTMLUnsafe", hi::node_after_html_unsafe),
-        ("replaceWithHTML", hi::node_replace_with_html),
-        ("replaceWithHTMLUnsafe", hi::node_replace_with_html_unsafe),
+        ("beforeHTML", reacting!(hi::node_before_html) as M),
+        ("beforeHTMLUnsafe", reacting!(hi::node_before_html_unsafe)),
+        ("afterHTML", reacting!(hi::node_after_html)),
+        ("afterHTMLUnsafe", reacting!(hi::node_after_html_unsafe)),
+        ("replaceWithHTML", reacting!(hi::node_replace_with_html)),
+        (
+            "replaceWithHTMLUnsafe",
+            reacting!(hi::node_replace_with_html_unsafe),
+        ),
     ] {
         define_method(vm, proto, name, Box::new(f))?;
     }

@@ -562,6 +562,7 @@ pub(super) fn eval_dynamic_module_script(
     );
     super::bench_subresources::restore_turn_state(frame, local_storage, returned);
     super::frame_state::apply_turn_side_effects(frame, &outcome);
+    super::frame_state::queue_turn_messages(frame, &outcome);
     super::frame_state::append_pending_fetch_hints(
         &mut frame.pending_tick_subresources,
         &outcome.pending_fetches,
@@ -626,6 +627,7 @@ pub(super) fn run_same_origin_iframe_turn(
         frame.last_script_error = Some(error.to_string());
     }
     super::frame_state::apply_turn_side_effects(frame, &outcome);
+    super::frame_state::queue_turn_messages(frame, &outcome);
     super::frame_state::append_pending_fetch_hints(
         &mut frame.pending_tick_subresources,
         &outcome.pending_fetches,

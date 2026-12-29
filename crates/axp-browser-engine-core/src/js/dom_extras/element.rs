@@ -8,6 +8,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_str, define_method, define_stateless_accessor,
@@ -68,9 +69,9 @@ pub(crate) fn attach_extra_node_apis(vm: &mut Vm, proto: Handle) -> EcmaResult<(
     define_stateless_accessor(vm, proto, "namespaceURI", Some(el_get_namespace_uri), None)?;
     define_stateless_accessor(vm, proto, "localName", Some(el_get_local_name), None)?;
     define_stateless_accessor(vm, proto, "prefix", Some(|_, _, _| Ok(js_null())), None)?;
-    define_stateless_method(vm, proto, "replaceChild", el_replace_child)?;
-    define_stateless_method(vm, proto, "removeChild", element_remove_child)?;
-    define_stateless_method(vm, proto, "cloneNode", el_clone_node)?;
+    define_stateless_method(vm, proto, "replaceChild", reacting!(el_replace_child))?;
+    define_stateless_method(vm, proto, "removeChild", reacting!(element_remove_child))?;
+    define_stateless_method(vm, proto, "cloneNode", reacting!(el_clone_node))?;
     define_method(vm, proto, "contains", Box::new(el_contains))?;
     define_method(
         vm,
@@ -98,35 +99,35 @@ fn attach_value_accessors(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         proto,
         "className",
         Some(element_get_class_name),
-        Some(element_set_class_name),
+        Some(reacting!(element_set_class_name)),
     )?;
     define_stateless_accessor(
         vm,
         proto,
         "innerHTML",
         Some(element_get_inner_html),
-        Some(element_set_inner_html),
+        Some(reacting!(element_set_inner_html)),
     )?;
     define_stateless_accessor(
         vm,
         proto,
         "outerHTML",
         Some(super::outer_html::element_get_outer_html),
-        Some(super::outer_html::element_set_outer_html),
+        Some(reacting!(super::outer_html::element_set_outer_html)),
     )?;
     define_stateless_accessor(
         vm,
         proto,
         "outerText",
         Some(super::outer_html::element_get_outer_text),
-        Some(super::outer_html::element_set_outer_text),
+        Some(reacting!(super::outer_html::element_set_outer_text)),
     )?;
     define_stateless_accessor(
         vm,
         proto,
         "style",
         Some(element_get_style),
-        Some(element_set_style),
+        Some(reacting!(element_set_style)),
     )?;
     define_stateless_accessor(
         vm,
@@ -180,46 +181,69 @@ fn attach_extra_element_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         "getClientRects",
         Box::new(element_get_client_rects),
     )?;
-    define_stateless_method(vm, proto, "append", element_append)?;
+    define_stateless_method(vm, proto, "append", reacting!(element_append))?;
     define_stateless_method(
         vm,
         proto,
         "prepend",
-        crate::js::dom_constructors::node_prepend,
+        reacting!(crate::js::dom_constructors::node_prepend),
     )?;
     define_stateless_method(
         vm,
         proto,
         "before",
-        crate::js::dom_constructors::char_data_before,
+        reacting!(crate::js::dom_constructors::char_data_before),
     )?;
     define_stateless_method(
         vm,
         proto,
         "after",
-        crate::js::dom_constructors::char_data_after,
+        reacting!(crate::js::dom_constructors::char_data_after),
     )?;
     define_stateless_method(
         vm,
         proto,
         "replaceWith",
-        crate::js::dom_constructors::char_data_replace_with,
+        reacting!(crate::js::dom_constructors::char_data_replace_with),
     )?;
     attach_positional_html_methods(vm, proto)?;
     define_method(
         vm,
         proto,
         "setAttributeNS",
-        Box::new(element_set_attribute_ns),
+        Box::new(reacting!(element_set_attribute_ns)),
     )?;
     define_stateless_accessor(vm, proto, "attributes", Some(element_get_attributes), None)?;
     define_stateless_method(
         vm,
         proto,
         "removeAttributeNode",
-        element_remove_attribute_node,
+        reacting!(element_remove_attribute_node),
     )?;
     define_method(vm, proto, "hasAttribute", Box::new(el_has_attribute))?;
+    attach_query_methods(vm, proto)?;
+    define_method(
+        vm,
+        proto,
+        "replaceChildren",
+        Box::new(reacting!(el_replace_children)),
+    )?;
+    define_method(
+        vm,
+        proto,
+        "insertAdjacentHTML",
+        Box::new(reacting!(el_insert_adjacent_html)),
+    )?;
+    define_method(
+        vm,
+        proto,
+        "insertAdjacentText",
+        Box::new(reacting!(el_insert_adjacent_text)),
+    )?;
+    Ok(())
+}
+
+fn attach_query_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     define_method(vm, proto, "querySelector", Box::new(el_query_selector))?;
     define_method(
         vm,
@@ -239,19 +263,6 @@ fn attach_extra_element_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         "getElementsByClassName",
         Box::new(el_get_elements_by_class_name),
     )?;
-    define_method(vm, proto, "replaceChildren", Box::new(el_replace_children))?;
-    define_method(
-        vm,
-        proto,
-        "insertAdjacentHTML",
-        Box::new(el_insert_adjacent_html),
-    )?;
-    define_method(
-        vm,
-        proto,
-        "insertAdjacentText",
-        Box::new(el_insert_adjacent_text),
-    )?;
     Ok(())
 }
 
@@ -260,18 +271,21 @@ fn attach_positional_html_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
     for (name, f) in [
         (
             "setHTMLUnsafe",
-            hi::element_set_html_unsafe as StatelessMethodFn,
+            reacting!(hi::element_set_html_unsafe) as StatelessMethodFn,
         ),
-        ("appendHTML", hi::node_append_html),
-        ("appendHTMLUnsafe", hi::node_append_html_unsafe),
-        ("prependHTML", hi::node_prepend_html),
-        ("prependHTMLUnsafe", hi::node_prepend_html_unsafe),
-        ("beforeHTML", hi::node_before_html),
-        ("beforeHTMLUnsafe", hi::node_before_html_unsafe),
-        ("afterHTML", hi::node_after_html),
-        ("afterHTMLUnsafe", hi::node_after_html_unsafe),
-        ("replaceWithHTML", hi::node_replace_with_html),
-        ("replaceWithHTMLUnsafe", hi::node_replace_with_html_unsafe),
+        ("appendHTML", reacting!(hi::node_append_html)),
+        ("appendHTMLUnsafe", reacting!(hi::node_append_html_unsafe)),
+        ("prependHTML", reacting!(hi::node_prepend_html)),
+        ("prependHTMLUnsafe", reacting!(hi::node_prepend_html_unsafe)),
+        ("beforeHTML", reacting!(hi::node_before_html)),
+        ("beforeHTMLUnsafe", reacting!(hi::node_before_html_unsafe)),
+        ("afterHTML", reacting!(hi::node_after_html)),
+        ("afterHTMLUnsafe", reacting!(hi::node_after_html_unsafe)),
+        ("replaceWithHTML", reacting!(hi::node_replace_with_html)),
+        (
+            "replaceWithHTMLUnsafe",
+            reacting!(hi::node_replace_with_html_unsafe),
+        ),
     ] {
         define_stateless_method(vm, proto, name, f)?;
     }

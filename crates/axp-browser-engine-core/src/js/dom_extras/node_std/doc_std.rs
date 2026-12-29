@@ -7,6 +7,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_bridge::{build_document_object_for, check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_str, define_stateless_accessor, define_stateless_method,
     get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, range_error,
@@ -81,11 +82,11 @@ pub(super) fn install_document_std_proto(vm: &mut Vm, proto: Handle) -> EcmaResu
         define_stateless_accessor(vm, proto, name, Some(getter), setter)?;
     }
     let methods: [(&str, StatelessMethodFn); 8] = [
-        ("adoptNode", doc_adopt_node),
+        ("adoptNode", reacting!(doc_adopt_node)),
         ("getElementsByTagNameNS", doc_get_elements_by_tag_name_ns),
         ("createAttribute", doc_create_attribute),
         ("createAttributeNS", doc_create_attribute_ns),
-        ("replaceChildren", doc_replace_children),
+        ("replaceChildren", reacting!(doc_replace_children)),
         ("evaluate", crate::js::xpath::document_evaluate),
         (
             "createExpression",

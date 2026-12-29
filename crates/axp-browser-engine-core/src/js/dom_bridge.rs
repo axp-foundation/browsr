@@ -86,6 +86,8 @@ pub(crate) struct DomBridgeState {
     pub(crate) console_logs: Vec<String>,
     pub(crate) console_errors: Vec<(Option<u32>, String)>,
     pub(crate) unhandled_rejections: Vec<(Option<u32>, String)>,
+    /// Text of the last exception that no script caught in this turn.
+    pub(crate) uncaught_error: Option<String>,
     pub(crate) scroll_to: Option<(f32, f32)>,
     pub(crate) base_url: Option<String>,
     /// Single-entry cache of `(base_url, serialized_origin)` to skip re-parsing on storage hot paths.
@@ -166,6 +168,7 @@ impl DomBridgeState {
             console_logs: Vec::new(),
             console_errors: Vec::new(),
             unhandled_rejections: Vec::new(),
+            uncaught_error: None,
             scroll_to: None,
             base_url,
             cached_origin,
@@ -204,6 +207,18 @@ impl DomBridgeState {
             virtual_elapsed_ms: None,
             time_origin_ms,
         }
+    }
+
+    /// Write an exception that no script caught to the console of `doc_id`.
+    pub(crate) fn record_uncaught(&mut self, doc_id: Option<u32>, text: &str) {
+        let line = format!("[error] Uncaught {text}");
+        if self.console_errors.len() < self.limits.max_console_logs {
+            self.console_errors.push((doc_id, line.clone()));
+        }
+        if self.console_logs.len() < self.limits.max_console_logs {
+            self.console_logs.push(line);
+        }
+        self.uncaught_error = Some(text.to_owned());
     }
 
     pub(crate) fn record_unhandled_rejections(&mut self, doc_id: Option<u32>, reasons: &[String]) {

@@ -136,6 +136,7 @@ impl FrameJsRealm {
         guard.console_logs.clear();
         guard.console_errors.clear();
         guard.unhandled_rejections.clear();
+        guard.uncaught_error = None;
         guard.scroll_to = None;
         guard.last_url = None;
         guard.history_entries.clear();
@@ -295,6 +296,7 @@ impl FrameJsRealm {
             console_logs: std::mem::take(&mut guard.console_logs),
             console_errors: std::mem::take(&mut guard.console_errors),
             unhandled_rejections: std::mem::take(&mut guard.unhandled_rejections),
+            uncaught_error: guard.uncaught_error.take(),
             scroll_to: guard.scroll_to.take(),
             last_url,
             pending_navigation,

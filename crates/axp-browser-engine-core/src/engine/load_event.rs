@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use axp_browser_ipc::WireCrossProcessMessage;
+
 use crate::dom_readiness::DocumentReadiness;
 use crate::js::JsLimits;
 use crate::subresource::CompletedSubresource;
@@ -47,25 +49,63 @@ pub(super) fn iframe_settled(frame: &FrameState, slot: u32, generation: u32) -> 
             || frame.frame_tree.remote_child_loaded(slot))
 }
 
+/// Return whether `load` was sent, or waits for the parser or for a resource of the page.
+fn is_load_held(frame: &FrameState) -> bool {
+    let is_sheet_missing = |&(slot, generation): &(u32, u32)| {
+        frame.dom.get_checked(slot, generation).is_some()
+            && frame.dom.is_connected(slot)
+            && !frame.completed_script_slots.contains(&(slot, generation))
+    };
+    frame.dom.readiness == DocumentReadiness::Complete
+        || !frame.lifecycle_dispatched
+        || !frame.pending_image_urls.is_empty()
+        || !frame.pending_stylesheet_urls.is_empty()
+        || !frame.pending_dynamic_scripts.is_empty()
+        || frame.style_waits.sheets.iter().any(is_sheet_missing)
+        || frame
+            .dom
+            .load_delaying_iframes()
+            .into_iter()
+            .any(|(slot, generation)| !iframe_settled(frame, slot, generation))
+}
+
 impl CoreRenderer {
-    /// Fire the held `load` event of `frame_id` once its scripts ran and its frames settled.
+    /// Fire the held `load` event of `frame_id` once all that it waits for is there.
     ///
-    /// Returns the `localStorage` changes that the handlers made.
+    /// The page around a frame of another process hears of it too. Returns the `localStorage`
+    /// changes that the handlers made.
     pub(super) fn try_fire_load_event(&mut self, frame_id: u64) -> Vec<(String, Option<String>)> {
+        let writes = self.fire_held_load_event(frame_id);
+        if let Some(frame) = self.frames.get_mut(&frame_id)
+            && frame.dom.readiness == DocumentReadiness::Complete
+            && let Some(page) = &mut frame.remote_page
+            && !page.is_load_reported
+        {
+            page.is_load_reported = true;
+            // The host knows which page and which `<iframe>` it is.
+            let loaded = WireCrossProcessMessage::FrameLoaded {
+                parent_frame_id: 0,
+                child_frame_id: frame_id,
+                iframe_slot: 0,
+            };
+            frame.pending_cross_process_messages.push(loaded);
+        }
+        writes
+    }
+
+    fn fire_held_load_event(&mut self, frame_id: u64) -> Vec<(String, Option<String>)> {
+        let is_ready = |frame: &FrameState| !is_load_held(frame);
+        if !self.frames.get(&frame_id).is_some_and(is_ready) {
+            return Vec::new();
+        }
+        // Scripts can add images and iframes until the last moment.
+        self.request_added_resources(frame_id);
         let limits = self.active_js_limits();
         let max_hints = self.max_subresource_hints();
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
-        if frame.dom.readiness == DocumentReadiness::Complete
-            || !frame.lifecycle_dispatched
-            || !frame.pending_image_urls.is_empty()
-            || frame
-                .dom
-                .load_delaying_iframes()
-                .into_iter()
-                .any(|(slot, generation)| !iframe_settled(frame, slot, generation))
-        {
+        if is_load_held(frame) {
             return Vec::new();
         }
         let key = frame.storage_key();
@@ -92,7 +132,8 @@ impl CoreRenderer {
                 self.pending_fetch_meta
                     .insert(pf.request_id, (pf.cache_mode, pf.headers.clone(), origin));
             }
-            let mut outbound = outcome.outbound_agent_messages;
+            // The step put its messages behind the older ones of the document.
+            let mut outbound = std::mem::take(&mut frame.queued_agent_messages);
             if !outbound.is_empty() {
                 super::agent_routing::drain_agent_messages(
                     frame,

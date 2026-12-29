@@ -154,6 +154,9 @@ pub(super) fn record_child_outcome(
     if outcome.scroll_to.is_some() {
         frame.layout_dirty = true;
     }
+    if outcome.uncaught_error.is_some() {
+        frame.last_script_error.clone_from(&outcome.uncaught_error);
+    }
     for log in &outcome.console_logs {
         if frame.console_logs.len() < 256 {
             frame.console_logs.push(log.clone());

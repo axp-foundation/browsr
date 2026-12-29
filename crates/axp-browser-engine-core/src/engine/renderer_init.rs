@@ -74,7 +74,7 @@ pub(super) fn build_initial_frame_state(
         pending_cancelled_fetch_ids: Vec::new(),
         pending_cookie_writes: Vec::new(),
         pending_child_storage_writes: Vec::new(),
-        remote_top_site: None,
+        remote_page: None,
         pending_cross_process_messages: Vec::new(),
         pending_idb_ops: Vec::new(),
         pending_realtime_commands: prep.built.pending_realtime_commands,
@@ -110,7 +110,7 @@ pub(super) fn build_initial_frame_state(
         pending_font_urls: HashSet::new(),
         pending_stylesheet_urls: HashSet::new(),
         pending_image_urls: HashSet::new(),
-        font_wait_ticks: 0,
+        style_waits: super::frame_state::StyleWaits::default(),
         autofocus_done: false,
         history_scroll: super::history_steps::HistoryScroll::default(),
     };

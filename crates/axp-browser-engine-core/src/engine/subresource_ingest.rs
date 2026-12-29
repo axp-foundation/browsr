@@ -756,6 +756,7 @@ impl CoreRenderer {
             frame.last_script_error = Some(error.to_string());
         }
         super::frame_state::apply_turn_side_effects(frame, &outcome);
+        super::frame_state::queue_turn_messages(frame, &outcome);
         super::bench_subresources::record_turn_subresource_hints(frame, &outcome, max_hints);
     }
 
@@ -1773,7 +1774,11 @@ document.body.appendChild(s);
             document.head.appendChild(link);
             document.getElementById("out").textContent = originOk + "|" + relOk + "|pending";
         </script></body></html>"#;
-        let RendererToHost::Navigated { frame_id, .. } = renderer
+        let RendererToHost::Navigated {
+            frame_id,
+            subresources,
+            ..
+        } = renderer
             .open_url(
                 1,
                 "https://www.typescriptlang.org/play",
@@ -1784,19 +1789,12 @@ document.body.appendChild(s);
         else {
             panic!("expected Navigated");
         };
-        let RendererToHost::TickFrameResult {
-            pending_subresources,
-            ..
-        } = renderer.tick_frame(frame_id, 50).expect("tick frame")
-        else {
-            panic!("expected TickFrameResult");
-        };
         assert!(
-            pending_subresources.iter().any(|h| {
+            subresources.iter().any(|h| {
                 h.kind == axp_browser_ipc::WireSubresourceKind::Stylesheet
-                    && h.raw_url == "https://www.typescriptlang.org/dyn.css"
+                    && h.raw_url == "/dyn.css"
             }),
-            "expected dynamic stylesheet hint, got: {pending_subresources:?}"
+            "expected dynamic stylesheet hint, got: {subresources:?}"
         );
         let _ = renderer.ingest_completed_subresource(CompletedSubresource {
             stream_id: 1,

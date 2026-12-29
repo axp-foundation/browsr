@@ -11,7 +11,8 @@ use crate::js::ecmar_rt::{
     alloc_object, arg, arg_f64, define_method, get_prop, get_vm_data, get_vm_data_mut, js_null,
     js_num, js_str, js_undef, pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 
 use super::install::is_callable;
 
@@ -159,7 +160,7 @@ pub(crate) fn resolve_geo_response(
             let _ = set_prop(vm, coords, "speed", js_null());
             let _ = set_prop(vm, pos_obj, "coords", JsValue::from_handle(coords));
             let _ = set_prop(vm, pos_obj, "timestamp", js_num(*timestamp_ms as f64));
-            let _ = call_in_doc(
+            let _ = call_listener(
                 vm,
                 doc_id,
                 success_cb,
@@ -236,7 +237,7 @@ fn invoke_geo_error(
     let msg_val = js_str(vm, message)?;
     set_prop(vm, err_obj, "code", js_num(code))?;
     set_prop(vm, err_obj, "message", msg_val)?;
-    let _ = call_in_doc(
+    let _ = call_listener(
         vm,
         doc_id,
         error_cb,

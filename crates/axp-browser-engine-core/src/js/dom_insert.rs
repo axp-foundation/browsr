@@ -7,7 +7,6 @@ use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_bridge::{check_string_limit, sync_inserted_wrapper_lifetimes, with_bridge};
-use crate::js::dom_constructors::notify_custom_elements_connected;
 use crate::js::dom_insert_helpers::{
     build_merge_ctx, compute_insert_tree_meta, inspect_insert_handles, notify_removed_ranges,
 };
@@ -610,7 +609,6 @@ pub(crate) fn dom_insert_nodes(
             plan.insert_idx,
             plan.moved.len(),
         );
-        notify_custom_elements_connected(vm, parent.clone(), &plan.moved)?;
         if plan.parent_connected {
             if plan.any_script {
                 for h in &plan.moved {

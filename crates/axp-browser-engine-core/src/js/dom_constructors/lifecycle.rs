@@ -17,7 +17,7 @@ use crate::js::events::{
 };
 use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 use crate::js::runtime::drain_all_microtasks_watched;
-use crate::js::web_apis::{dispatch_document_load_event, fire_load_unless_iframes_load};
+use crate::js::web_apis::{dispatch_document_load_event, fire_load_unless_delayed};
 
 /// Return the event target of the document `doc_id`.
 pub(crate) fn document_handle(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<Option<ElementHandle>> {
@@ -118,14 +118,14 @@ pub(crate) fn fire_at_document(vm: &mut Vm, doc_id: Option<u32>, name: &str) -> 
     Ok(())
 }
 
-/// Return whether an `<iframe>` of the main document still loads.
-pub(crate) fn main_document_has_loading_iframes(vm: &Vm) -> EcmaResult<bool> {
+/// Return whether a part of the main document can still load.
+///
+/// The engine knows the images and style sheets that wait. It fires `load` when there are none.
+pub(crate) fn main_document_still_loads(vm: &Vm) -> EcmaResult<bool> {
     read_doc_dom(vm, None, |state| {
-        state
-            .dom
-            .load_delaying_iframes()
-            .into_iter()
-            .any(|(slot, generation)| {
+        let iframes = state.dom.load_delaying_iframes();
+        state.dom.has_load_delaying_resources()
+            || iframes.into_iter().any(|(slot, generation)| {
                 !state
                     .child_frames
                     .get(&slot)
@@ -152,7 +152,7 @@ pub(crate) fn fire_pending_lifecycle(
     if frames_settled {
         dispatch_document_load_event(vm).map_err(script_error)
     } else {
-        fire_load_unless_iframes_load(vm).map_err(script_error)
+        fire_load_unless_delayed(vm).map_err(script_error)
     }
 }
 

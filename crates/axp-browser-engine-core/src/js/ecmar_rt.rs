@@ -574,6 +574,15 @@ pub fn make_pending_promise(vm: &mut Vm) -> EcmaResult<(Handle, JsValue, JsValue
     ))
 }
 
+/// Return the value that rejected the `Promise` `val`.
+#[must_use]
+pub fn rejected_promise_value(vm: &Vm, val: JsValue) -> Option<JsValue> {
+    match vm.heap.promise(val.as_handle()?)?.state {
+        PromiseState::Rejected(reason) => Some(reason),
+        PromiseState::Pending | PromiseState::Fulfilled(_) => None,
+    }
+}
+
 /// Return the formatted rejection reason if `val` is a rejected `Promise`.
 #[must_use]
 pub fn rejected_promise_reason(vm: &mut Vm, val: JsValue) -> Option<String> {

@@ -18,8 +18,9 @@ use crate::js::modules::{
     evaluate_module_source_with_loader,
 };
 use crate::js::observer::drain_mutation_observers;
+use crate::js::stop_timer::is_timeout_error;
 use crate::js::web_apis::{dispatch_document_load_event, drain_timers, needs_script_realm};
-use crate::js::web_std::{drain_animation_frames, drain_microtasks};
+use crate::js::web_std::drain_animation_frames;
 
 const MAX_TRAVERSAL_NODES: usize = 65_536;
 
@@ -32,7 +33,15 @@ pub fn execute_document_scripts(
     limits: JsLimits,
 ) -> Result<JsRunOutcome, CoreEngineError> {
     let (outcome, err) = execute_document_scripts_with_partial(dom, None, None, limits, None, None);
-    match err {
+    strict_outcome(outcome, err)
+}
+
+/// Return an exception that no script caught as an error.
+fn strict_outcome(
+    outcome: JsRunOutcome,
+    err: Option<CoreEngineError>,
+) -> Result<JsRunOutcome, CoreEngineError> {
+    match err.or_else(|| outcome.uncaught_error.clone().map(CoreEngineError::Script)) {
         Some(error) => Err(error),
         None => Ok(outcome),
     }
@@ -60,10 +69,7 @@ pub fn execute_document_scripts_with_modules(
         None,
         Some(fetcher),
     );
-    match err {
-        Some(error) => Err(error),
-        None => Ok(outcome),
-    }
+    strict_outcome(outcome, err)
 }
 
 /// Execute inline document scripts and return both any partial outcome and an optional error.
@@ -135,20 +141,12 @@ pub(crate) fn eval_script_on_dom_with_fetch(
     )
 }
 
-/// Drain pending JS promise jobs and `queueMicrotask` callbacks in bounded rounds.
+/// Run the microtasks that wait, unless the time of the turn is over.
 pub(crate) fn drain_all_microtasks_watched(
     _state: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,
     watchdog: Option<&WatchdogTimer>,
 ) -> Result<(), CoreEngineError> {
-    for _ in 0..8 {
-        if let Some(wd) = watchdog {
-            wd.check()?;
-        }
-        vm.drain_microtasks()
-            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-        drain_microtasks(vm, watchdog)?;
-    }
     if let Some(wd) = watchdog {
         wd.check()?;
     }
@@ -196,6 +194,53 @@ fn mark_document_interactive(vm: &mut Vm) -> Result<(), CoreEngineError> {
     .map_err(|e| CoreEngineError::Script(e.to_string()))
 }
 
+/// Run a classic script of the page. An exception is reported and the next script still runs.
+pub(crate) fn run_page_script(vm: &mut Vm, source: &str) -> Result<(), CoreEngineError> {
+    let result = vm.eval_source(source.strip_prefix('\u{FEFF}').unwrap_or(source));
+    crate::js::uncaught::or_report(vm, None, result)
+        .map(|_| ())
+        .map_err(|err| CoreEngineError::Script(err.to_string()))
+}
+
+/// Load and run a module script. A module that does not load is an error in the console.
+fn run_external_module(
+    vm: &mut Vm,
+    loader: &Rc<ImportMapModuleLoader>,
+    src: &str,
+    base_url: Option<&str>,
+    shared: &Rc<RefCell<DomBridgeState>>,
+    watchdog: &WatchdogTimer,
+) -> Result<(), CoreEngineError> {
+    let loaded = loader
+        .resolve_specifier(src, base_url)
+        .and_then(|url| Ok((loader.fetch_module_source(&url)?, url)));
+    let (source, url) = match loaded {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            if let Ok(mut state) = shared.try_borrow_mut() {
+                state.record_uncaught(None, &err.to_string());
+            }
+            return Ok(());
+        }
+    };
+    evaluate_module_source_with_loader(
+        &source,
+        Some(url.as_str()),
+        Some(loader),
+        shared,
+        vm,
+        Some(watchdog),
+    )
+}
+
+/// Drop the error of a module that was reported already, unless it ends the turn.
+pub(crate) fn unless_turn_ends(result: Result<(), CoreEngineError>) -> Result<(), CoreEngineError> {
+    match result {
+        Err(err) if is_timeout_error(&err) => Err(err),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn execute_script_items(
     items: &[ScriptItem],
     loader: &Rc<ImportMapModuleLoader>,
@@ -211,7 +256,12 @@ pub(crate) fn execute_script_items(
             let mut map = import_map
                 .try_borrow_mut()
                 .map_err(|_| CoreEngineError::Script("import map re-entrancy error".to_owned()))?;
-            map.merge_json_with_base(source, base_url)?;
+            let merged = map.merge_json_with_base(source, base_url);
+            drop(map);
+            if let Err(err) = merged {
+                crate::js::uncaught::report_uncaught(vm, None, &err.to_string(), None)
+                    .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+            }
         }
     }
     for item in items {
@@ -251,9 +301,7 @@ pub(crate) fn execute_script_items(
                         vm, doc_id, slot, generation,
                     );
                 }
-                let eval_res = vm
-                    .eval_source(source.strip_prefix('\u{FEFF}').unwrap_or(source))
-                    .map_err(|js_err| CoreEngineError::Script(js_err.to_string()));
+                let eval_res = run_page_script(vm, source);
                 if let Ok(mut guard) = shared.try_borrow_mut() {
                     guard.current_script = prev_script;
                 }
@@ -263,31 +311,24 @@ pub(crate) fn execute_script_items(
             }
             ScriptItem::Module(source) => {
                 mark_document_interactive(vm)?;
-                evaluate_module_source_with_loader(
+                let result = evaluate_module_source_with_loader(
                     source,
                     base_url,
                     Some(loader),
                     shared,
                     vm,
                     Some(watchdog),
-                )?;
+                );
+                unless_turn_ends(result)?;
                 *scripts_executed = scripts_executed.saturating_add(1);
             }
             ScriptItem::ExternalModule {
                 src,
                 crossorigin: _,
             } => {
-                let resolved = loader.resolve_specifier(src, base_url)?;
-                let source = loader.fetch_module_source(&resolved)?;
                 mark_document_interactive(vm)?;
-                evaluate_module_source_with_loader(
-                    &source,
-                    Some(resolved.as_str()),
-                    Some(loader),
-                    shared,
-                    vm,
-                    Some(watchdog),
-                )?;
+                let result = run_external_module(vm, loader, src, base_url, shared, watchdog);
+                unless_turn_ends(result)?;
                 *scripts_executed = scripts_executed.saturating_add(1);
             }
         }
@@ -445,6 +486,7 @@ fn extract_script_outcome(
                 console_logs: std::mem::take(&mut guard.console_logs),
                 console_errors: std::mem::take(&mut guard.console_errors),
                 unhandled_rejections: std::mem::take(&mut guard.unhandled_rejections),
+                uncaught_error: guard.uncaught_error.take(),
                 scroll_to: guard.scroll_to,
                 last_url: guard.last_url.take(),
                 pending_navigation,

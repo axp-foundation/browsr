@@ -15,7 +15,8 @@ use crate::js::ecmar_rt::{
     type_error,
 };
 use crate::js::http_cache::FetchCacheMode;
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 use crate::js::web_std::{SerializedValue, deserialize_value, serialize_for_transfer_with_ports};
 
@@ -644,10 +645,10 @@ fn deliver_worker_event(
     let this_val = JsValue::from_handle(worker_obj);
     let ev_val = JsValue::from_handle(event_obj);
     if let Some(cb) = handler {
-        let _ = call_in_doc(vm, doc_id, cb, this_val, &[ev_val]);
+        let _ = call_listener(vm, doc_id, cb, this_val, &[ev_val]);
     }
     for cb in listeners {
-        let _ = call_in_doc(vm, doc_id, cb, this_val, &[ev_val]);
+        let _ = call_listener(vm, doc_id, cb, this_val, &[ev_val]);
     }
     Ok(js_undef())
 }

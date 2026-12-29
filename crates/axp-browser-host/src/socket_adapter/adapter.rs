@@ -784,7 +784,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     } else {
@@ -798,7 +797,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     } else {
@@ -1364,7 +1362,6 @@ mod tests {
                             credits: 0,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1479,7 +1476,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1497,7 +1493,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: writes,
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1655,7 +1650,6 @@ mod tests {
                             credits: 4,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1665,7 +1659,6 @@ mod tests {
                             credits: 4,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }

@@ -229,17 +229,11 @@ impl CoreRenderer {
         }
 
         super::bench_subresources::append_missing_module_hints(frame, &missing_modules, max_hints);
-        let agent_srcdocs = discover_dynamic_dom_subresources(frame, max_hints);
-        if !agent_srcdocs.is_empty() {
-            super::agent_routing::finalize_agent_srcdoc_iframes(
-                frame,
-                agent_srcdocs,
-                limits,
-                &self.fetch_cache,
-                &mut self.local_storage_by_origin,
-                &mut self.pending_fetch_meta,
-            );
-        }
+        self.request_added_resources(frame_id);
+        let frame = self
+            .frames
+            .get_mut(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         let has_ready_iframes = frame
             .pending_iframes
             .values()
@@ -270,10 +264,30 @@ impl CoreRenderer {
         )
     }
 
+    /// Request the images, scripts, style sheets and iframes that script added to `frame_id`.
+    pub(super) fn request_added_resources(&mut self, frame_id: u64) {
+        let limits = self.active_js_limits();
+        let max_hints = self.max_subresource_hints();
+        let Some(frame) = self.frames.get_mut(&frame_id) else {
+            return;
+        };
+        let agent_srcdocs = discover_dynamic_dom_subresources(frame, max_hints);
+        if !agent_srcdocs.is_empty() {
+            super::agent_routing::finalize_agent_srcdoc_iframes(
+                frame,
+                agent_srcdocs,
+                limits,
+                &self.fetch_cache,
+                &mut self.local_storage_by_origin,
+                &mut self.pending_fetch_meta,
+            );
+        }
+    }
+
     fn expire_stale_font_waits(&mut self, frame_id: u64) {
         let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
             if frame.pending_font_urls.is_empty() && frame.pending_stylesheet_urls.is_empty() {
-                frame.font_wait_ticks = 0;
+                frame.style_waits.font_ticks = 0;
                 return false;
             }
             let has_queued = frame.pending_tick_subresources.iter().any(|h| {
@@ -283,14 +297,14 @@ impl CoreRenderer {
                 )
             });
             if has_queued {
-                frame.font_wait_ticks = 0;
+                frame.style_waits.font_ticks = 0;
                 return false;
             }
-            frame.font_wait_ticks = frame.font_wait_ticks.saturating_add(1);
-            if frame.font_wait_ticks >= 2 {
+            frame.style_waits.font_ticks = frame.style_waits.font_ticks.saturating_add(1);
+            if frame.style_waits.font_ticks >= 2 {
                 frame.pending_font_urls.clear();
                 frame.pending_stylesheet_urls.clear();
-                frame.font_wait_ticks = 0;
+                frame.style_waits.font_ticks = 0;
                 return true;
             }
             false
@@ -441,11 +455,12 @@ impl CoreRenderer {
             frame.last_script_error = Some(error.to_string());
         }
         finish_turn_outcome(frame, &outcome, max_hints);
-        discover_dynamic_dom_subresources(frame, max_hints);
         let navigation = frame.pending_navigation.take();
+        let last_script_error = frame.last_script_error.clone();
+        self.request_added_resources(frame_id);
         Ok(RendererToHost::ClickSelectorResult {
             clicked,
-            last_script_error: frame.last_script_error.clone(),
+            last_script_error,
             navigation,
         })
     }
@@ -645,8 +660,8 @@ impl CoreRenderer {
             &fetch_cache,
             local_storage,
         );
-        discover_dynamic_dom_subresources(frame, max_hints);
         let mut writes = diff_local_storage(&before_storage, local_storage);
+        self.request_added_resources(frame_id);
         writes.extend(self.drain_ready_dynamic_scripts(frame_id, limits));
         writes
     }

@@ -10,7 +10,8 @@ use crate::js::ecmar_rt::{
     install_host_data_object, js_null, js_num, js_str, js_undef, make_resolved_promise,
     pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 use crate::storage_engine::{OpfsDirectory, OpfsRoot, OpfsSyncAccessHandle};
 
 use super::install::{extract_bytes_from_val, is_callable};
@@ -370,10 +371,10 @@ fn deliver_next_bc_message(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> Ec
     set_prop(vm, ev, "target", JsValue::from_handle(peer))?;
     let ev_v = JsValue::from_handle(ev);
     if let Some(cb) = onmsg {
-        let _ = call_in_doc(vm, doc_id, cb, JsValue::from_handle(peer), &[ev_v])?;
+        call_listener(vm, doc_id, cb, JsValue::from_handle(peer), &[ev_v])?;
     }
     for cb in listeners {
-        let _ = call_in_doc(vm, doc_id, cb, JsValue::from_handle(peer), &[ev_v])?;
+        call_listener(vm, doc_id, cb, JsValue::from_handle(peer), &[ev_v])?;
     }
     Ok(js_undef())
 }

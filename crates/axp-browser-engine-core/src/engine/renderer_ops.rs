@@ -412,25 +412,20 @@ impl CoreRenderer {
             let fid_opt =
                 super::frame_state::target_frame_id(&completed.headers, self.last_active_frame_id);
             let (writes, child_writes) = self.ingest_completed_subresource(completed);
-            let (xproc, ops) = fid_opt
+            // Messages to other processes wait for the next tick, which the host always routes.
+            let ops = fid_opt
                 .and_then(|fid| self.frames.get_mut(&fid))
-                .map(|f| {
-                    let x = std::mem::take(&mut f.pending_cross_process_messages);
-                    let o = std::mem::take(&mut f.pending_idb_ops);
-                    (x, o)
-                })
+                .map(|frame| std::mem::take(&mut frame.pending_idb_ops))
                 .unwrap_or_default();
             if let RendererToHost::SubresourceAck {
                 local_storage_writes,
                 child_storage_writes,
-                outbound_cross_process_messages,
                 idb_ops,
                 ..
             } = &mut reply
             {
                 *local_storage_writes = writes;
                 *child_storage_writes = child_writes;
-                *outbound_cross_process_messages = xproc;
                 *idb_ops = ops;
             }
         }

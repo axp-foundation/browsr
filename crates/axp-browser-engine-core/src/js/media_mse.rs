@@ -15,13 +15,14 @@ use crate::js::ecmar_rt::{
     js_num, js_str, js_undef, set_prop, type_error,
 };
 use crate::js::events::dispatch_event_on_handle;
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::media_probe::{MediaMetadata, probe_media_metadata};
 use crate::js::media_ranges::{BYTES_PER_SECOND_ESTIMATE, build_time_ranges_object};
 use crate::js::media_state::{
     HAVE_CURRENT_DATA, HAVE_ENOUGH_DATA, HAVE_FUTURE_DATA, HAVE_METADATA, MediaStore,
     is_known_media_mime,
 };
+use crate::js::uncaught::call_listener;
 
 /// Aggregate byte quota for all `SourceBuffer` appends within one `MediaSource` (`16 MiB`).
 const MAX_MSE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
@@ -449,7 +450,7 @@ fn sb_fire_event(
     let this_val = JsValue::from_handle(this_obj);
     for cb in callbacks {
         if is_callable(vm, cb) {
-            let _ = call_in_doc(vm, doc_id, cb, this_val, &[event_val])?;
+            call_listener(vm, doc_id, cb, this_val, &[event_val])?;
         }
     }
     Ok(())

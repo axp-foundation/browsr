@@ -29,6 +29,7 @@ use crate::js::location::install_location_api;
 use crate::js::observer::drain_mutation_observers;
 use crate::js::performance::install_performance_api;
 use crate::js::realtime::install_realtime_apis;
+use crate::js::uncaught::or_report;
 use crate::js::xhr::install_xml_http_request;
 
 const MAX_TRAVERSAL_NODES: usize = 65_536;
@@ -284,8 +285,8 @@ pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
 /// Fire the window `load` event unless a child frame or image still loads.
 ///
 /// The engine fires a held event once every child frame and image has settled.
-pub(crate) fn fire_load_unless_iframes_load(vm: &mut Vm) -> EcmaResult<()> {
-    if crate::js::dom_constructors::main_document_has_loading_iframes(vm)?
+pub(crate) fn fire_load_unless_delayed(vm: &mut Vm) -> EcmaResult<()> {
+    if crate::js::dom_constructors::main_document_still_loads(vm)?
         || crate::js::doc_layout_cache::main_document_has_pending_images(vm)?
     {
         return Ok(());
@@ -590,12 +591,6 @@ fn check_watchdog(wd: Option<&WatchdogTimer>) -> Result<(), CoreEngineError> {
     wd.map_or(Ok(()), WatchdogTimer::check)
 }
 
-fn report_timer_error(vm: &mut Vm, doc_id: Option<u32>, err_msg: &str) {
-    let _ = with_doc_context(vm, doc_id, |vm| {
-        crate::js::window_events::fire_window_error(vm, doc_id, err_msg, None)
-    });
-}
-
 fn invoke_timer_callback(
     vm: &mut Vm,
     entry: &TimerEntry,
@@ -614,21 +609,18 @@ fn invoke_timer_callback(
         std::mem::replace(&mut s.nesting_level, entry.nesting_level)
     });
     let res = with_doc_context(vm, entry.doc_id, |vm| {
-        if let Some(ref code) = source {
-            vm.eval_source(code)
-        } else {
-            vm.call_value(entry.callback, js_undef(), &[])
-        }
+        let result = match source {
+            Some(ref code) => vm.eval_source(code),
+            None => vm.call_value(entry.callback, js_undef(), &[]),
+        };
+        or_report(vm, entry.doc_id, result)
     });
     if let Ok(store) = timer_store_mut(vm) {
         store.nesting_level = prev;
     }
     if let Err(err) = res {
-        if matches!(err, ecmar::EcmaError::OutOfMemory) {
-            restore_gc_roots(vm, mark);
-            return Err(CoreEngineError::Script(err.to_string()));
-        }
-        report_timer_error(vm, entry.doc_id, &err.to_string());
+        restore_gc_roots(vm, mark);
+        return Err(CoreEngineError::Script(err.to_string()));
     }
     drain_unhandled_rejections(vm, entry.doc_id);
     let _ = vm.drain_microtasks();

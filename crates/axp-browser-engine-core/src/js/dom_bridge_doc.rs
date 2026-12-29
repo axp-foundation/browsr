@@ -4,6 +4,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_constructors::document_get_ready_state;
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::{
     DOCUMENT_POSITION_CONSTANTS, NODE_TYPE_CONSTANTS, document_add_event_listener,
     document_dispatch_event, document_remove_event_listener, node_prepend,
@@ -230,10 +231,13 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
     use crate::js::{dom_extras as ex, dom_ranges as dr, focus_forms as ff};
     type DocMethod = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     let methods: &[(&str, DocMethod)] = &[
-        ("appendChild", crate::js::element::element_append_child),
-        ("insertBefore", dr::element_insert_before_impl),
-        ("removeChild", ex::element_remove_child),
-        ("replaceChild", ex::el_replace_child),
+        (
+            "appendChild",
+            reacting!(crate::js::element::element_append_child),
+        ),
+        ("insertBefore", reacting!(dr::element_insert_before_impl)),
+        ("removeChild", reacting!(ex::element_remove_child)),
+        ("replaceChild", reacting!(ex::el_replace_child)),
         ("hasChildNodes", ex::node_has_child_nodes),
         ("getRootNode", node_get_root_node),
         ("compareDocumentPosition", ex::el_compare_document_position),
@@ -247,8 +251,8 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("querySelector", document_query_selector),
         ("querySelectorAll", document_query_selector_all),
         ("getAnimations", ff::document_get_animations),
-        ("createElement", document_create_element),
-        ("createElementNS", document_create_element_ns),
+        ("createElement", reacting!(document_create_element)),
+        ("createElementNS", reacting!(document_create_element_ns)),
         ("createTextNode", |vm, t, a| {
             create_data_node(vm, t, a, false)
         }),
@@ -260,7 +264,7 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ),
         ("createEvent", document_create_event),
         ("createDocumentFragment", document_create_document_fragment),
-        ("importNode", dr::document_import_node),
+        ("importNode", reacting!(dr::document_import_node)),
         ("createRange", document_create_range),
         ("createTreeWalker", document_create_tree_walker),
         ("createNodeIterator", ff::document_create_node_iterator),
@@ -273,14 +277,14 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("addEventListener", document_add_event_listener),
         ("removeEventListener", document_remove_event_listener),
         ("dispatchEvent", document_dispatch_event),
-        ("prepend", node_prepend),
-        ("append", crate::js::dom_extras::element_append),
-        ("appendHTML", node_append_html),
-        ("appendHTMLUnsafe", node_append_html),
-        ("prependHTML", node_prepend_html),
-        ("prependHTMLUnsafe", node_prepend_html),
-        ("write", document_write),
-        ("writeln", document_writeln),
+        ("prepend", reacting!(node_prepend)),
+        ("append", reacting!(crate::js::dom_extras::element_append)),
+        ("appendHTML", reacting!(node_append_html)),
+        ("appendHTMLUnsafe", reacting!(node_append_html)),
+        ("prependHTML", reacting!(node_prepend_html)),
+        ("prependHTMLUnsafe", reacting!(node_prepend_html)),
+        ("write", reacting!(document_write)),
+        ("writeln", reacting!(document_writeln)),
         ("open", document_open),
         ("close", document_close),
         ("execCommand", ff::document_exec_command),

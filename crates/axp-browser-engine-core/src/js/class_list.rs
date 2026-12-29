@@ -7,6 +7,7 @@ use ecmar::{EcmaError, EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::NodeSlot;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     EcmarWrapperCache, MAX_ELEMENT_WRAPPERS, StatelessMethodFn, WrapperCacheKey, alloc_array,
     alloc_object_with_proto, arg, arg_str, define_stateless_accessor, define_stateless_method,
@@ -145,10 +146,13 @@ pub(crate) fn ensure_dom_token_list_proto(vm: &mut Vm) -> EcmaResult<Handle> {
     crate::js::internal_roots::pin_realm_gc_root(vm, proto);
     crate::js::internal_roots::set_realm_state(vm, DomTokenListProto(proto));
     let methods: &[(&str, StatelessMethodFn)] = &[
-        ("add", class_list_add),
-        ("remove", class_list_remove),
-        ("toggle", crate::js::class_list_proxy::class_list_toggle),
-        ("replace", class_list_replace),
+        ("add", reacting!(class_list_add)),
+        ("remove", reacting!(class_list_remove)),
+        (
+            "toggle",
+            reacting!(crate::js::class_list_proxy::class_list_toggle),
+        ),
+        ("replace", reacting!(class_list_replace)),
         ("contains", class_list_contains),
         ("item", class_list_item),
         ("supports", crate::js::class_list_proxy::token_list_supports),

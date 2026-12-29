@@ -13,7 +13,7 @@ use crate::js::event_ctors::{
     set_event_in_passive_listener, sync_source_event,
 };
 use crate::js::events::{
-    EVENT_PHASE_AT_TARGET, enter_dispatch, exit_dispatch, invoke_event_listener_in_doc,
+    EVENT_PHASE_AT_TARGET, enter_dispatch, exit_dispatch, invoke_event_listener_in_realm,
     is_valid_listener, parse_dispatch_event_args, parse_listener_options,
     parse_listener_options_full,
 };
@@ -180,7 +180,7 @@ fn invoke_plain_entry(
     } else {
         false
     };
-    let res = invoke_event_listener_in_doc(vm, doc_id, callback, this, event_val);
+    let res = invoke_event_listener_in_realm(vm, doc_id, callback, this, event_val);
     if passive {
         let _ = set_event_in_passive_listener(vm, event_obj, prev_passive);
     }

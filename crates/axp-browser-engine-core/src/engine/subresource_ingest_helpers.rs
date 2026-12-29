@@ -482,7 +482,7 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
         let dedup_key = format!("font:{raw_url}");
         if frame.seen_subresource_urls.insert(dedup_key) {
             frame.pending_font_urls.insert(raw_url.clone());
-            frame.font_wait_ticks = 0;
+            frame.style_waits.font_ticks = 0;
             frame
                 .pending_tick_subresources
                 .push(axp_browser_ipc::WireSubresourceHint::get(
@@ -641,6 +641,18 @@ pub(super) fn seed_pending_stylesheet_urls(
         let resolved = resolve_url_against_base(&frame.url, raw);
         frame.pending_stylesheet_urls.insert(resolved);
     }
+    let links = frame.dom.iter_slots().filter(|node| {
+        let is_link = node
+            .tag()
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("link"));
+        is_link
+            && node.attr("href").is_some_and(|href| {
+                let resolved = resolve_url_against_base(&frame.url, href.trim());
+                frame.pending_stylesheet_urls.contains(&resolved)
+            })
+    });
+    let links: Vec<(u32, u32)> = links.map(|n| (n.slot_index, n.generation)).collect();
+    frame.style_waits.sheets.extend(links);
 }
 
 /// Record resolved URLs of pending `<img>` and CSS image hints on `frame`.

@@ -10,7 +10,8 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::events::{is_valid_listener, parse_listener_options};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 use crate::js::web_std::is_callable;
 
 use super::frame::attach_frame_proto;
@@ -383,7 +384,7 @@ fn dispatch_listeners(
     let res = (|| -> EcmaResult<()> {
         for l in listeners {
             if is_callable(vm, l.callback) {
-                let _ = call_in_doc(vm, doc_id, l.callback, target, &[event_obj])?;
+                call_listener(vm, doc_id, l.callback, target, &[event_obj])?;
             }
         }
         Ok(())

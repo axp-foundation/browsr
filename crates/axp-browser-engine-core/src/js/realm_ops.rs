@@ -20,7 +20,9 @@ use crate::js::modules::evaluate_module_source_with_loader;
 use crate::js::observer::drain_mutation_observers;
 use crate::js::realm::FrameJsRealm;
 use crate::js::runtime::drain_all_microtasks_watched;
+use crate::js::runtime::unless_turn_ends;
 use crate::js::stop_timer::{is_timeout_error, with_turn_stop};
+use crate::js::uncaught::or_report;
 use crate::js::web_apis::{
     drain_due_timers, find_first_matching, next_timer_due_ms, pending_timer_count,
 };
@@ -463,7 +465,8 @@ impl FrameJsRealm {
                 .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             for src in classic_scripts {
                 watchdog.check()?;
-                eval_child_script_in_context(vm, iframe_slot, generation, src)
+                let result = eval_child_script_in_context(vm, iframe_slot, generation, src);
+                or_report(vm, Some(iframe_slot), result)
                     .map_err(|e| CoreEngineError::Script(e.to_string()))?;
                 scripts_executed = scripts_executed.saturating_add(1);
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -474,7 +477,7 @@ impl FrameJsRealm {
             }
             for (entry_url, src) in module_entries {
                 watchdog.check()?;
-                eval_child_module_in_context(
+                let result = eval_child_module_in_context(
                     vm,
                     iframe_slot,
                     generation,
@@ -483,7 +486,8 @@ impl FrameJsRealm {
                     loader,
                     shared,
                     Some(&watchdog),
-                )?;
+                );
+                unless_turn_ends(result)?;
                 scripts_executed = scripts_executed.saturating_add(1);
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             }

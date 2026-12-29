@@ -130,7 +130,8 @@ pub(crate) fn maybe_exec_inline_script(vm: &mut Vm, handle: &ElementHandle) {
             let _ = vm.drain_microtasks();
             res
         } else {
-            vm.eval_source(&source).map(|_| ())
+            let result = vm.eval_source(&source);
+            crate::js::uncaught::or_report(vm, handle.doc_id, result).map(|_| ())
         }
     });
     if let Some(prev) = prev_script {

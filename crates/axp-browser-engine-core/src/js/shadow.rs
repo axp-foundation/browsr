@@ -8,6 +8,7 @@ use crate::js::dom_bridge::{
     cache_element_wrapper, check_string_limit, get_cached_element_wrapper, with_bridge,
 };
 pub(crate) use crate::js::dom_constructors::install_custom_elements_api;
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_readonly_prop, define_stateless_accessor,
@@ -147,27 +148,39 @@ pub(crate) fn make_shadow_root_object(handle: ElementHandle, vm: &mut Vm) -> Ecm
 fn attach_shadow_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
     type ShadowMethod = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     let methods: [(&str, ShadowMethod); 19] = [
-        ("appendChild", element_append_child),
-        ("append", crate::js::dom_extras::element_append),
-        ("prepend", crate::js::dom_constructors::node_prepend),
-        ("appendHTML", crate::js::dom_bridge_doc::node_append_html),
+        ("appendChild", reacting!(element_append_child)),
+        ("append", reacting!(crate::js::dom_extras::element_append)),
+        (
+            "prepend",
+            reacting!(crate::js::dom_constructors::node_prepend),
+        ),
+        (
+            "appendHTML",
+            reacting!(crate::js::dom_bridge_doc::node_append_html),
+        ),
         (
             "appendHTMLUnsafe",
-            crate::js::dom_bridge_doc::node_append_html,
+            reacting!(crate::js::dom_bridge_doc::node_append_html),
         ),
-        ("prependHTML", crate::js::dom_bridge_doc::node_prepend_html),
+        (
+            "prependHTML",
+            reacting!(crate::js::dom_bridge_doc::node_prepend_html),
+        ),
         (
             "prependHTMLUnsafe",
-            crate::js::dom_bridge_doc::node_prepend_html,
+            reacting!(crate::js::dom_bridge_doc::node_prepend_html),
         ),
-        ("removeChild", crate::js::dom_extras::element_remove_child),
+        (
+            "removeChild",
+            reacting!(crate::js::dom_extras::element_remove_child),
+        ),
         (
             "insertBefore",
-            crate::js::dom_ranges::element_insert_before_impl,
+            reacting!(crate::js::dom_ranges::element_insert_before_impl),
         ),
-        ("replaceChild", shadow_replace_child),
+        ("replaceChild", reacting!(shadow_replace_child)),
         ("contains", shadow_contains),
-        ("cloneNode", shadow_clone_node),
+        ("cloneNode", reacting!(shadow_clone_node)),
         ("getSelection", shadow_get_selection),
         ("getElementById", shadow_get_element_by_id),
         (
@@ -194,14 +207,14 @@ fn attach_shadow_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "textContent",
         Some(Box::new(shadow_get_text)),
-        Some(Box::new(shadow_set_text)),
+        Some(Box::new(reacting!(shadow_set_text))),
     )?;
     define_stateless_accessor(
         vm,
         obj,
         "innerHTML",
         Some(shadow_get_inner_html),
-        Some(shadow_set_inner_html),
+        Some(reacting!(shadow_set_inner_html)),
     )?;
     define_accessor(
         vm,

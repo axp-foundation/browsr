@@ -72,6 +72,27 @@ impl SlabDom {
         }
         frames
     }
+
+    /// Return whether the document has images or style sheets that delay its `load` event.
+    pub(crate) fn has_load_delaying_resources(&self) -> bool {
+        let is_fetched = |value: Option<&str>| {
+            let url = value.unwrap_or_default().trim();
+            let is_inline = url
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"));
+            !url.is_empty() && !is_inline
+        };
+        self.iter_slots().any(|node| match node.tag() {
+            Some(tag) if tag.eq_ignore_ascii_case("img") => is_fetched(node.attr("src")),
+            Some(tag) if tag.eq_ignore_ascii_case("link") => {
+                let rel = node.attr("rel").unwrap_or_default();
+                let mut kinds = rel.split_ascii_whitespace();
+                kinds.any(|kind| kind.eq_ignore_ascii_case("stylesheet"))
+                    && is_fetched(node.attr("href"))
+            }
+            _ => false,
+        })
+    }
 }
 
 #[cfg(test)]

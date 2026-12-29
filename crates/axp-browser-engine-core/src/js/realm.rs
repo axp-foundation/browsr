@@ -22,12 +22,13 @@ use crate::js::dom_constructors::advance_readiness;
 use crate::js::element::ElementHandle;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ImportMapModuleLoader, ModuleFetchResponse, ScriptItem};
+use crate::js::runtime::run_page_script;
 use crate::js::runtime::{
     collect_script_items, drain_all_microtasks_watched, execute_script_items,
 };
 use crate::js::stop_timer::with_turn_stop;
 use crate::js::web_apis::{
-    dispatch_document_load_event, fire_load_unless_iframes_load, needs_script_realm,
+    dispatch_document_load_event, fire_load_unless_delayed, needs_script_realm,
 };
 
 /// Return whether `node` is an external `<script defer>`, which runs once parsing is done.
@@ -307,7 +308,7 @@ impl FrameJsRealm {
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                 watchdog.check()?;
-                fire_load_unless_iframes_load(vm)
+                fire_load_unless_delayed(vm)
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_queues(
                     shared,
@@ -544,7 +545,10 @@ impl FrameJsRealm {
                 advance_readiness(vm, None, DocumentReadiness::Interactive)
                     .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             }
-            if drain_timers_and_raf {
+            if current_script.is_some() {
+                run_page_script(vm, script)?;
+                run_turn_no_timers(shared, vm, "", &watchdog)
+            } else if drain_timers_and_raf {
                 run_turn_with_watchdog(shared, vm, script, effective_raf_mode, &watchdog)
             } else {
                 run_turn_no_timers(shared, vm, script, &watchdog)

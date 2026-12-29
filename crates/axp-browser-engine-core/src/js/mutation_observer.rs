@@ -17,8 +17,8 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{read_doc_dom, with_doc_dom};
-use crate::js::iframe_lifecycle::call_in_doc;
 use crate::js::observer::is_callable;
+use crate::js::uncaught::call_in_realm;
 
 /// Changes that an observer asked for in one `observe` call.
 #[derive(Clone, Debug)]
@@ -489,8 +489,11 @@ fn build_records(vm: &mut Vm, records: Vec<Record>) -> EcmaResult<JsValue> {
     array
 }
 
-/// Queue the microtask that calls the observers when the DOM of `doc_id` has new changes.
+/// Tell the observers and the custom elements when the DOM of `doc_id` has new changes.
 pub(crate) fn report_changes(vm: &mut Vm, doc_id: Option<u32>) {
+    if crate::js::dom_constructors::has_waiting_reactions(vm, doc_id) {
+        crate::js::dom_constructors::note_reactions(vm, doc_id);
+    }
     let is_empty = |store: &ObserverStore| store.entries.is_empty() || store.is_queued;
     if get_vm_data::<ObserverStore>(vm).is_none_or(is_empty) {
         return;
@@ -563,7 +566,7 @@ pub(crate) fn drain_mutation_observers(
         push_gc_root(vm, observer);
         let result = build_records(vm, records).and_then(|records| {
             push_gc_root(vm, records);
-            call_in_doc(vm, owner_doc_id, callback, observer, &[records, observer])
+            call_in_realm(vm, owner_doc_id, callback, observer, &[records, observer])
         });
         restore_gc_roots(vm, mark);
         result.map_err(script_error)?;
@@ -636,6 +639,32 @@ mod tests {
             let log = run("<p id=t lang=en>text</p>", &script);
             assert_eq!(log, "1; seen; 2; 3", "{change}");
         }
+    }
+
+    #[test]
+    fn queued_callbacks_and_observers_take_turns_with_promises() {
+        let log = run(
+            "<p id=t></p>",
+            "const t = $('t'), then = what => Promise.resolve().then(() => out.push(what));
+             for (const name of ['first', 'second']) {
+               new MutationObserver(() => { out.push(name); then('of ' + name); })
+                 .observe(t, {attributes: true});
+             }
+             then(1);
+             queueMicrotask(() => { out.push(2); queueMicrotask(() => out.push(5)); });
+             then(3);
+             t.id = 'other';
+             queueMicrotask(() => out.push(4));
+             setTimeout(() => out.push('timer'));
+             let n = 0;
+             for (let i = 0; i < 300; i++) {
+               queueMicrotask(() => { if (++n === 300) out.push('all'); });
+             }",
+        );
+        assert_eq!(
+            log,
+            "1; 2; 3; first; second; 4; all; 5; of first; of second; timer"
+        );
     }
 
     #[test]

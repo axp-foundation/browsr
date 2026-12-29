@@ -150,12 +150,16 @@ pub(crate) fn change_doc_dom<R>(
     f: impl FnOnce(&Vm, &mut DomBridgeState) -> R,
 ) -> EcmaResult<R> {
     let shared = &*vm;
-    let (out, has_changes) = read_doc_dom(shared, doc_id, |state| {
+    let (out, has_changes, has_reactions) = read_doc_dom(shared, doc_id, |state| {
         let out = f(shared, state);
-        (out, state.dom.has_new_changes())
+        let has_changes = state.dom.has_new_changes();
+        (out, has_changes, state.dom.has_reactions())
     })?;
     if has_changes {
         crate::js::mutation_observer::queue_delivery(vm);
+    }
+    if has_reactions {
+        crate::js::dom_constructors::note_reactions(vm, doc_id);
     }
     Ok(out)
 }

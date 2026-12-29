@@ -325,8 +325,6 @@ pub enum RendererToHost {
         local_storage_writes: Vec<(String, Option<String>)>,
         /// Bounded child-origin `localStorage` write diffs `(origin, key, value)` from isolated agents.
         child_storage_writes: Vec<(String, String, Option<String>)>,
-        /// Outbound cross-process messages emitted while ingesting the subresource.
-        outbound_cross_process_messages: Vec<WireCrossProcessMessage>,
         /// Bounded list of IndexedDB mutations emitted while ingesting the subresource.
         idb_ops: Vec<WireIdbOp>,
     },

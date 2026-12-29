@@ -183,7 +183,7 @@ pub(super) fn element_handler(
     handle: &ElementHandle,
     name: &str,
 ) -> (Option<JsValue>, bool) {
-    let (has_attribute, on_window) = with_doc_dom(vm, handle.doc_id, |state| {
+    let (has_attribute, on_window) = read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)

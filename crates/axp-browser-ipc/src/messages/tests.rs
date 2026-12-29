@@ -321,7 +321,6 @@ fn subresource_ack_with_local_storage_writes_round_trips() {
                 "k".to_owned(),
                 Some("v".to_owned()),
             )],
-            outbound_cross_process_messages: Vec::new(),
             idb_ops: Vec::new(),
         },
     };

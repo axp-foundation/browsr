@@ -22,7 +22,7 @@ use crate::js::events_plain::{
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{read_doc_id, with_doc_dom};
-use crate::js::iframe_lifecycle::call_in_doc;
+use crate::js::uncaught::call_listener;
 use crate::js::web_apis::find_first_matching;
 
 /// Per-realm pointer capture state mapping `pointerId` -> captured element handle.
@@ -475,7 +475,7 @@ pub(crate) fn fire_visual_viewport_resize(vm: &mut Vm, doc_id: Option<u32>) -> E
         let args = [JsValue::from_handle(event)];
         let handler = get_prop(vm, handle, "onresize")?;
         if crate::js::web_std::is_callable(vm, handler) {
-            call_in_doc(vm, doc_id, handler, target, &args)?;
+            call_listener(vm, doc_id, handler, target, &args)?;
         }
         plain_dispatch_event(vm, target, &args)?;
         Ok(())

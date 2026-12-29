@@ -269,9 +269,7 @@ pub(super) fn apply_script_to_frame_with_current(
         }
     };
     apply_turn_side_effects(frame, &outcome);
-    frame
-        .queued_agent_messages
-        .extend(outcome.outbound_agent_messages.iter().cloned());
+    queue_turn_messages(frame, &outcome);
     Ok(outcome)
 }
 
@@ -433,6 +431,12 @@ pub(super) fn dispatch_user_event_to_frame(
     }
 }
 
+/// Keep the messages of a script turn until the next tick of `frame` sends them.
+pub(super) fn queue_turn_messages(frame: &mut FrameState, outcome: &JsRunOutcome) {
+    let messages = outcome.outbound_agent_messages.iter().cloned();
+    frame.queued_agent_messages.extend(messages);
+}
+
 pub(super) fn elapsed_us(start: std::time::Instant) -> u32 {
     u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX)
 }
@@ -467,6 +471,9 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
         &outcome.unhandled_rejections,
         MAX_CONSOLE_LOGS,
     );
+    if outcome.uncaught_error.is_some() {
+        frame.last_script_error.clone_from(&outcome.uncaught_error);
+    }
     let restored = super::history_steps::follow_history(frame, &outcome.outbound_agent_messages);
     let scroll_to = outcome.scroll_to.or(restored);
     if let Some((x, y)) = scroll_to {

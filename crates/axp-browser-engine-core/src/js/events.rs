@@ -12,11 +12,13 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, read_element_handle, require_live_handle};
 pub(crate) use crate::js::event_legacy::document_create_event;
+use crate::js::events_dispatch::{current_handler, event_on_prop};
 pub(crate) use crate::js::events_dispatch::{
     dispatch_event_args_on_handle, dispatch_event_on_handle, dispatch_event_with_key,
     dispatch_event_with_options, element_dispatch_event,
 };
 use crate::js::events_plain::{plain_add_event_listener, plain_remove_event_listener};
+use crate::js::uncaught::or_report;
 use crate::js::web_apis::{arg_str_cow, string_args};
 use crate::js::window_events::{
     window_add_event_listener, window_remove_event_listener, window_target,
@@ -39,6 +41,8 @@ pub(crate) struct ListenerEntry {
     pub(crate) capture: bool,
     pub(crate) once: bool,
     pub(crate) passive: bool,
+    /// The target had an `on<event>` handler already, and that one runs first.
+    pub(super) is_after_handler: bool,
     pub(crate) callback: JsValue,
 }
 
@@ -258,6 +262,8 @@ pub(crate) fn add_handle_listener(
     let passive = passive_opt.unwrap_or_else(|| {
         is_default_passive_event(&event_type) && is_default_passive_dom_target(vm, &handle)
     });
+    let on_prop = event_on_prop(&event_type);
+    let is_after_handler = current_handler(vm, &handle, &on_prop).0.is_some();
     let root = ensure_listener_gc_root(vm)?;
     let store =
         get_vm_data_mut::<ListenerStore>(vm).ok_or_else(|| type_error("listener store missing"))?;
@@ -283,6 +289,7 @@ pub(crate) fn add_handle_listener(
         capture,
         once,
         passive,
+        is_after_handler,
         callback,
     });
     store.id_to_handle.insert(id, key);
@@ -391,7 +398,19 @@ pub(crate) fn is_valid_listener(v: JsValue) -> bool {
     is_callable(v) || v.as_handle().is_some_and(|h| h.kind() == HeapKind::Object)
 }
 
+/// Call `listener` for an event. An exception is reported and the next listener still runs.
 pub(crate) fn invoke_event_listener(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    listener: JsValue,
+    target: JsValue,
+    event_val: JsValue,
+) -> EcmaResult<()> {
+    let result = call_event_listener(vm, listener, target, event_val);
+    or_report(vm, doc_id, result).map(|_| ())
+}
+
+fn call_event_listener(
     vm: &mut Vm,
     listener: JsValue,
     target: JsValue,
@@ -408,6 +427,7 @@ pub(crate) fn invoke_event_listener(
     Ok(())
 }
 
+/// Call `listener` for an event in the document `doc_id`, then run the microtasks.
 pub(crate) fn invoke_event_listener_in_doc(
     vm: &mut Vm,
     doc_id: Option<u32>,
@@ -415,17 +435,26 @@ pub(crate) fn invoke_event_listener_in_doc(
     target: JsValue,
     event_val: JsValue,
 ) -> EcmaResult<()> {
-    if is_callable(listener) {
-        let _ =
-            crate::js::iframe_lifecycle::call_in_doc(vm, doc_id, listener, target, &[event_val])?;
-    } else if let Some(h) = listener.as_handle() {
-        let he = get_prop(vm, h, "handleEvent")?;
-        if is_callable(he) {
-            let _ =
-                crate::js::iframe_lifecycle::call_in_doc(vm, doc_id, he, listener, &[event_val])?;
-        }
+    crate::js::iframe_lifecycle::with_doc_context(vm, doc_id, |vm| {
+        invoke_event_listener(vm, doc_id, listener, target, event_val)
+    })
+    .map(|_| ())
+}
+
+/// Call `listener` for an event that script sends. The microtasks wait for that script.
+pub(crate) fn invoke_event_listener_in_realm(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    listener: JsValue,
+    target: JsValue,
+    event_val: JsValue,
+) -> EcmaResult<()> {
+    if !crate::js::uncaught::is_live_doc(vm, doc_id)? {
+        return Ok(());
     }
-    Ok(())
+    crate::js::child_realm::with_doc_realm(vm, doc_id, |vm| {
+        invoke_event_listener(vm, doc_id, listener, target, event_val)
+    })
 }
 
 pub(super) fn remove_listener_by_id(id: u64, vm: &mut Vm) {

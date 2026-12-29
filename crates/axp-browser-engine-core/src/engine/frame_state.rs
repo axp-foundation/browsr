@@ -42,6 +42,33 @@ pub(super) struct PendingDynamicScript {
     pub(super) is_module: bool,
 }
 
+/// Fonts and style sheets that a document waits for.
+#[derive(Debug, Default)]
+pub(super) struct StyleWaits {
+    /// Ticks since the document waits for a font.
+    pub(super) font_ticks: u8,
+    /// `<link>` elements `(slot, generation)` whose style sheet was requested.
+    pub(super) sheets: Vec<(u32, u32)>,
+}
+
+/// Page in another process that shows a frame of this process.
+#[derive(Debug)]
+pub(super) struct RemotePage {
+    /// Site of the top-level page.
+    pub(super) top_site: String,
+    /// The page knows that the document of the frame loaded.
+    pub(super) is_load_reported: bool,
+}
+
+impl RemotePage {
+    pub(super) const fn new(top_site: String) -> Self {
+        Self {
+            top_site,
+            is_load_reported: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct FrameState {
     pub(super) tab_id: u64,
@@ -102,8 +129,8 @@ pub(super) struct FrameState {
     pub(super) pending_cancelled_fetch_ids: Vec<u64>,
     pub(super) pending_cookie_writes: Vec<(String, String)>,
     pub(super) pending_child_storage_writes: Vec<(String, String, Option<String>)>,
-    /// Site of the top-level page when it runs in another process.
-    pub(super) remote_top_site: Option<String>,
+    /// The page around this frame when it runs in another process.
+    pub(super) remote_page: Option<RemotePage>,
     pub(super) pending_cross_process_messages: Vec<axp_browser_ipc::WireCrossProcessMessage>,
     pub(super) pending_idb_ops: Vec<axp_browser_ipc::WireIdbOp>,
     pub(super) pending_realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
@@ -144,7 +171,7 @@ pub(super) struct FrameState {
     pub(super) pending_font_urls: HashSet<String>,
     pub(super) pending_stylesheet_urls: HashSet<String>,
     pub(super) pending_image_urls: HashSet<String>,
-    pub(super) font_wait_ticks: u8,
+    pub(super) style_waits: StyleWaits,
     /// Whether the `autofocus` attribute has no effect any more.
     pub(super) autofocus_done: bool,
     /// Scroll positions of the history entries of this document.
@@ -389,8 +416,8 @@ pub(super) fn build_document_state(
         *local_storage = returned.local_storage;
         *session_storage = returned.session_storage;
         (
-            outcome,
-            err.map(|e| e.to_string()),
+            outcome.clone(),
+            err.map(|e| e.to_string()).or(outcome.uncaught_error),
             returned.child_frames,
             returned.frame_tree,
             Some(actor),
@@ -580,26 +607,33 @@ pub(super) fn seed_seen_subresources(
         .iter()
         .map(|h| resolve_url_against_base(base_url, &h.raw_url))
         .collect();
-    let images: HashSet<String> = hints
-        .iter()
-        .filter(|h| h.kind == WireSubresourceKind::Image)
-        .map(|h| resolve_url_against_base(base_url, &h.raw_url))
-        .collect();
+    let urls_of = |kind: WireSubresourceKind| -> HashSet<String> {
+        let same_kind = hints.iter().filter(|hint| hint.kind == kind);
+        same_kind
+            .map(|hint| resolve_url_against_base(base_url, &hint.raw_url))
+            .collect()
+    };
+    let images = urls_of(WireSubresourceKind::Image);
+    let sheets = urls_of(WireSubresourceKind::Stylesheet);
     for slot in dom.iter_slots() {
-        let is_script = slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"));
-        let is_image = slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img"));
-        if !is_script && !is_image {
-            continue;
-        }
-        let Some(src) = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()) else {
+        let (kind, attribute, hinted) = match slot.tag() {
+            Some(tag) if tag.eq_ignore_ascii_case("script") => ("script", "src", None),
+            Some(tag) if tag.eq_ignore_ascii_case("img") => ("img", "src", Some(&images)),
+            Some(tag) if tag.eq_ignore_ascii_case("link") => ("stylesheet", "href", Some(&sheets)),
+            _ => continue,
+        };
+        let Some(url) = slot
+            .attr(attribute)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
             continue;
         };
-        let resolved = resolve_url_against_base(base_url, src);
-        // An image past the limit has no hint yet. A later turn requests it.
-        if is_image && !images.contains(&resolved) {
+        let resolved = resolve_url_against_base(base_url, url);
+        // An image or a style sheet past the limit has no hint yet. A later turn requests it.
+        if hinted.is_some_and(|urls| !urls.contains(&resolved)) {
             continue;
         }
-        let kind = if is_script { "script" } else { "img" };
         let (index, generation) = (slot.slot_index, slot.generation);
         seen.insert(format!("{kind}:{index}:{generation}:{resolved}"));
     }
@@ -747,5 +781,5 @@ pub(super) use super::frame_state_scripts::{
     SubresourceKind, apply_isolated_scripts_to_frame, apply_script_to_frame,
     apply_script_to_frame_with_current, apply_turn_side_effects, classify_subresource,
     dispatch_dom_event_to_frame, is_module_script_url, parse_fetch_subresource_meta,
-    replay_document_scripts, target_frame_id,
+    queue_turn_messages, replay_document_scripts, target_frame_id,
 };

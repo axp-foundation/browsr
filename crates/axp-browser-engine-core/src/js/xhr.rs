@@ -16,7 +16,8 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::fetch_api::{decode_data_url, parse_fetch_method, validate_fetch_header_name};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 use crate::js::xhr_response::{
     compute_xhr_response_value, format_all_response_headers, format_response_header,
     http_status_text,
@@ -401,7 +402,7 @@ fn dispatch_xhr_event(
     define_readonly_prop(vm, event_obj, "currentTarget", receiver)?;
     let ev_val = JsValue::from_handle(event_obj);
     if let Some(callback) = prop_cb {
-        let _ = call_in_doc(vm, doc_id, callback, receiver, &[ev_val])?;
+        call_listener(vm, doc_id, callback, receiver, &[ev_val])?;
     }
     for callback in listeners {
         crate::js::events::invoke_event_listener_in_doc(vm, doc_id, callback, receiver, ev_val)?;

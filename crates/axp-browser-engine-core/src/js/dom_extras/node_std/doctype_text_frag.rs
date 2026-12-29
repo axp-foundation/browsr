@@ -4,6 +4,7 @@
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, define_stateless_accessor, define_stateless_method, js_null, js_num, js_str,
 };
@@ -49,13 +50,19 @@ fn install_document_type_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     define_stateless_accessor(vm, proto, "publicId", Some(doctype_get_public_id), None)?;
     define_stateless_accessor(vm, proto, "systemId", Some(doctype_get_system_id), None)?;
     let methods: [(&str, StatelessMethodFn); 4] = [
-        ("before", crate::js::dom_constructors::char_data_before),
-        ("after", crate::js::dom_constructors::char_data_after),
+        (
+            "before",
+            reacting!(crate::js::dom_constructors::char_data_before),
+        ),
+        (
+            "after",
+            reacting!(crate::js::dom_constructors::char_data_after),
+        ),
         (
             "replaceWith",
-            crate::js::dom_constructors::char_data_replace_with,
+            reacting!(crate::js::dom_constructors::char_data_replace_with),
         ),
-        ("remove", crate::js::element::element_remove),
+        ("remove", reacting!(crate::js::element::element_remove)),
     ];
     for (name, f) in methods {
         define_stateless_method(vm, proto, name, f)?;
@@ -109,19 +116,19 @@ fn install_fragment_std_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         vm,
         proto,
         "append",
-        crate::js::dom_extras::element::element_append,
+        reacting!(crate::js::dom_extras::element::element_append),
     )?;
     define_stateless_method(
         vm,
         proto,
         "prepend",
-        crate::js::dom_constructors::node_prepend,
+        reacting!(crate::js::dom_constructors::node_prepend),
     )?;
     define_stateless_method(
         vm,
         proto,
         "replaceChildren",
-        crate::js::dom_extras::traversal::el_replace_children,
+        reacting!(crate::js::dom_extras::traversal::el_replace_children),
     )?;
     Ok(())
 }

@@ -312,8 +312,9 @@ impl SocketPairAdapter {
         Some((base_url, item))
     }
 
-    /// Push a same-site document directly into this renderer process without OOPIF routing,
-    /// returning any outbound cross-process messages produced while running its scripts.
+    /// Push a same-site document directly into this renderer process without OOPIF routing.
+    ///
+    /// The next tick of `frame_id` returns the messages that its scripts send.
     ///
     /// `navigated_slot` names the `<iframe>` when its frame navigated away from its `src`.
     pub(crate) async fn push_same_site_document_direct(
@@ -322,7 +323,7 @@ impl SocketPairAdapter {
         base_url: &str,
         item: &super::net_bridge::FetchedSubresource,
         navigated_slot: Option<u32>,
-    ) -> Vec<WireCrossProcessMessage> {
+    ) {
         let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
         let mut headers = super::net_bridge::build_subresource_headers(item, frame_id);
         headers
@@ -347,91 +348,13 @@ impl SocketPairAdapter {
         }
         self.append_cookie_sync_headers(frame_id, base_url, &mut headers)
             .await;
-        match self
-            .push_subresource_with_headers_xproc(stream_id, item.status, headers, &item.body)
+        if let Ok((writes, child_writes, idb_ops)) = self
+            .push_subresource_with_headers(stream_id, item.status, headers, &item.body)
             .await
         {
-            Ok((writes, child_writes, xproc, idb_ops)) => {
-                self.persist_frame_storage(frame_id, base_url, writes, child_writes, &idb_ops)
-                    .await;
-                xproc
-            }
-            Err(_) => Vec::new(),
+            self.persist_frame_storage(frame_id, base_url, writes, child_writes, &idb_ops)
+                .await;
         }
-    }
-
-    async fn push_subresource_with_headers_xproc(
-        &self,
-        stream_id: u64,
-        status: u16,
-        headers: Vec<(String, String)>,
-        bytes: &[u8],
-    ) -> Result<
-        (
-            Vec<(String, Option<String>)>,
-            Vec<(String, String, Option<String>)>,
-            Vec<WireCrossProcessMessage>,
-            Vec<axp_browser_ipc::WireIdbOp>,
-        ),
-        HostError,
-    > {
-        let reply = self
-            .call(HostToRenderer::SubresourceHeaders {
-                stream_id,
-                status,
-                headers,
-                total_len: Some(bytes.len() as u64),
-            })
-            .await?;
-        let (mut remaining_credits, mut writes, mut child_writes, mut idb_ops) =
-            super::wire_codec::check_subresource_ack_with_idb(reply, stream_id)?;
-        let mut xproc = Vec::new();
-        let chunks: Vec<&[u8]> = if bytes.is_empty() {
-            vec![&[]]
-        } else {
-            bytes
-                .chunks(axp_browser_ipc::MAX_SUBRESOURCE_CHUNK_BYTES)
-                .collect()
-        };
-        let last_idx = chunks.len().saturating_sub(1);
-        for (idx, chunk) in chunks.into_iter().enumerate() {
-            if remaining_credits == 0 {
-                return Err(HostError::Ipc(
-                    "renderer granted zero subresource credits".to_owned(),
-                ));
-            }
-            remaining_credits -= 1;
-            let seq = u32::try_from(idx)
-                .map_err(|_| HostError::InvalidParams("subresource chunk index overflow".into()))?;
-            let reply = self
-                .call(HostToRenderer::SubresourceChunk {
-                    stream_id,
-                    seq,
-                    bytes: chunk.to_vec(),
-                    eof: idx == last_idx,
-                })
-                .await?;
-            match reply {
-                RendererToHost::SubresourceAck {
-                    stream_id: ack_id,
-                    credits,
-                    local_storage_writes,
-                    child_storage_writes,
-                    outbound_cross_process_messages,
-                    idb_ops: chunk_idb_ops,
-                } if ack_id == stream_id => {
-                    remaining_credits = remaining_credits.saturating_add(credits);
-                    writes.extend(local_storage_writes);
-                    child_writes.extend(child_storage_writes);
-                    xproc.extend(outbound_cross_process_messages);
-                    idb_ops.extend(chunk_idb_ops);
-                }
-                other => {
-                    let _ = super::wire_codec::check_subresource_ack_with_idb(other, stream_id)?;
-                }
-            }
-        }
-        Ok((writes, child_writes, xproc, idb_ops))
     }
 
     /// Show the error document in the `<iframe>` at `iframe_slot` of `frame_id`.

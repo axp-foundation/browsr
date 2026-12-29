@@ -44,7 +44,13 @@ pub(super) fn deliver_port_msg_inner(
     for listener in cbs {
         if crate::js::events::is_valid_listener(listener.callback) {
             let _ = with_doc_context(vm, listener.doc_id, |vm| {
-                crate::js::events::invoke_event_listener(vm, listener.callback, peer_val, ev_val)
+                crate::js::events::invoke_event_listener(
+                    vm,
+                    listener.doc_id,
+                    listener.callback,
+                    peer_val,
+                    ev_val,
+                )
             })?;
         }
     }

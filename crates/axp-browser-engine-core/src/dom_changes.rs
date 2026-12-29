@@ -137,7 +137,9 @@ impl SlabDom {
     }
 
     pub(crate) const fn is_watched(&self) -> bool {
-        !self.changes.watched.is_empty() || self.changes.recording.is_some()
+        !self.changes.watched.is_empty()
+            || self.changes.recording.is_some()
+            || self.reactions.is_on()
     }
 
     fn node_id(&self, slot: u32) -> Option<NodeId> {
@@ -150,6 +152,9 @@ impl SlabDom {
     /// Return the watched nodes that see a change of the node `slot`.
     fn watchers(&self, slot: u32, wants: impl Fn(&Watch) -> bool) -> Vec<NodeId> {
         let mut seen_by = Vec::new();
+        if self.changes.watched.is_empty() {
+            return seen_by;
+        }
         let mut cur = slot;
         for _ in 0..MAX_ANCESTOR_HOPS {
             let Some(node) = self.get(cur) else {
@@ -170,7 +175,11 @@ impl SlabDom {
     pub(crate) fn note_node_access(&mut self, slot: u32) {
         self.settle_changes();
         let is_recording = self.changes.recording.is_some();
-        let attributes = is_recording || !self.watchers(slot, |watch| watch.attributes).is_empty();
+        let is_custom = self
+            .node_id(slot)
+            .is_some_and(|node| self.is_custom_element(node));
+        let attributes =
+            is_recording || is_custom || !self.watchers(slot, |watch| watch.attributes).is_empty();
         let Some(node) = self.slots.get_mut(slot as usize).and_then(Option::as_mut) else {
             return;
         };
@@ -206,17 +215,19 @@ impl SlabDom {
         let Some((name, value)) = attrs.find(|(known, _)| known.eq_ignore_ascii_case(name)) else {
             return;
         };
-        let kind = ChangeKind::Attribute {
-            name: name.clone(),
-            old: Some(value.clone()),
-        };
+        let (name, value) = (name.clone(), value.clone());
         let target = (slot, node.generation);
+        self.react_to_attribute(target, &name, Some(&value));
+        let kind = ChangeKind::Attribute {
+            name,
+            old: Some(value),
+        };
         let seen_by = self.watchers(slot, |watch| watch.attributes);
         self.push_change(target, kind, seen_by);
     }
 
     /// Record what the last caller of `get_mut` changed.
-    fn settle_changes(&mut self) {
+    pub(crate) fn settle_changes(&mut self) {
         let Some(before) = self.changes.snapshot.take() else {
             return;
         };
@@ -250,6 +261,9 @@ impl SlabDom {
             kinds.push(ChangeKind::Text { old });
         }
         for kind in kinds {
+            if let ChangeKind::Attribute { name, old } = &kind {
+                self.react_to_attribute((before.slot, before.generation), name, old.as_deref());
+            }
             let is_text = matches!(kind, ChangeKind::Text { .. });
             let wants = |watch: &Watch| {
                 if is_text {
@@ -288,6 +302,7 @@ impl SlabDom {
             return;
         };
         let new: Vec<NodeId> = added.iter().filter_map(|&c| self.node_id(c)).collect();
+        self.react_to_children(parent, &new, true);
         if let Some((added, removed, before, after)) = self.last_children_change(target)
             && *after == next
             && added.last().copied().or(*before) == previous
@@ -319,6 +334,7 @@ impl SlabDom {
             return;
         };
         let old: Vec<NodeId> = removed.iter().filter_map(|&c| self.node_id(c)).collect();
+        self.react_to_children(parent, &old, false);
         if let Some((added, removed, before, after)) = self.last_children_change(target)
             && old.len() == 1
             && *after == old.first().copied()

@@ -44,7 +44,7 @@ impl CoreRenderer {
         if frame.autofocus_done {
             return;
         }
-        let is_page = frame.remote_top_site.is_none();
+        let is_page = frame.remote_page.is_none();
         let has_focus = frame.focused_slot.is_some() || frame.child_input.focused.is_some();
         let target = candidate(&frame.dom)
             .filter(|_| is_page && !has_focus && !shows_a_named_element(frame));

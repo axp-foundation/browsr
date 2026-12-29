@@ -6,6 +6,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_extras::computed_style::resolve_computed_style_data;
 use crate::js::dom_extras::node_std::alloc_detached_attr;
 use crate::js::dom_extras::scroll::{
@@ -51,12 +52,15 @@ pub(super) fn install_element_std_members(vm: &mut Vm, el_proto: Handle) -> Ecma
     )?;
     let methods: [(&str, StatelessMethodFn); 9] = [
         ("getAttributeNS", el_get_attribute_ns),
-        ("removeAttributeNS", el_remove_attribute_ns),
+        ("removeAttributeNS", reacting!(el_remove_attribute_ns)),
         ("hasAttributeNS", el_has_attribute_ns),
         ("getAttributeNode", el_get_attribute_node),
-        ("setAttributeNode", el_set_attribute_node),
+        ("setAttributeNode", reacting!(el_set_attribute_node)),
         ("getElementsByTagNameNS", el_get_elements_by_tag_name_ns),
-        ("insertAdjacentElement", el_insert_adjacent_element),
+        (
+            "insertAdjacentElement",
+            reacting!(el_insert_adjacent_element),
+        ),
         ("getHTML", el_get_html),
         ("checkVisibility", el_check_visibility),
     ];

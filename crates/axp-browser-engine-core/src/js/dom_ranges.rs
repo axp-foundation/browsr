@@ -6,6 +6,7 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::js::dom_bridge::{cache_element_wrapper, evict_element_wrappers};
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::dom_extras::validate_document_child_insert;
 use crate::js::dom_insert_helpers::clone_node_across_docs;
@@ -369,10 +370,10 @@ pub(crate) fn install_range_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
         ("collapse", range_collapse),
         ("detach", range_detach),
         ("cloneContents", range_clone_contents),
-        ("extractContents", range_extract_contents),
-        ("deleteContents", range_delete_contents),
-        ("insertNode", range_insert_node),
-        ("surroundContents", range_surround_contents),
+        ("extractContents", reacting!(range_extract_contents)),
+        ("deleteContents", reacting!(range_delete_contents)),
+        ("insertNode", reacting!(range_insert_node)),
+        ("surroundContents", reacting!(range_surround_contents)),
         ("cloneRange", range_clone_range),
         ("compareBoundaryPoints", range_compare_boundary_points),
         ("comparePoint", range_compare_point),

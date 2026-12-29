@@ -225,34 +225,6 @@ impl JsRealmActor {
         (reply.state, reply.outcome, reply.error)
     }
 
-    /// Evaluate an ad-hoc script inside the persistent realm and always return `TurnState`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn eval_script(
-        &mut self,
-        state: TurnState,
-        script: String,
-        limits: JsLimits,
-        base_url: Option<String>,
-        fetch_cache: Arc<FetchCacheMap>,
-        module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
-        import_map: Arc<ImportMap>,
-        raf_mode: RafMode,
-        farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
-        self.eval_script_with_current(
-            state,
-            script,
-            None,
-            limits,
-            base_url,
-            fetch_cache,
-            module_sources,
-            import_map,
-            raf_mode,
-            farbling_seed,
-        )
-    }
-
     /// Evaluate a classic `<script>` element with `document.currentScript` bound to `current_script`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn eval_script_with_current(
