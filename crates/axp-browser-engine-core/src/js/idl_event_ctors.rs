@@ -3,7 +3,7 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
-    arg, arg_str, define_readonly_prop, js_bool, js_num, js_str, type_error,
+    arg, arg_str, define_readonly_prop, js_bool, js_null, js_num, js_str, type_error,
 };
 use crate::js::idl_core_ctors::{build_core_event, init_prop};
 
@@ -12,6 +12,7 @@ enum Field {
     Text,
     Number,
     Flag,
+    Any,
 }
 
 fn plain_event(
@@ -45,6 +46,8 @@ fn plain_event(
                 js_num(number)
             }
             Field::Flag => js_bool(vm.is_truthy(given)),
+            Field::Any if given.is_undefined() => js_null(),
+            Field::Any => given,
         };
         define_readonly_prop(vm, event, name, value)?;
     }
@@ -63,6 +66,16 @@ pub(super) fn transition_event_ctor(
         ("pseudoElement", Field::Text),
     ];
     plain_event(vm, args, "TransitionEvent", &fields)
+}
+
+/// Construct an `AnimationPlaybackEvent`.
+pub(super) fn animation_playback_event_ctor(
+    vm: &mut Vm,
+    _this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let fields = [("currentTime", Field::Any), ("timelineTime", Field::Any)];
+    plain_event(vm, args, "AnimationPlaybackEvent", &fields)
 }
 
 /// Construct a `ProgressEvent`.

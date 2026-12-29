@@ -270,6 +270,7 @@ mod tests {
             keyframes: &compiled.keyframes,
             state: &state,
             env: &env,
+            before: None,
         };
         let mut scratch = CascadeScratch::default();
         scratch.rule_scratch.ensure_len(compiled.rules.len());
@@ -294,6 +295,7 @@ mod tests {
                     &cctx,
                     &[],
                     &mut scratch,
+                    super::super::transition_pass::StyleBefore::Unknown,
                 );
                 resolved.push(style);
             }

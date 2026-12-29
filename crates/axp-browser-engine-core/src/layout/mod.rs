@@ -20,6 +20,7 @@ mod text_wrap_shaped;
 mod tree;
 
 pub(crate) use box_tree::is_not_rendered;
+pub(crate) use box_tree::resolve_transform_translation;
 pub use box_tree::{
     AvailableSize, BoxId, BoxKind, BoxTree, CachedBoxTree, CachedFragment, ConstraintSpace,
     FloatRect, FloatSide, FloatSpace, FontContext, FormattingContext, Fragment, FragmentBoxGeom,

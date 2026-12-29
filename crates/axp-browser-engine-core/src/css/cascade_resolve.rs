@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::dom::{NodeSlot, SlabDom};
 
-use super::anim_eval::{apply_active_keyframes, apply_css_transitions_with_starting};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{CascadeContext, CascadeScratch, viewport_from_env};
@@ -14,9 +13,11 @@ use super::cascade_decl::{
 use super::cascade_pseudo::filter_reverted_rules;
 use super::container_style::{LayerKey, apply_two_pass_layered_decls};
 use super::custom_props::{CustomPropScope, collect_custom_props};
-use super::keyframes::animation_elapsed_ms;
 use super::parser::parse_declaration_list;
 use super::presentational::apply_presentational_attributes;
+use super::transition_pass::{
+    KeyframeSource, StyleBefore, StyledBox, apply_animations, apply_css_transitions,
+};
 use super::types::{
     ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, Overflow, StyleRule,
 };
@@ -115,6 +116,7 @@ pub(super) fn compute_element_style_uncached(
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
+    before: StyleBefore<'_>,
 ) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
     let (mut style, ua_style, mut flags, direction_set) =
         init_element_style(dom, slot, tag, nested_list, parent_style, cctx);
@@ -195,6 +197,7 @@ pub(super) fn compute_element_style_uncached(
         containers,
         scratch,
         is_root,
+        before,
     );
     (style, after_change, own_props)
 }
@@ -254,6 +257,7 @@ fn apply_starting_and_animations(
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
     is_root: bool,
+    before: StyleBefore<'_>,
 ) -> ComputedStyle {
     let want_starting =
         has_starting && style.display != Display::None && !style.transitions.is_empty();
@@ -286,17 +290,21 @@ fn apply_starting_and_animations(
             is_root,
         )
     });
-    apply_css_transitions_with_starting(dom, slot, style, flags, starting.as_ref());
-    if style.animation.as_deref().is_some_and(|a| a.name.is_some())
-        && !super::anim_eval::in_full_cascade()
-    {
-        apply_active_keyframes(
-            style,
-            cctx.keyframes,
-            effective_props,
-            animation_elapsed_ms(),
-            viewport_from_env(cctx.env),
-        );
+    let styled = StyledBox {
+        dom,
+        slot,
+        pseudo: None,
+    };
+    apply_css_transitions(styled, style, flags, starting.as_ref(), before);
+    let source = KeyframeSource {
+        keyframes: cctx.keyframes,
+        props: effective_props,
+        viewport: viewport_from_env(cctx.env),
+        parent: parent_style,
+        ua: ua_style,
+    };
+    let is_important = |prop: &str| is_set_important(ordered_decls.iter().map(|(_, d)| *d), prop);
+    if apply_animations(styled, style, source, &is_important) {
         resubstitute_animated_custom_props(
             style,
             flags,
@@ -307,6 +315,19 @@ fn apply_starting_and_animations(
         );
     }
     after_change
+}
+
+/// Return `true` when an `!important` declaration of `decls` sets `prop`.
+pub(super) fn is_set_important<'a>(
+    mut decls: impl Iterator<Item = &'a Declaration>,
+    prop: &str,
+) -> bool {
+    decls.any(|decl| {
+        decl.important
+            && prop
+                .strip_prefix(decl.property.as_ref())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
 fn resubstitute_animated_custom_props(

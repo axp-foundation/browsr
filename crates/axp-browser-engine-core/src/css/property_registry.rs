@@ -86,7 +86,7 @@ impl PropertyRegistry {
         let mut inherits: Option<bool> = None;
         let mut initial_value: Option<String> = None;
 
-        for raw_decl in block.split(';') {
+        for raw_decl in crate::css::split_declarations(block) {
             let decl = raw_decl.trim();
             let Some((raw_prop, raw_val)) = decl.split_once(':') else {
                 continue;

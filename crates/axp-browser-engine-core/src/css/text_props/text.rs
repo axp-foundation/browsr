@@ -123,17 +123,7 @@ pub(super) fn resolve_font_length(tok: &str, ctx: &LengthContext) -> Option<f32>
 }
 
 pub(super) fn format_rgba(c: Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        format!(
-            "rgba({}, {}, {}, {})",
-            c.r,
-            c.g,
-            c.b,
-            format_num(f32::from(c.a) / 255.0)
-        )
-    }
+    super::super::border_format::format_color_css(c)
 }
 
 pub(super) fn format_num(v: f32) -> String {

@@ -500,7 +500,7 @@ fn grid_child_max_sizes(dom: &SlabDom, tree: &LayoutTree, slot: u32) -> (f32, f3
 
 fn extract_inline_decl<'a>(inline: &'a str, prop: &str) -> Option<&'a str> {
     let mut found = None;
-    for part in inline.split(';') {
+    for part in crate::css::split_declarations(inline) {
         if let Some((k, v)) = part.split_once(':')
             && k.trim().eq_ignore_ascii_case(prop)
         {

@@ -89,7 +89,7 @@ pub(crate) enum Style {
 }
 
 fn declarations(style: &str) -> impl Iterator<Item = (&str, &str)> {
-    style.split(';').filter_map(|part| part.split_once(':'))
+    crate::css::split_declarations(style).filter_map(|part| part.split_once(':'))
 }
 
 /// Return whether the element `slot` itself gives `format`.

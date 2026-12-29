@@ -31,6 +31,7 @@ impl CoreRenderer {
 
         let rule_count = u32::try_from(sanitized.len()).unwrap_or(u32::MAX);
         frame.cosmetic_selectors = sanitized;
+        frame.dom.mark_full_style_dirty();
         frame.styles_dirty = true;
         frame.layout_dirty = true;
         frame.mutation_seq = frame.mutation_seq.saturating_add(1);

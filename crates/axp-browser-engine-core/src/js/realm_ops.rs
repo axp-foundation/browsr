@@ -203,6 +203,9 @@ impl FrameJsRealm {
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if run_raf {
                         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(0.0);
+                        crate::js::animations::run_animation_steps(vm, ts_ms)
+                            .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+                        drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                         drain_one_raf_wave(vm, ts_ms, Some(&watchdog))?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                         drain_mutation_observers(vm, Some(&watchdog))?;

@@ -117,7 +117,7 @@ fn inline_calc_size_value(vm: &Vm, handle: &ElementHandle, key: &str) -> Option<
             .dom
             .get_checked(handle.slot, handle.generation)
             .and_then(|n| n.attr("style"))?;
-        for part in css.split(';').rev() {
+        for part in crate::css::split_declarations(css).rev() {
             let Some((k, v)) = part.trim().split_once(':') else {
                 continue;
             };

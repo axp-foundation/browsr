@@ -150,9 +150,9 @@ pub(super) fn resolve_sticky_offset_in_parent(
     (finite_or_zero(dx), finite_or_zero(dy))
 }
 
-/// Resolve the 2D visual translation `(tx, ty)` induced by CSS `transform` / `transform_ops`.
+/// Return how far CSS `transform` moves the center of a box.
 ///
-/// Handles `translate(-50%, -50%)`, `translateX`, `translateY`, and composed affine matrices.
+/// A box that turns or scales in place stays where it is.
 #[must_use]
 pub fn resolve_transform_translation(style: &ComputedStyle, box_w: f32, box_h: f32) -> (f32, f32) {
     if !style.transform_ops.is_empty() {
@@ -162,7 +162,13 @@ pub fn resolve_transform_translation(style: &ComputedStyle, box_w: f32, box_h: f
             f64::from(box_h.max(0.0)),
             style.transform_origin,
         );
-        return (finite_or_zero(m[4] as f32), finite_or_zero(m[5] as f32));
+        let (cx, cy) = (
+            f64::from(box_w.max(0.0)) / 2.0,
+            f64::from(box_h.max(0.0)) / 2.0,
+        );
+        let dx = m[0] * cx + m[2] * cy + m[4] - cx;
+        let dy = m[1] * cx + m[3] * cy + m[5] - cy;
+        return (finite_or_zero(dx as f32), finite_or_zero(dy as f32));
     }
     let (tx, ty) = style.transform.translation(box_w.max(0.0), box_h.max(0.0));
     (finite_or_zero(tx), finite_or_zero(ty))

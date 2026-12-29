@@ -718,7 +718,6 @@ pub(super) fn apply_inherited_fallbacks(
     }
     inherit_text_decor_props(style, flags, parent_style);
     blockify_flex_grid_item(style, parent_style);
-    super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
 }
 
 fn blockify_flex_grid_item(style: &mut ComputedStyle, parent_style: &ComputedStyle) {

@@ -141,7 +141,7 @@ pub(super) fn split_rule_block(rule: &str) -> Option<(&str, &str, &str)> {
 }
 
 pub(super) fn decl_entries(decls: &str) -> impl DoubleEndedIterator<Item = (&str, &str)> {
-    decls.split(';').filter_map(|p| {
+    crate::css::split_declarations(decls).filter_map(|p| {
         let (k, v) = p.trim().split_once(':')?;
         let (k, v) = (k.trim(), v.trim());
         (!k.is_empty() && !v.is_empty()).then_some((k, v))

@@ -611,11 +611,8 @@ fn lookup_gap10_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
 
 fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {
     use crate::css::{
-        AnimationDirection, AnimationFillMode, AnimationIterationCount, AnimationPlayState,
-        TimingFunction, format_animation_direction_list, format_animation_fill_mode_list,
-        format_animation_iteration_count_list, format_animation_name_list,
-        format_animation_play_state_list, format_time_list_ms, format_timing_function_list,
-        format_transition_behavior_list, format_transition_property, format_transition_shorthand,
+        format_time_list_ms, format_timing_function_list, format_transition_behavior_list,
+        format_transition_property, format_transition_shorthand,
     };
     push("transition", format_transition_shorthand(&s.transitions));
     if s.transitions.is_empty() {
@@ -642,45 +639,8 @@ fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
             format_transition_behavior_list(&behs),
         );
     }
-    if let Some(ref a) = s.animation {
-        let name = format_animation_name_list(std::slice::from_ref(&a.name));
-        let dur = format_time_list_ms(&[a.duration_ms]);
-        let delay = format_time_list_ms(&[a.delay_ms]);
-        let fill = format_animation_fill_mode_list(&[a.fill_mode]);
-        let tf = format_timing_function_list(&[a.timing_function]);
-        let iter = format_animation_iteration_count_list(&[a.iteration_count]);
-        let dir = format_animation_direction_list(&[a.direction]);
-        let play = format_animation_play_state_list(&[a.play_state]);
-        push(
-            "animation",
-            format!("{dur} {tf} {delay} {iter} {dir} {fill} {play} {name}"),
-        );
-        push("animation-name", name);
-        push("animation-duration", dur);
-        push("animation-delay", delay);
-        push("animation-fill-mode", fill);
-        push("animation-timing-function", tf);
-        push("animation-iteration-count", iter);
-        push("animation-direction", dir);
-        push("animation-play-state", play);
-    } else {
-        let fill = format_animation_fill_mode_list(&[AnimationFillMode::None]);
-        let tf = format_timing_function_list(&[TimingFunction::Ease]);
-        let iter = format_animation_iteration_count_list(&[AnimationIterationCount::Finite(1.0)]);
-        let dir = format_animation_direction_list(&[AnimationDirection::Normal]);
-        let play = format_animation_play_state_list(&[AnimationPlayState::Running]);
-        push(
-            "animation",
-            format!("0s {tf} 0s {iter} {dir} {fill} {play} none"),
-        );
-        push("animation-name", "none".to_owned());
-        push("animation-duration", "0s".to_owned());
-        push("animation-delay", "0s".to_owned());
-        push("animation-fill-mode", fill);
-        push("animation-timing-function", tf);
-        push("animation-iteration-count", iter);
-        push("animation-direction", dir);
-        push("animation-play-state", play);
+    for (name, text) in crate::css::animation_property_texts(s.animation.as_deref()) {
+        push(name, text);
     }
 }
 
@@ -693,12 +653,7 @@ fn format_aspect_ratio(ratio: Option<AspectRatio>) -> String {
 }
 
 pub(super) fn format_color(c: Color) -> String {
-    if c.a == 255 {
-        return format!("rgb({}, {}, {})", c.r, c.g, c.b);
-    }
-    let rounded = ((f32::from(c.a) / 255.0) * 100.0).round() / 100.0;
-    let a = format_num(rounded);
-    format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
+    crate::css::format_color(c)
 }
 
 fn format_max_length(l: Length) -> String {

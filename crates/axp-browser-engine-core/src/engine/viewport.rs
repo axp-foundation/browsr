@@ -1,12 +1,16 @@
 //! Page size: the size of the page area, media environment, and content sizes of iframes.
 
+use std::sync::Arc;
+
 use axp_browser_ipc::RendererToHost;
 
 use super::child_frames::{ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
 use super::iframe_paint::{compute_iframe_viewport_size, iframe_content_box};
 use super::renderer::CoreRenderer;
-use crate::css::{MediaEnv, StyleMap, compute_styles_with_state};
+use crate::css::{
+    MediaEnv, PaintStylesGuard, StyleMap, compute_styles_with_state, kept_document_styles,
+};
 use crate::dom::SlabDom;
 use crate::layout::{LayoutTree, Viewport, compute_layout};
 
@@ -27,10 +31,17 @@ pub(super) fn media_env_for(viewport: Viewport) -> MediaEnv {
     }
 }
 
-/// Compute the styles of a document that shows in `viewport`, with the focus and the mouse in it.
-pub(super) fn styles_in_viewport(dom: &SlabDom, viewport: Viewport) -> StyleMap {
-    let state = dom.interaction_state();
-    compute_styles_with_state(dom, &media_env_for(viewport), &[], &state)
+/// Return the styles of an iframe document in `viewport`, with the focus and the mouse in it.
+///
+/// An unchanged document keeps its styles.
+pub(super) fn styles_in_viewport(dom: &SlabDom, viewport: Viewport) -> Arc<StyleMap> {
+    kept_document_styles(dom, &media_env_for(viewport))
+}
+
+/// Compute the styles of a page that is not on the screen yet.
+pub(super) fn first_page_styles(dom: &SlabDom, viewport: Viewport) -> StyleMap {
+    let _paint = PaintStylesGuard::enter();
+    compute_styles_with_state(dom, &media_env_for(viewport), &[], &dom.interaction_state())
 }
 
 /// Return an unscrolled viewport of `size` CSS pixels.

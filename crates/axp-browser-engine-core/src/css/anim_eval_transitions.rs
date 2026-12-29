@@ -1,6 +1,4 @@
-//! Active CSS transition tracking and scrubbing registry for `document.getAnimations()`.
-
-use std::cell::RefCell;
+//! Start and interpolation of CSS transitions between two computed styles.
 
 use super::anim_eval::{
     is_non_interpolable_keyword_transition, set_calc_size_prop, set_computed_custom_prop,
@@ -8,14 +6,11 @@ use super::anim_eval::{
 use super::anim_eval_props::{extract_computed_prop, is_sizing_prop, logical_to_physical_prop};
 use super::cascade_decl::apply_cascaded_declaration;
 use super::keyframes_interp::interpolate_css_value_with_options;
-use super::pseudo_props::PseudoElementKind;
+pub(super) use super::running_transitions::TransitionTarget;
+use super::running_transitions::{record_or_sample_transition, retarget_from_active};
 use super::style_map::FxHashMap;
-use super::transitions::{
-    TimingFunction, TransitionBehavior, TransitionSpec, format_timing_function_list,
-};
+use super::transitions::{TransitionBehavior, TransitionSpec};
 use super::types::{ComputedStyle, InheritedFlags};
-
-const MAX_ACTIVE_TRANSITIONS: usize = 4096;
 
 const TRANSITIONABLE_PROPS: &[&str] = &[
     "opacity",
@@ -117,379 +112,6 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "display",
     "overlay",
 ];
-
-/// Target identity for a tracked CSS transition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct TransitionTarget {
-    pub(super) dom_ptr: usize,
-    pub(super) slot_index: u32,
-    pub(super) generation: u32,
-    pub(super) pseudo: Option<PseudoElementKind>,
-}
-
-fn make_target(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
-    pseudo: Option<PseudoElementKind>,
-) -> TransitionTarget {
-    TransitionTarget {
-        dom_ptr,
-        slot_index,
-        generation,
-        pseudo,
-    }
-}
-
-/// Snapshot of an active CSS transition exposed to `CSSTransition` JS wrappers.
-#[derive(Clone, Debug)]
-pub struct ActiveTransitionSnapshot {
-    /// Raw pointer identity of the owning `SlabDom`.
-    pub dom_ptr: usize,
-    /// Slab index of the target element.
-    pub slot_index: u32,
-    /// Generation of the target element.
-    pub generation: u32,
-    /// Pseudo-element kind, or `None` for the element itself.
-    pub pseudo: Option<PseudoElementKind>,
-    /// Canonical kebab-case CSS property name.
-    pub property: String,
-    /// Duration in milliseconds.
-    pub duration_ms: f64,
-    /// Delay in milliseconds.
-    pub delay_ms: f64,
-    /// Current playback time in milliseconds.
-    pub current_time_ms: f64,
-    /// Formatted CSS easing function string.
-    pub easing: String,
-    /// Whether the transition has finished.
-    pub finished: bool,
-}
-
-/// Result of scrubbing an active CSS transition to a new `currentTime`.
-#[derive(Clone, Copy, Debug)]
-pub struct TransitionScrubResult {
-    /// True if this scrub transitioned the entry from running to finished.
-    pub just_finished: bool,
-    /// Elapsed transition time in seconds (for `TransitionEvent.elapsedTime`).
-    pub elapsed_time_s: f64,
-    /// Updated `playState` string.
-    pub play_state: &'static str,
-}
-
-struct ActiveTransition {
-    target: TransitionTarget,
-    property: String,
-    from_val: String,
-    to_val: String,
-    duration_ms: f64,
-    delay_ms: f64,
-    timing_function: TimingFunction,
-    behavior: TransitionBehavior,
-    current_time_ms: f64,
-    allow_keywords: bool,
-    scrubbed: bool,
-    finished: bool,
-}
-
-impl ActiveTransition {
-    fn end_time_ms(&self) -> f64 {
-        self.delay_ms.max(0.0) + self.duration_ms.max(0.0)
-    }
-
-    fn progress_at(&self, time_ms: f64) -> f32 {
-        let raw = if self.duration_ms <= 0.0 || time_ms >= self.delay_ms + self.duration_ms {
-            1.0
-        } else if time_ms < self.delay_ms {
-            0.0
-        } else {
-            ((time_ms - self.delay_ms) / self.duration_ms).clamp(0.0, 1.0)
-        };
-        self.timing_function.eval(raw as f32)
-    }
-
-    fn to_snapshot(&self) -> ActiveTransitionSnapshot {
-        ActiveTransitionSnapshot {
-            dom_ptr: self.target.dom_ptr,
-            slot_index: self.target.slot_index,
-            generation: self.target.generation,
-            pseudo: self.target.pseudo,
-            property: self.property.clone(),
-            duration_ms: self.duration_ms,
-            delay_ms: self.delay_ms,
-            current_time_ms: self.current_time_ms,
-            easing: format_timing_function_list(&[self.timing_function]),
-            finished: self.finished,
-        }
-    }
-
-    fn matches_prop(&self, target: TransitionTarget, prop: &str) -> bool {
-        self.target == target && self.property == prop
-    }
-}
-
-thread_local! {
-    static ACTIVE_TRANSITIONS: RefCell<Vec<ActiveTransition>> = const { RefCell::new(Vec::new()) };
-}
-
-fn spec_matches_values(
-    existing: &ActiveTransition,
-    from_val: &str,
-    to_val: &str,
-    spec: &TransitionSpec,
-) -> bool {
-    existing.from_val == from_val
-        && existing.to_val == to_val
-        && (f64::from(spec.duration_ms.max(0.0)) - existing.duration_ms).abs() < 1e-6
-        && (f64::from(spec.delay_ms) - existing.delay_ms).abs() < 1e-6
-        && spec.timing_function.eq_bits(&existing.timing_function)
-        && spec.behavior.eq_bits(&existing.behavior)
-}
-
-fn spec_covers_property(next: &ComputedStyle, spec_prop: &str, entry_prop: &str) -> bool {
-    spec_prop.eq_ignore_ascii_case(entry_prop)
-        || spec_prop.eq_ignore_ascii_case("all")
-        || logical_to_physical_prop(next, spec_prop).eq_ignore_ascii_case(entry_prop)
-        || (spec_prop.eq_ignore_ascii_case("padding") && entry_prop.starts_with("padding-"))
-        || box_shorthand_sides(spec_prop)
-            .iter()
-            .any(|&s| logical_to_physical_prop(next, s).eq_ignore_ascii_case(entry_prop))
-}
-
-fn has_matching_spec(next: &ComputedStyle, entry: &ActiveTransition) -> bool {
-    next.transitions.iter().any(|spec| {
-        !spec.property.eq_ignore_ascii_case("none")
-            && spec.duration_ms > 0.0
-            && spec.duration_ms + spec.delay_ms > 0.0
-            && spec_covers_property(next, &spec.property, &entry.property)
-            && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
-            && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
-            && spec.timing_function.eq_bits(&entry.timing_function)
-            && spec.behavior.eq_bits(&entry.behavior)
-    })
-}
-
-/// Record a newly started CSS transition if not already tracking the same transition.
-///
-/// Returns `Some(progress)` using the active transition's current time when an existing
-/// active transition matches `(from_val, to_val, duration, delay, timing, behavior)`,
-/// or `None` if a fresh transition was recorded.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn record_or_sample_transition(
-    target: TransitionTarget,
-    property: &str,
-    from_val: &str,
-    to_val: &str,
-    spec: &TransitionSpec,
-    allow_keywords: bool,
-) -> Option<f32> {
-    ACTIVE_TRANSITIONS.with(|cell| {
-        let mut list = cell.borrow_mut();
-        let existing_pos = list.iter().position(|e| e.matches_prop(target, property));
-        if let Some(pos) = existing_pos {
-            let ex = &list[pos];
-            if spec_matches_values(ex, from_val, to_val, spec) {
-                return Some(if ex.finished {
-                    1.0
-                } else {
-                    ex.progress_at(ex.current_time_ms)
-                });
-            }
-        }
-        let entry = ActiveTransition {
-            target,
-            property: property.to_owned(),
-            from_val: from_val.to_owned(),
-            to_val: to_val.to_owned(),
-            duration_ms: f64::from(spec.duration_ms.max(0.0)),
-            delay_ms: f64::from(spec.delay_ms),
-            timing_function: spec.timing_function,
-            behavior: spec.behavior,
-            current_time_ms: 0.0,
-            allow_keywords,
-            scrubbed: false,
-            finished: false,
-        };
-        if let Some(pos) = existing_pos {
-            list[pos] = entry;
-        } else {
-            if list.len() >= MAX_ACTIVE_TRANSITIONS {
-                let rm = list.iter().position(|e| e.finished).unwrap_or(0);
-                list.remove(rm);
-            }
-            list.push(entry);
-        }
-        None
-    })
-}
-
-/// Active transition override entry for applying during cascade.
-pub(super) struct TransitionOverride {
-    pub(super) property: String,
-    pub(super) from_val: String,
-    pub(super) to_val: String,
-    pub(super) eased: f32,
-    pub(super) allow_keywords: bool,
-    pub(super) behavior: TransitionBehavior,
-}
-
-/// Return active (non-finished) transition overrides matching `next` for an element.
-pub(super) fn matching_active_overrides(
-    target: TransitionTarget,
-    next: &ComputedStyle,
-    next_custom: &FxHashMap<String, String>,
-    next_sizing: &FxHashMap<String, String>,
-) -> Vec<TransitionOverride> {
-    ACTIVE_TRANSITIONS.with(|cell| {
-        let list = cell.borrow();
-        let mut out = Vec::new();
-        for e in list.iter() {
-            if e.target != target || e.finished {
-                continue;
-            }
-            let current_target = if e.property.starts_with("--") {
-                next_custom.get(&e.property).cloned()
-            } else if is_sizing_prop(&e.property) {
-                sizing_kw_override(next_sizing, next, &e.property)
-                    .map(str::to_owned)
-                    .or_else(|| extract_computed_prop(next, &e.property))
-            } else {
-                extract_computed_prop(next, &e.property)
-            };
-            if current_target.as_deref() == Some(e.to_val.as_str())
-                && (e.scrubbed || has_matching_spec(next, e))
-            {
-                out.push(TransitionOverride {
-                    property: e.property.clone(),
-                    from_val: e.from_val.clone(),
-                    to_val: e.to_val.clone(),
-                    eased: e.progress_at(e.current_time_ms),
-                    allow_keywords: e.allow_keywords,
-                    behavior: e.behavior,
-                });
-            }
-        }
-        out
-    })
-}
-
-/// Return whether an element or pseudo-element has any non-finished tracked CSS transition.
-pub(super) fn has_active_transition(target: TransitionTarget) -> bool {
-    ACTIVE_TRANSITIONS.with(|c| c.borrow().iter().any(|e| e.target == target && !e.finished))
-}
-
-/// Return all active (non-finished) CSS transitions for the given `SlabDom` pointer.
-#[must_use]
-pub fn active_transitions_for_dom(dom_ptr: usize) -> Vec<ActiveTransitionSnapshot> {
-    ACTIVE_TRANSITIONS.with(|cell| {
-        cell.borrow()
-            .iter()
-            .filter(|e| e.target.dom_ptr == dom_ptr && !e.finished)
-            .map(ActiveTransition::to_snapshot)
-            .collect()
-    })
-}
-
-/// Return all active (non-finished) CSS transitions for a specific element slot.
-#[must_use]
-pub fn active_transitions_for_element(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
-) -> Vec<ActiveTransitionSnapshot> {
-    ACTIVE_TRANSITIONS.with(|cell| {
-        cell.borrow()
-            .iter()
-            .filter(|e| {
-                e.target.dom_ptr == dom_ptr
-                    && e.target.slot_index == slot_index
-                    && e.target.generation == generation
-                    && !e.finished
-            })
-            .map(ActiveTransition::to_snapshot)
-            .collect()
-    })
-}
-
-/// Read the current playback time in milliseconds for a tracked CSS transition.
-#[must_use]
-pub fn get_active_transition_time(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
-    pseudo: Option<PseudoElementKind>,
-    property: &str,
-) -> Option<f64> {
-    let target = make_target(dom_ptr, slot_index, generation, pseudo);
-    ACTIVE_TRANSITIONS.with(|cell| {
-        cell.borrow()
-            .iter()
-            .find(|e| e.matches_prop(target, property))
-            .map(|e| e.current_time_ms)
-    })
-}
-
-/// Scrub an active CSS transition's `currentTime` in milliseconds.
-#[must_use]
-pub fn set_active_transition_time(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
-    pseudo: Option<PseudoElementKind>,
-    property: &str,
-    time_ms: f64,
-) -> Option<TransitionScrubResult> {
-    let target = make_target(dom_ptr, slot_index, generation, pseudo);
-    ACTIVE_TRANSITIONS.with(|cell| {
-        let mut list = cell.borrow_mut();
-        let entry = list.iter_mut().find(|e| e.matches_prop(target, property))?;
-        entry.current_time_ms = time_ms;
-        entry.scrubbed = true;
-        let was_finished = entry.finished;
-        entry.finished = time_ms >= entry.end_time_ms();
-        let play_state = if entry.finished {
-            "finished"
-        } else {
-            "running"
-        };
-        Some(TransitionScrubResult {
-            just_finished: entry.finished && !was_finished,
-            elapsed_time_s: entry.duration_ms / 1000.0,
-            play_state,
-        })
-    })
-}
-
-/// Mark an active CSS transition as finished at its end time.
-#[must_use]
-pub fn finish_active_transition(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
-    pseudo: Option<PseudoElementKind>,
-    property: &str,
-) -> Option<TransitionScrubResult> {
-    let target = make_target(dom_ptr, slot_index, generation, pseudo);
-    let end_ms = ACTIVE_TRANSITIONS.with(|cell| {
-        cell.borrow()
-            .iter()
-            .find(|e| e.matches_prop(target, property))
-            .map(ActiveTransition::end_time_ms)
-    })?;
-    set_active_transition_time(dom_ptr, slot_index, generation, pseudo, property, end_ms)
-}
-
-/// Cancel and remove a tracked CSS transition.
-pub fn cancel_active_transition(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
-    pseudo: Option<PseudoElementKind>,
-    property: &str,
-) {
-    let target = make_target(dom_ptr, slot_index, generation, pseudo);
-    ACTIVE_TRANSITIONS.with(|c| c.borrow_mut().retain(|e| !e.matches_prop(target, property)));
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_matching_transitions(
@@ -621,7 +243,7 @@ pub(super) fn apply_interpolated_transition(
 }
 
 /// Return the sides that the box shorthand `prop` sets, or nothing for another property.
-fn box_shorthand_sides(prop: &str) -> &'static [&'static str] {
+pub(super) fn box_shorthand_sides(prop: &str) -> &'static [&'static str] {
     match prop {
         "padding" => &[
             "padding-top",
@@ -667,29 +289,6 @@ fn store_transition_value(
         let phys = logical_to_physical_prop(out, prop);
         apply_cascaded_declaration(out, flags, phys, &val);
     }
-}
-
-fn retarget_from_active(
-    target: TransitionTarget,
-    phys: &str,
-    from_val: &str,
-    to_val: &str,
-) -> Option<String> {
-    ACTIVE_TRANSITIONS.with(|cell| {
-        let list = cell.borrow();
-        let e = list.iter().find(|e| e.matches_prop(target, phys))?;
-        if e.finished || e.to_val != from_val || e.to_val == to_val {
-            return None;
-        }
-        let p = e.progress_at(e.current_time_ms);
-        Some(interpolate_css_value_with_options(
-            phys,
-            &e.from_val,
-            &e.to_val,
-            p,
-            e.allow_keywords,
-        ))
-    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -746,6 +345,9 @@ fn apply_single_transition(
         return false;
     }
     if let Some(mid) = retarget_from_active(target, phys, &from_val, &to_val) {
+        if mid == to_val {
+            return false;
+        }
         from_val = mid;
     }
     let p =
@@ -755,7 +357,7 @@ fn apply_single_transition(
     true
 }
 
-fn sizing_kw_override<'a>(
+pub(super) fn sizing_kw_override<'a>(
     map: &'a FxHashMap<String, String>,
     style: &ComputedStyle,
     prop: &str,
@@ -783,10 +385,20 @@ pub(super) use super::anim_eval_css::is_discrete_prop;
 #[cfg(test)]
 mod tests {
     use super::super::anim_eval_css::stretch_size_override;
+    use super::super::anim_test_support::{change, overrides_for, running};
+    use super::super::pseudo_props::PseudoElementKind;
+    use super::super::running_key::RunningChange;
+    use super::super::running_transitions::has_active_transition;
+    use super::super::transitions::TimingFunction;
     use super::*;
 
-    fn elem_target(dom_ptr: usize, slot_index: u32, generation: u32) -> TransitionTarget {
-        make_target(dom_ptr, slot_index, generation, None)
+    fn elem_target(doc: usize, slot_index: u32, generation: u32) -> TransitionTarget {
+        TransitionTarget {
+            doc,
+            slot_index,
+            generation,
+            pseudo: None,
+        }
     }
 
     #[test]
@@ -828,26 +440,25 @@ mod tests {
             transitions: vec![spec_a.clone()],
             ..ComputedStyle::default()
         };
-        let empty = FxHashMap::default();
-        assert!(matching_active_overrides(t, &next_changed_spec, &empty, &empty).is_empty());
+        assert!(overrides_for(t, &next_changed_spec).is_empty());
 
         let next_matching = ComputedStyle {
             opacity: 1.0,
             transitions: vec![spec_b],
             ..ComputedStyle::default()
         };
-        let ovs = matching_active_overrides(t, &next_matching, &empty, &empty);
+        let ovs = overrides_for(t, &next_matching);
         assert_eq!(ovs.len(), 1);
         assert!((ovs[0].eased - 0.6).abs() < 1e-4);
 
         // Scrubbing via JS overrides even if next.transitions no longer matches.
-        let scrub = set_active_transition_time(dom_ptr, 1, 1, None, "opacity", 20_000.0);
-        assert!(scrub.is_some());
-        let scrubbed_ovs = matching_active_overrides(t, &next_changed_spec, &empty, &empty);
+        change(t, "opacity", RunningChange::Seek(20_000.0));
+        let scrubbed_ovs = overrides_for(t, &next_changed_spec);
         assert_eq!(scrubbed_ovs.len(), 1);
         assert!((scrubbed_ovs[0].eased - 0.8).abs() < 1e-4);
 
-        cancel_active_transition(dom_ptr, 1, 1, None, "opacity");
+        change(t, "opacity", RunningChange::Cancel);
+        assert!(!has_active_transition(t));
     }
 
     #[test]
@@ -1253,7 +864,7 @@ mod tests {
             &mut out,
             InheritedFlags::default(),
         );
-        let overrides = matching_active_overrides(elem_target(0xB004, 4, 1), &next, &empty, &empty);
+        let overrides = overrides_for(elem_target(0xB004, 4, 1), &next);
         assert_eq!(overrides.len(), 2);
         assert!(overrides.iter().any(|o| o.property == "padding-left"));
         assert!(overrides.iter().any(|o| o.property == "padding-right"));
@@ -1363,80 +974,17 @@ mod tests {
             ),
             None
         );
-        let snaps = active_transitions_for_element(dom_ptr, 7, 1);
-        assert_eq!(snaps.len(), 3);
-        assert!(snaps.iter().any(|s| s.pseudo.is_none()));
-        assert!(
-            snaps
-                .iter()
-                .any(|s| s.pseudo == Some(PseudoElementKind::Before))
-        );
-        assert!(
-            snaps
-                .iter()
-                .any(|s| s.pseudo == Some(PseudoElementKind::After))
-        );
+        let time = |target| running(target, "background-color").and_then(|r| r.time());
+        assert!([owner, before, after].iter().all(|&t| time(t).is_some()));
 
-        verify_pseudo_transition_controls(dom_ptr);
-    }
-
-    fn verify_pseudo_transition_controls(dom_ptr: usize) {
-        let scrub = set_active_transition_time(
-            dom_ptr,
-            7,
-            1,
-            Some(PseudoElementKind::Before),
-            "background-color",
-            50_000.0,
-        );
-        assert!(scrub.is_some());
-        assert_eq!(
-            get_active_transition_time(
-                dom_ptr,
-                7,
-                1,
-                Some(PseudoElementKind::Before),
-                "background-color",
-            ),
-            Some(50_000.0)
-        );
-        assert_eq!(
-            get_active_transition_time(dom_ptr, 7, 1, None, "background-color"),
-            Some(0.0)
-        );
-        let fin = finish_active_transition(
-            dom_ptr,
-            7,
-            1,
-            Some(PseudoElementKind::Before),
-            "background-color",
-        );
-        assert!(fin.is_some_and(|r| r.just_finished));
-        cancel_active_transition(
-            dom_ptr,
-            7,
-            1,
-            Some(PseudoElementKind::After),
-            "background-color",
-        );
-        assert_eq!(
-            get_active_transition_time(
-                dom_ptr,
-                7,
-                1,
-                Some(PseudoElementKind::After),
-                "background-color",
-            ),
-            None
-        );
-        assert!(get_active_transition_time(dom_ptr, 7, 1, None, "background-color").is_some());
-        cancel_active_transition(dom_ptr, 7, 1, None, "background-color");
-        cancel_active_transition(
-            dom_ptr,
-            7,
-            1,
-            Some(PseudoElementKind::Before),
-            "background-color",
-        );
+        change(before, "background-color", RunningChange::Seek(50_000.0));
+        assert_eq!(time(before).map(|t| t.current_ms), Some(50_000.0));
+        assert_eq!(time(owner).map(|t| t.current_ms), Some(0.0));
+        change(after, "background-color", RunningChange::Cancel);
+        assert_eq!(time(after), None);
+        assert!(time(owner).is_some());
+        change(before, "background-color", RunningChange::Seek(100_000.0));
+        assert_eq!(time(before), None, "a finished transition is over");
+        change(owner, "background-color", RunningChange::Cancel);
     }
 }

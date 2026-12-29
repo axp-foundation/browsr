@@ -7,6 +7,7 @@ mod actor_epoch;
 mod actor_events;
 mod actor_ops;
 mod anchor_url;
+mod animations;
 mod autoplay;
 mod backend;
 mod blob;

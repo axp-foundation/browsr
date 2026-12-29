@@ -109,6 +109,8 @@ pub enum TimingFunction {
     CubicBezier(f32, f32, f32, f32),
     /// `steps(count, position)` with `count >= 1` (`>= 2` for `jump-none`).
     Steps(u32, StepPosition),
+    /// `linear(stop, stop, ...)` with `(output, input)` pairs in input order.
+    LinearStops(&'static [(f32, f32)]),
 }
 
 impl TimingFunction {
@@ -129,6 +131,10 @@ impl TimingFunction {
             }
             _ if lower.starts_with("steps(") && lower.ends_with(')') => {
                 parse_steps(&lower[6..lower.len() - 1])
+            }
+            _ if lower.starts_with("linear(") && lower.ends_with(')') => {
+                super::easing_linear::parse_linear_stops(&lower[7..lower.len() - 1])
+                    .map(Self::LinearStops)
             }
             _ => None,
         }
@@ -153,6 +159,7 @@ impl TimingFunction {
                 };
                 eval_steps(n, jump_start, jumps, t)
             }
+            Self::LinearStops(stops) => super::easing_linear::eval_linear_stops(stops, t),
         }
     }
 
@@ -174,6 +181,7 @@ impl TimingFunction {
             ),
             Self::Steps(n, StepPosition::End | StepPosition::JumpEnd) => format!("steps({n})"),
             Self::Steps(n, pos) => format!("steps({n}, {})", pos.as_str()),
+            Self::LinearStops(stops) => super::easing_linear::format_linear_stops(stops),
         }
     }
 
@@ -193,6 +201,12 @@ impl TimingFunction {
                 n.hash(h);
                 pos.hash_into(h);
             }
+            Self::LinearStops(stops) => {
+                7u8.hash(h);
+                for (output, input) in stops {
+                    (output.to_bits(), input.to_bits()).hash(h);
+                }
+            }
         }
     }
 
@@ -200,6 +214,7 @@ impl TimingFunction {
     #[must_use]
     pub fn eq_bits(&self, other: &Self) -> bool {
         match (*self, *other) {
+            (Self::LinearStops(a), Self::LinearStops(b)) => a == b,
             (Self::Ease, Self::Ease)
             | (Self::Linear, Self::Linear)
             | (Self::EaseIn, Self::EaseIn)

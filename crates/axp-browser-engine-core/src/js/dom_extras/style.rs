@@ -452,7 +452,7 @@ fn format_opacity_num(n: f64) -> String {
 }
 
 fn declaration_parts(css: &str) -> impl Iterator<Item = (&str, &str)> {
-    css.split(';').filter_map(|part| {
+    crate::css::split_declarations(css).filter_map(|part| {
         let (k, v) = trim_css_ws(part).split_once(':')?;
         let (key, val) = (trim_css_ws(k), trim_css_ws(v));
         (!key.is_empty() && !val.is_empty()).then_some((key, val))
@@ -473,7 +473,7 @@ fn style_key_matches(existing: &str, target: &str, is_custom: bool) -> bool {
 
 fn append_style_decl(out: &mut String, key: &str, val: &str) {
     if !out.is_empty() {
-        out.push_str("; ");
+        out.push(' ');
     }
     if key.starts_with("--") {
         out.push_str(key);
@@ -482,6 +482,7 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
     }
     out.push_str(": ");
     out.push_str(val);
+    out.push(';');
 }
 
 pub(super) fn split_important(raw: &str) -> (&str, bool) {
@@ -501,7 +502,7 @@ pub(super) fn split_important(raw: &str) -> (&str, bool) {
 
 fn serialize_style_css(css: &str) -> String {
     let mut out = String::new();
-    for part in css.split(';') {
+    for part in crate::css::split_declarations(css) {
         let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
@@ -539,7 +540,7 @@ fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool
         else {
             return false;
         };
-        for part in css.split(';').rev() {
+        for part in crate::css::split_declarations(css).rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
             };
@@ -586,7 +587,7 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             }
         }
         let mut best: Option<(String, bool)> = None;
-        for part in css.split(';').rev() {
+        for part in crate::css::split_declarations(css).rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
             };
@@ -658,7 +659,7 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
 
 fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {
     let mut next = String::with_capacity(css.len() + pairs.len() * 16);
-    for part in css.split(';') {
+    for part in crate::css::split_declarations(css) {
         let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };

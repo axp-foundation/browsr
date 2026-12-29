@@ -112,6 +112,7 @@ fn restyle_doc(
         user,
         extra,
         dirty_slots,
+        old.as_deref(),
     );
     if let Some(old) = old {
         // The boxes that keep their size stay, so a new `:hover` is no reason to drop them.

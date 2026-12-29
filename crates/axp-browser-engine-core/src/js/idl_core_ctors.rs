@@ -12,9 +12,12 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::event_ctors::{build_event_object, mark_untrusted};
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
-use crate::js::idl_event_ctors::{close_event_ctor, progress_event_ctor, transition_event_ctor};
+use crate::js::idl_event_ctors::{
+    animation_playback_event_ctor, close_event_ctor, progress_event_ctor, transition_event_ctor,
+};
 
-type NativeCtor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
+/// Host function of a constructor or member.
+pub(crate) type NativeCtor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
 
 /// Working non-constructable core interfaces backed by real engine objects.
 const NON_CONSTRUCTABLE_CORE: &[&str] = &[
@@ -184,11 +187,13 @@ pub(super) fn resolve_exposed_parent_proto(
     None
 }
 
-fn illegal_ctor(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+/// Constructor of an interface that scripts cannot construct.
+pub(crate) fn illegal_ctor(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     Err(type_error("Illegal constructor"))
 }
 
-fn install_one_ctor(
+/// Install the constructor of `name`, unless the window has one. Returns it with its prototype.
+pub(crate) fn install_one_ctor(
     vm: &mut Vm,
     window: Handle,
     name: &str,
@@ -531,6 +536,7 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
         let _ = install_one_ctor(vm, window, name, illegal_ctor)?;
     }
     crate::js::cssom_rule_types::install_css_rule_constants(vm, window)?;
+    crate::js::animations::install_animation_interfaces(vm, window)?;
     if let Some((ctor, _)) =
         install_one_ctor(vm, window, "DOMRectReadOnly", dom_rect_readonly_ctor)?
     {
@@ -538,6 +544,7 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     }
     let constructable: &[(&str, NativeCtor)] = &[
         ("AnimationEvent", animation_event_ctor),
+        ("AnimationPlaybackEvent", animation_playback_event_ctor),
         ("TransitionEvent", transition_event_ctor),
         ("ProgressEvent", progress_event_ctor),
         ("CloseEvent", close_event_ctor),

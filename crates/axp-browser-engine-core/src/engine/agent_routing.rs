@@ -123,13 +123,16 @@ pub(super) fn take_agent_turn_state(
 pub(super) fn restore_agent_turn_state(agent: &mut OriginAgent, returned: TurnState) {
     let primary_fid = agent.primary_frame_id;
     agent.local_storage = returned.local_storage;
+    if let Some(doc) = agent.docs.get_mut(&primary_fid) {
+        // A copy would be another document for the caches and for the running animations.
+        doc.dom = returned.dom;
+        (doc.scroll_x, doc.scroll_y) = returned.frame_tree.page_scroll;
+        doc.session_storage = returned.session_storage;
+    }
     let mut child_frames = returned.child_frames;
     for (&fid, doc) in &mut agent.docs {
-        if fid == primary_fid {
-            doc.dom = returned.dom.clone();
-            (doc.scroll_x, doc.scroll_y) = returned.frame_tree.page_scroll;
-            doc.session_storage = returned.session_storage.clone();
-        } else if let Some(doc_id) = doc.doc_id
+        if fid != primary_fid
+            && let Some(doc_id) = doc.doc_id
             && let Some(cf) = child_frames.remove(&doc_id)
         {
             doc.dom = cf.dom;

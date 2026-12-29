@@ -32,12 +32,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Scroll bars:** Pages, scrollable areas, text areas, and embedded frames show a scroll bar over their content. Drag it, or press beside it to move by one page. A page can color, narrow, or hide its scroll bars with `scrollbar-color`, `scrollbar-width`, and `::-webkit-scrollbar`. Pictures for agents show no scroll bars.
 - **Right click and the other mouse buttons:** A right click opens a menu that fits the place: a link, an image, selected text, a text field, or the page. A page can show its own menu instead. The Menu key and Shift+F10 open the same menu. A middle click or Ctrl+click opens a link in a new tab behind the page, and the Back and Forward buttons of a mouse move in the history. Pages get the standard events for all buttons.
 
+- **Moving pages:** CSS transitions, `@keyframes` animations, and `element.animate()` now move on the screen, also inside embedded frames and on pages without scripts. An element runs every animation of its list, and `linear()` easing works. Pages get the standard events when an animation starts, repeats, ends, or stops, and can pause, reverse, and seek it with `getAnimations()`.
+
 ### Changed
 
 - **Pages fit the window:** Pages are laid out at the real size of the window and follow each resize, including embedded frames, media queries, and `resize` events. Without a window on screen, `browser.windows.resize` also sets the page size.
 
 ### Fixed
 
+- **Turned and scaled boxes:** A box with `rotate()` or `scale()` stays at its place and visible, also at the edge of a frame. Before, it moved away from its place, and the page or frame got extra scroll height.
+- **Styles that a script adds:** Setting one style of an element no longer damages an embedded image in its `style` attribute. `element.animate()` leaves that attribute alone.
+- **Faster frames of other sites:** The browser no longer copies the whole document of such a frame for each picture.
 - **One broken script no longer stops a page:** An exception in a script, an event handler, a timer, or an animation frame goes to `window.onerror` and to the console. The other scripts and handlers still run, as in Chrome.
 - **Custom elements:** A page component hears when it leaves the page, when it moves, and when an observed attribute changes. It hears of this before the method that made the change returns.
 - **Order of callbacks:** `queueMicrotask` callbacks and promises run in the order in which the page queued them, without a limit on their number. An `onclick` style handler runs at the place where the page set it, between the other listeners.

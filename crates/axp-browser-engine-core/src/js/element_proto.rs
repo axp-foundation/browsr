@@ -145,7 +145,9 @@ pub(crate) const STANDARD_EVENT_HANDLER_PROPS: &str = "\
     onmouseenter onmouseleave onkeydown onkeyup onkeypress oninput onchange onsubmit \
     onreset onfocus onblur onfocusin onfocusout onscroll onwheel onload onerror onresize \
     onauxclick oncontextmenu onpointerdown onpointerup onpointermove ontouchstart ontouchmove \
-    ontouchend onanimationend ontransitionend onhashchange onpopstate onselectionchange \
+    ontouchend onanimationstart onanimationiteration onanimationend onanimationcancel \
+    onwebkitanimationstart onwebkitanimationiteration onwebkitanimationend onwebkittransitionend \
+    ontransitionrun ontransitionstart ontransitionend ontransitioncancel onhashchange onpopstate onselectionchange \
     onvisibilitychange \
     oncopy oncut onpaste";
 
@@ -170,10 +172,10 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
             "computedStyleMap",
             crate::js::dom_extras::element_computed_style_map,
         ),
-        ("animate", crate::js::focus_forms::element_animate),
+        ("animate", crate::js::animations::element_animate),
         (
             "getAnimations",
-            crate::js::focus_forms::element_get_animations,
+            crate::js::animations::element_get_animations,
         ),
     ];
     for &(name, func) in methods {

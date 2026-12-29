@@ -246,7 +246,7 @@ pub(super) fn element_is_hidden_or_detached(vm: &Vm, handle: &ElementHandle) -> 
             return true;
         }
         node.attr("style").is_some_and(|style| {
-            style.split(';').any(|decl| {
+            crate::css::split_declarations(style).any(|decl| {
                 decl.split_once(':').is_some_and(|(k, v)| {
                     k.trim().eq_ignore_ascii_case("display")
                         && v.trim().eq_ignore_ascii_case("none")

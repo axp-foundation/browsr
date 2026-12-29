@@ -1,7 +1,7 @@
 //! Apply generated Web IDL constructor metadata (`name`, `length`, `Symbol.toStringTag`)
 //! to exposed globals after realm installation.
 
-use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
+use ecmar::{EcmaResult, Handle, HeapKind, JsValue, PropertyAttributes, Vm};
 
 use crate::js::ecmar_rt::{define_ctor_meta, define_to_string_tag, get_prop};
 use crate::js::idl_core_ctors::{resolve_exposed_parent_proto, set_proto_handle};
@@ -95,10 +95,25 @@ pub(crate) fn apply_idl_ctor_metadata(vm: &mut Vm, window: Handle) -> EcmaResult
             if !has_own_tag {
                 define_to_string_tag(vm, proto_h, name)?;
             }
+            define_own_constructor(vm, proto_h, ctor_h)?;
         }
     }
     wire_idl_ctor_inheritance(vm, window);
     Ok(())
+}
+
+/// Give `proto` a hidden `constructor` that names `ctor`, unless it belongs to another interface.
+fn define_own_constructor(vm: &mut Vm, proto: Handle, ctor: Handle) -> EcmaResult<()> {
+    let own = vm
+        .heap
+        .get_property_descriptor(proto, "constructor", &vm.shapes)
+        .is_some();
+    let ctor = JsValue::from_handle(ctor);
+    if own && get_prop(vm, proto, "constructor")? != ctor {
+        return Ok(());
+    }
+    let attrs = PropertyAttributes::new(true, false, true);
+    vm.define_property(proto, "constructor", ctor, attrs)
 }
 
 fn wire_idl_ctor_inheritance(vm: &mut Vm, window: Handle) {

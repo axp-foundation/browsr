@@ -408,9 +408,13 @@ pub(super) fn paint_single_box_unfiltered(
     let has_tf_ops = style.is_some_and(|st| !st.transform_ops.is_empty());
     let has_tf = has_tf_ops || !tf.is_identity();
     let prev_tf = if has_tf_ops && let Some(st) = style {
-        // Layout already shifted `b.bounds` by `tf.translation(w, h)`; cancel that pre-shift
-        // so `transform_ops` applies its translation exactly once.
-        let (dx, dy) = tf.translation((rect.width() as f32) / sx, (rect.height() as f32) / sy);
+        // Layout already shifted the box by the translation of its matrix. Cancel that shift, so
+        // `transform_ops` applies its translation exactly once.
+        let (dx, dy) = crate::layout::resolve_transform_translation(
+            st,
+            (rect.width() as f32) / sx,
+            (rect.height() as f32) / sy,
+        );
         let (pdx, pdy) = (f64::from(dx * sx), f64::from(dy * sy));
         let unshifted = KRect::new(rect.x0 - pdx, rect.y0 - pdy, rect.x1 - pdx, rect.y1 - pdy);
         let affine =

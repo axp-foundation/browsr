@@ -73,6 +73,7 @@ pub use fc::{
 pub use fragment_geom::{FragmentBoxGeom, query_fragment_geometry};
 pub use inline_fc::layout_inline_box;
 pub(in crate::layout) use positioned_fc::OutOfFlowEntry;
+pub(crate) use positioned_fc::resolve_transform_translation;
 #[cfg(test)]
 pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
 #[cfg(test)]

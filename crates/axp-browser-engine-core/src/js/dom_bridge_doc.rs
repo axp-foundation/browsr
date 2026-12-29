@@ -76,8 +76,10 @@ fn timeline_get_current_time(
     _this: JsValue,
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let elapsed = with_bridge(vm, |state| state.elapsed_ms())?;
-    Ok(js_num(elapsed))
+    let time = with_bridge(vm, |state| {
+        crate::css::frame_time_ms(&state.dom).unwrap_or_else(|| state.elapsed_ms())
+    })?;
+    Ok(js_num(time))
 }
 
 fn document_get_timeline(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -88,6 +90,7 @@ fn document_get_timeline(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
         return Ok(JsValue::from_handle(existing));
     }
     let timeline = alloc_object(vm)?;
+    crate::js::idl_core_ctors::set_instance_proto(vm, timeline, "DocumentTimeline");
     define_accessor(
         vm,
         timeline,
@@ -250,7 +253,10 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("getElementsByName", document_get_elements_by_name),
         ("querySelector", document_query_selector),
         ("querySelectorAll", document_query_selector_all),
-        ("getAnimations", ff::document_get_animations),
+        (
+            "getAnimations",
+            crate::js::animations::document_get_animations,
+        ),
         ("createElement", reacting!(document_create_element)),
         ("createElementNS", reacting!(document_create_element_ns)),
         ("createTextNode", |vm, t, a| {

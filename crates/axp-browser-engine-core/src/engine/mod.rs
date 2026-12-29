@@ -7,6 +7,9 @@ mod agent_pool;
 mod agent_ports;
 mod agent_routing;
 mod agent_routing_dispatch;
+mod animation_frame;
+#[cfg(test)]
+mod animation_tests;
 #[cfg(test)]
 mod attention_tests;
 mod autofocus;

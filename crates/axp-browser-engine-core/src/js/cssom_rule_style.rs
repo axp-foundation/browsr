@@ -149,7 +149,7 @@ pub(super) fn strip_important(raw: &str) -> (&str, bool) {
 
 fn parse_declarations(css: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for part in css.split(';') {
+    for part in crate::css::split_declarations(css) {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
         };

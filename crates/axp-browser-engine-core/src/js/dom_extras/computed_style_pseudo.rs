@@ -234,7 +234,7 @@ fn apply_pseudo_rules_for_target(
             if !matched {
                 continue;
             }
-            for decl in body.split(';') {
+            for decl in crate::css::split_declarations(body) {
                 let Some((prop, val)) = decl.split_once(':') else {
                     continue;
                 };

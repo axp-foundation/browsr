@@ -29,7 +29,40 @@ pub struct CompiledStylesheet {
 /// Resolved computed style paired with optional inherited/declared CSS custom properties.
 pub type ResolvedElementStyle = (ComputedStyle, Option<Arc<CustomPropScope>>);
 
+/// Keyframe of a rule: its offset, its easing, and its declarations.
+pub(crate) type RuleKeyframe = (
+    f64,
+    super::transitions::TimingFunction,
+    Vec<(String, String)>,
+);
+
 impl CompiledStylesheet {
+    /// Return the keyframes of the `@keyframes` rule `name`.
+    pub(crate) fn keyframes_named(&self, name: &str) -> Vec<RuleKeyframe> {
+        let stops = self
+            .compiled
+            .keyframes
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        stops
+            .iter()
+            .map(|stop| {
+                let mut easing = super::transitions::TimingFunction::default();
+                let mut styles = Vec::new();
+                for decl in &stop.declarations {
+                    if decl.property.as_ref() == "animation-timing-function" {
+                        easing = super::transitions::TimingFunction::parse(&decl.value)
+                            .unwrap_or_default();
+                    } else {
+                        styles.push((decl.property.to_string(), decl.value.to_string()));
+                    }
+                }
+                (f64::from(stop.offset), easing, styles)
+            })
+            .collect()
+    }
+
     /// Compile all connected `<style>` elements in `dom` plus `extra_css` against `env`.
     ///
     /// Reuses the thread-local stylesheet parse cache (`SHEET_CACHE`) and rule-set cache.
@@ -78,6 +111,7 @@ impl CompiledStylesheet {
             keyframes: &self.compiled.keyframes,
             state,
             env: &self.env,
+            before: None,
         };
         let mut parent_style = ComputedStyle::default();
         let mut parent_after = ComputedStyle::default();
@@ -121,6 +155,7 @@ impl CompiledStylesheet {
                         &cctx,
                         &containers,
                         &mut scratch,
+                        super::transition_pass::StyleBefore::Unknown,
                     );
                     let next_props = own_props.or(parent_props);
                     if is_target {

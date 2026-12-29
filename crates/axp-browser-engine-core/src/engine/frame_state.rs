@@ -42,13 +42,15 @@ pub(super) struct PendingDynamicScript {
     pub(super) is_module: bool,
 }
 
-/// Fonts and style sheets that a document waits for.
+/// Fonts, style sheets, and the animation frame that a document waits for.
 #[derive(Debug, Default)]
 pub(super) struct StyleWaits {
     /// Ticks since the document waits for a font.
     pub(super) font_ticks: u8,
     /// `<link>` elements `(slot, generation)` whose style sheet was requested.
     pub(super) sheets: Vec<(u32, u32)>,
+    /// Milliseconds since the last animation frame of the documents without scripts.
+    pub(super) unseen_ms: u64,
 }
 
 /// Page in another process that shows a frame of this process.
@@ -219,6 +221,7 @@ impl FrameState {
         let env = self.media_env();
         let (mut full, mut roots) = self.dom.take_style_dirty();
         full |= needs_full_restyle(&self.dom, &env, &[], &self.styled_for, &state, &mut roots);
+        let _paint = crate::css::PaintStylesGuard::enter();
         let _ = recompute_styles_incremental(
             &self.dom,
             &mut self.styles,
@@ -446,7 +449,7 @@ pub(super) fn build_document_state(
         &mut child_frames,
         &mut frame_tree,
     );
-    let styles = super::viewport::styles_in_viewport(&dom, viewport);
+    let styles = super::viewport::first_page_styles(&dom, viewport);
     // The layout that scripts keep still needs its own list of changes.
     let _ = dom.take_style_dirty();
     let layout_start = std::time::Instant::now();

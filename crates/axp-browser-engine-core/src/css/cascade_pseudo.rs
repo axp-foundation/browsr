@@ -2,17 +2,21 @@
 
 use crate::dom::{NodeSlot, SlabDom};
 
-use super::anim_eval::apply_css_transitions_for_pseudo;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{
     CascadeContext, CascadeScratch, important_sort_key, normal_sort_key, text_child_style,
+    viewport_from_env,
 };
 use super::cascade_decl::{apply_container_filters, apply_inherited_fallbacks, resolves_first};
+use super::cascade_resolve::is_set_important;
 use super::container_style::{LayerKey, apply_layered_decls};
 use super::custom_props::CustomPropScope;
 use super::pseudo_props::{ContentValue, PseudoElementKind};
 use super::selector::{SelectorList, parse_selector_list_strict, selector_list_matches};
-use super::style_map::StyleInterner;
+use super::style_map::{StyleInterner, StyleMap};
+use super::transition_pass::{
+    KeyframeSource, StyleBefore, StyledBox, apply_animations, apply_css_transitions,
+};
 use super::types::{ComputedStyle, Declaration, Display, InheritedFlags};
 use super::units::LengthContext;
 
@@ -63,6 +67,8 @@ fn apply_cosmetic_walk(
 }
 
 /// Resolve `::before` and `::after` of `slot` and keep the ones that generate a box.
+///
+/// `old` holds the styles from before this pass.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn insert_pseudo_boxes(
     dom: &SlabDom,
@@ -73,10 +79,16 @@ pub(super) fn insert_pseudo_boxes(
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
+    old: Option<&StyleMap>,
     out: &mut StyleInterner,
 ) {
     let slot_idx = slot.slot_index;
     let resolve = |kind, style: &ComputedStyle| {
+        let old = old.map(|map| match kind {
+            PseudoElementKind::Before => map.pseudo_before(slot_idx),
+            _ => map.pseudo_after(slot_idx),
+        });
+        let before = old.map_or(StyleBefore::Unknown, StyleBefore::of);
         resolve_pseudo_style(
             dom,
             slot,
@@ -87,6 +99,7 @@ pub(super) fn insert_pseudo_boxes(
             cctx,
             containers,
             scratch,
+            before,
         )
     };
     if let Some(before) = resolve(PseudoElementKind::Before, style).filter(is_active_pseudo_box) {
@@ -116,6 +129,7 @@ fn resolve_pseudo_style(
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &CascadeScratch,
+    before: StyleBefore<'_>,
 ) -> Option<ComputedStyle> {
     let (mut style, flags, has_starting) =
         resolve_pseudo_rules(kind, owner, props, cctx, containers, scratch, false)?;
@@ -124,14 +138,29 @@ fn resolve_pseudo_style(
             resolve_pseudo_rules(kind, owner_after, props, cctx, containers, scratch, true)
                 .map(|(s, _, _)| s)
         });
-        apply_css_transitions_for_pseudo(
+        let styled = StyledBox {
             dom,
             slot,
-            kind,
-            &mut style,
-            flags,
-            starting.flatten().as_ref(),
-        );
+            pseudo: Some(kind),
+        };
+        let starting = starting.flatten();
+        apply_css_transitions(styled, &mut style, flags, starting.as_ref(), before);
+        let source = KeyframeSource {
+            keyframes: cctx.keyframes,
+            props,
+            viewport: viewport_from_env(cctx.env),
+            parent: owner,
+            ua: owner,
+        };
+        let is_important = |prop: &str| {
+            let rules = scratch.matched_rules.iter();
+            let rules = rules.filter_map(|&(r, _)| cctx.rules.get(r));
+            let decls = rules
+                .filter(|rule| rule.selector.pseudo_element == Some(kind))
+                .flat_map(|rule| rule.declarations.iter());
+            is_set_important(decls, prop)
+        };
+        apply_animations(styled, &mut style, source, &is_important);
     }
     Some(style)
 }
@@ -283,7 +312,7 @@ pub(super) fn refresh_slot_pseudos(
 ) {
     let slot_idx = slot.slot_index;
     if style.display == Display::None {
-        super::anim_eval::mark_pseudo_transition_cache_hidden(dom, slot);
+        super::transition_pass::mark_pseudo_styles_hidden(dom, slot);
     }
     let had = out.pseudo_before(slot_idx).is_some() || out.pseudo_after(slot_idx).is_some();
     let matched = scratch.matched_rules.iter().any(|&(r, _)| {
@@ -304,6 +333,7 @@ pub(super) fn refresh_slot_pseudos(
         cctx,
         containers,
         scratch,
+        Some(out),
         &mut tmp,
     );
     let tmp = tmp.into_map();
@@ -423,11 +453,8 @@ mod tests {
             bg.r > 0 && bg.r < 255,
             "expected interpolated gray from black to white, got {bg:?}"
         );
-        let snaps = super::super::anim_eval_transitions::active_transitions_for_element(
-            &dom as *const _ as usize,
-            slot,
-            dom.get(slot).expect("slot").generation,
-        );
+        let mut snaps = crate::css::running_animations(crate::css::animation_key(&dom));
+        snaps.retain(|s| s.slot_index == slot);
         assert_eq!(snaps.len(), 1);
         assert_eq!(
             snaps[0].pseudo,

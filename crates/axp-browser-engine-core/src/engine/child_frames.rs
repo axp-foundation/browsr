@@ -1,5 +1,7 @@
 //! Lookup of `<iframe>` documents that this process renders, and hit tests through them.
 
+use std::sync::Arc;
+
 use crate::css::StyleMap;
 use crate::dom::{NO_NODE, SlabDom};
 use crate::layout::{HitTestOutcome, LayoutTree, ScrollArea, Viewport, compute_layout};
@@ -327,7 +329,7 @@ fn enter_iframe(
     layout: &LayoutTree,
     styles: &StyleMap,
     point: (f32, f32),
-) -> Option<(LayoutTree, StyleMap, (f32, f32))> {
+) -> Option<(LayoutTree, Arc<StyleMap>, (f32, f32))> {
     let is_iframe = document_dom(frame, target.child.as_ref())?
         .get(target.slot)?
         .tag()
@@ -353,7 +355,7 @@ fn enter_document(
     child: ChildRef,
     size: (f32, f32),
     at: (f32, f32),
-) -> Option<(LayoutTree, StyleMap, (f32, f32))> {
+) -> Option<(LayoutTree, Arc<StyleMap>, (f32, f32))> {
     let (dom, scroll) = child_view(frame, &child)?;
     let viewport = Viewport {
         width: size.0.max(1.0),

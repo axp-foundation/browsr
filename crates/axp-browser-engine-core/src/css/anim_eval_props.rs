@@ -451,7 +451,7 @@ pub(super) fn extract_inline_anim_props(
     let Some(style_attr) = slot.attr("style") else {
         return (custom, sizing);
     };
-    for part in style_attr.split(';') {
+    for part in crate::css::split_declarations(style_attr) {
         if let Some((k, v)) = part.trim().split_once(':') {
             let (key, val) = (k.trim(), v.trim());
             if key.starts_with("--") && !val.is_empty() {

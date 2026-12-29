@@ -1,5 +1,7 @@
 //! Scrolling that shows an element to the user and to agents.
 
+use std::sync::Arc;
+
 use crate::css::StyleMap;
 use crate::error::CoreEngineError;
 use crate::layout::{Align, LayoutTree, Rect, Viewport, compute_layout};
@@ -24,7 +26,7 @@ pub(super) struct Inner {
     pub(super) content: Rect,
     pub(super) scroll: (f32, f32),
     pub(super) layout: LayoutTree,
-    pub(super) styles: StyleMap,
+    pub(super) styles: Arc<StyleMap>,
 }
 
 /// Scroll what is around `element` until the user can see it. Return whether something moved.

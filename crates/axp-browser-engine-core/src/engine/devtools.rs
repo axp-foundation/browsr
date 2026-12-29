@@ -106,6 +106,8 @@ fn extract_document_title(dom: &SlabDom) -> Option<String> {
 
 fn populate_dom_and_styles(frame: &FrameState, snap: &mut DevToolsSnapshot) {
     let styles = if frame.styles_dirty {
+        // A look at the page starts no transition.
+        let _only_read = crate::css::ReadOnlyTransitionsGuard::enter();
         let interaction = frame.dom.interaction_state();
         Cow::Owned(compute_styles_with_state(
             &frame.dom,

@@ -93,15 +93,7 @@ impl CoreRenderer {
             }
             let dirty = frame.styles_dirty || frame.layout_dirty || frame.layout_partial;
             if frame.styles_dirty {
-                let interaction = frame.dom.interaction_state();
-                frame.styles = crate::css::compute_styles_with_state(
-                    &frame.dom,
-                    &frame.media_env(),
-                    &frame.cosmetic_selectors,
-                    &interaction,
-                );
-                frame.styled_for = interaction;
-                frame.styles_dirty = false;
+                frame.recompute_styles();
             }
             dirty
         };

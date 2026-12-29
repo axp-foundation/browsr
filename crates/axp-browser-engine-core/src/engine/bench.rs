@@ -183,6 +183,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        let frame_times = frame.before_animation_frame(advance_ms);
 
         let (
             mut pending_timers,
@@ -252,6 +253,11 @@ impl CoreRenderer {
         if self.refresh_iframe_sizes(frame_id) || self.restore_page_scroll(frame_id) {
             next_due_ms = Some(0);
         }
+        let animations_due_ms = self
+            .frames
+            .get_mut(&frame_id)
+            .and_then(|frame| frame.after_animation_frame(&frame_times, run_raf));
+        let next_due_ms = next_due_ms.into_iter().chain(animations_due_ms).min();
         self.build_tick_frame_result(
             frame_id,
             advance_ms,

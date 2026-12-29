@@ -267,7 +267,7 @@ fn extract_rule_font_style(css: &str, target_selector: &str, out: &mut PartialFo
 }
 
 fn extract_font_decls(decls: &str, out: &mut PartialFontStyle) {
-    for decl in decls.split(';') {
+    for decl in crate::css::split_declarations(decls) {
         let Some((prop, raw_val)) = decl.split_once(':') else {
             continue;
         };

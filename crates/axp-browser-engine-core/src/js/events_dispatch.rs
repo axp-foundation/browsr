@@ -8,7 +8,7 @@ use crate::dom::{NO_NODE, NodeKind, ShadowMode};
 use crate::js::activation::{LinkPlace, click_with_event, follow_link_in_tab, link_place};
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_bridge_doc_create::resolve_document_object;
-use crate::js::ecmar_rt::{get_prop, get_vm_data, js_bool, js_null};
+use crate::js::ecmar_rt::{define_readonly_prop, get_prop, get_vm_data, js_bool, js_null, js_str};
 use crate::js::element::{
     ElementHandle, make_element_object, read_element_handle, require_live_handle,
 };
@@ -267,7 +267,14 @@ fn invoke_node_listeners(
         inline_handler = None;
     }
     if listeners.as_slice().is_empty() && inline_handler.is_none() {
-        return Ok(());
+        return invoke_prefixed_listeners(
+            node_handle,
+            event_type,
+            phase,
+            capture_filter,
+            event_obj,
+            vm,
+        );
     }
     let mark = save_gc_roots(vm);
     let event_val = JsValue::from_handle(event_obj);
@@ -312,6 +319,51 @@ fn invoke_node_listeners(
     replace_current_event(vm, previous_event);
     restore_gc_roots(vm, mark);
     res
+}
+
+/// Return the `webkit` name of an event type and of its handler property.
+fn prefixed_event_type(event_type: &str) -> Option<(&'static str, &'static str)> {
+    Some(match event_type {
+        "animationstart" => ("webkitAnimationStart", "onwebkitanimationstart"),
+        "animationiteration" => ("webkitAnimationIteration", "onwebkitanimationiteration"),
+        "animationend" => ("webkitAnimationEnd", "onwebkitanimationend"),
+        "transitionend" => ("webkitTransitionEnd", "onwebkittransitionend"),
+        _ => return None,
+    })
+}
+
+/// Call the listeners for the `webkit` name of a browser event.
+///
+/// Only a node without a listener for the standard name gets here.
+fn invoke_prefixed_listeners(
+    node_handle: &ElementHandle,
+    event_type: &str,
+    phase: u8,
+    capture_filter: Option<bool>,
+    event_obj: Handle,
+    vm: &mut Vm,
+) -> EcmaResult<()> {
+    let Some((prefixed, on_prop)) = prefixed_event_type(event_type) else {
+        return Ok(());
+    };
+    let is_trusted = get_prop(vm, event_obj, "isTrusted")?;
+    if is_trusted.as_bool() != Some(true) {
+        return Ok(());
+    }
+    let name = js_str(vm, prefixed)?;
+    define_readonly_prop(vm, event_obj, "type", name)?;
+    let called = invoke_node_listeners(
+        node_handle,
+        prefixed,
+        on_prop,
+        phase,
+        capture_filter,
+        event_obj,
+        vm,
+    );
+    let name = js_str(vm, event_type)?;
+    define_readonly_prop(vm, event_obj, "type", name)?;
+    called
 }
 
 /// Return whether `handle` is the document node of a document that still exists.
