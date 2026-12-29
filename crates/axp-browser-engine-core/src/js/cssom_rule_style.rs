@@ -436,6 +436,91 @@ fn rs_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> 
     js_str(vm, &key)
 }
 
+/// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
+pub(super) fn is_font_face_width_desc(name: &str) -> bool {
+    let k = name.trim();
+    k.eq_ignore_ascii_case("font-stretch") || k.eq_ignore_ascii_case("font-width")
+}
+
+/// Validate a `@font-face` `font-stretch` / `font-width` descriptor value.
+pub(super) fn is_valid_font_face_width(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains(',') {
+        return false;
+    }
+    let toks: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+    match toks.as_slice() {
+        [single] => {
+            super::cssom_nested_helpers::is_font_face_width_keyword(single)
+                || super::cssom_nested_helpers::is_non_neg_pct(single)
+        }
+        [a, b] => {
+            super::cssom_nested_helpers::is_non_neg_pct(a)
+                && super::cssom_nested_helpers::is_non_neg_pct(b)
+        }
+        _ => false,
+    }
+}
+
+/// Read the effective `@font-face` `font-stretch` / `font-width` descriptor value.
+pub(super) fn read_font_face_width_decl(decls: &str) -> String {
+    super::cssom_rules_fmt::decl_entries(decls)
+        .rev()
+        .find(|(k, v)| is_font_face_width_desc(k) && is_valid_font_face_width(v))
+        .map_or_else(String::new, |(_, v)| v.to_owned())
+}
+
+/// Write or remove a `@font-face` `font-stretch` / `font-width` descriptor.
+pub(super) fn set_font_face_width_decl(decls: &str, value: &str) -> Option<String> {
+    let val = value.trim();
+    if !val.is_empty() && !is_valid_font_face_width(val) {
+        return None;
+    }
+    let mut parts: Vec<String> = super::cssom_rules_fmt::decl_entries(decls)
+        .filter(|(k, _)| !is_font_face_width_desc(k))
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
+    if !val.is_empty() {
+        parts.push(format!("font-stretch: {val}"));
+    }
+    Some(parts.join("; "))
+}
+
+pub(super) fn serialize_font_feature_settings(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("normal") {
+        return Some("normal".to_owned());
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let seg = part.trim();
+        let first = seg.as_bytes().first().copied()?;
+        if first != b'"' && first != b'\'' {
+            return None;
+        }
+        let close = seg[1..].find(first as char)? + 1;
+        let tag = &seg[1..close];
+        if tag.len() != 4 || !tag.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return None;
+        }
+        let rest = seg[close + 1..].trim();
+        if rest.is_empty() || rest.eq_ignore_ascii_case("on") {
+            out.push(format!("\"{tag}\""));
+        } else if rest.eq_ignore_ascii_case("off") {
+            out.push(format!("\"{tag}\" 0"));
+        } else if let Ok(n) = rest.parse::<u32>() {
+            out.push(if n == 1 {
+                format!("\"{tag}\"")
+            } else {
+                format!("\"{tag}\" {n}")
+            });
+        } else {
+            return None;
+        }
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
