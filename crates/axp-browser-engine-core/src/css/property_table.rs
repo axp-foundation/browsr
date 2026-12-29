@@ -165,7 +165,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
     match kind {
         K::Display => is_valid_display(lower),
         K::Visibility => matches!(lower, "visible" | "hidden" | "collapse"),
-        K::Opacity => parse_number(lower.strip_suffix('%').unwrap_or(lower)).is_some(),
+        K::Opacity => super::units::parse_number_allow_nonfinite(lower.strip_suffix('%').unwrap_or(lower)).is_some(),
         K::Position => matches!(
             lower,
             "static" | "relative" | "absolute" | "fixed" | "sticky"
