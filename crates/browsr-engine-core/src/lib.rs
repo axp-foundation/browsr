@@ -25,13 +25,8 @@ mod project;
 mod project_budget;
 pub use browsr_engine_layout::selection;
 pub use browsr_engine_paint::raster;
-mod storage_engine;
 mod subresource;
 pub use browsr_engine_paint::svg;
-mod url_pattern;
-mod webgl2;
-mod webgl2_commands;
-mod webgl2_raster;
 
 #[cfg(test)]
 mod layout_basics_tests;
@@ -104,6 +99,23 @@ pub use images::{
 pub use js::set_performance_cpu_clock_enabled;
 #[cfg(feature = "site-replay")]
 pub use js::set_replay_env;
+pub use js::storage_engine::{
+    DEFAULT_IDB_QUOTA_BYTES, DEFAULT_OPFS_QUOTA_BYTES, IdbCursorDirection, IdbCursorEntry,
+    IdbIndexSpec, IdbKey, IdbKeyRange, IdbRecord, IndexedDbEngine, OpfsDirectory, OpfsRoot,
+    OpfsSyncAccessHandle, StorageError,
+};
+pub use js::url_pattern::{
+    UrlPattern, UrlPatternComponentResult, UrlPatternError, UrlPatternInit, UrlPatternResult,
+};
+pub use js::webgl2::{
+    ALWAYS, ARRAY_BUFFER, BLEND, COLOR_ATTACHMENT0, COLOR_BUFFER_BIT, COMPILE_STATUS,
+    DEPTH_BUFFER_BIT, DEPTH_TEST, DYNAMIC_DRAW, ELEMENT_ARRAY_BUFFER, EQUAL, FLOAT,
+    FRAGMENT_SHADER, FRAMEBUFFER, LEQUAL, LESS, LINK_STATUS, MAX_BUFFERS, MAX_FRAMEBUFFERS,
+    MAX_PROGRAMS, MAX_SHADERS, MAX_TEXTURES, MAX_VERTEX_ARRAYS, MAX_VERTICES, MAX_WEBGL_BYTES,
+    MAX_WEBGL_DIM, ONE_MINUS_SRC_ALPHA, RGBA, SCISSOR_TEST, SRC_ALPHA, STATIC_DRAW,
+    STENCIL_BUFFER_BIT, STENCIL_TEST, TEXTURE_2D, TRIANGLES, UNSIGNED_BYTE, UNSIGNED_INT,
+    UNSIGNED_SHORT, VERTEX_SHADER, WebGl2Command, WebGl2Context,
+};
 pub use js::{
     AutoplayDecision, AutoplayState, EcmarDomOutcome, EcmarEvalReport, FarblingSeed, FrameJsRealm,
     ImportMap, IsolatedWorldOutcome, JsEngineKind, JsLimits, JsPendingFetch, JsRunOutcome,
@@ -147,11 +159,6 @@ pub use raster::{
 pub use shaping_metrics::{
     ShapedCluster, VariableAxisConfig, measure_shaped_width, shape_clusters,
 };
-pub use storage_engine::{
-    DEFAULT_IDB_QUOTA_BYTES, DEFAULT_OPFS_QUOTA_BYTES, IdbCursorDirection, IdbCursorEntry,
-    IdbIndexSpec, IdbKey, IdbKeyRange, IdbRecord, IndexedDbEngine, OpfsDirectory, OpfsRoot,
-    OpfsSyncAccessHandle, StorageError,
-};
 pub use svg::{
     build_svg_display_list, compute_svg_bbox, compute_viewbox_transform, parse_svg_path,
     parse_svg_transform, parse_viewbox, rasterize_svg_display_list_cpu,
@@ -159,16 +166,4 @@ pub use svg::{
 pub use text_shaping::{
     ScriptKind, ShapedRun, TextDirection, detect_base_direction, group_devanagari_clusters,
     mirror_paired_bracket, needs_shaping, shape_paragraph,
-};
-pub use url_pattern::{
-    UrlPattern, UrlPatternComponentResult, UrlPatternError, UrlPatternInit, UrlPatternResult,
-};
-pub use webgl2::{
-    ALWAYS, ARRAY_BUFFER, BLEND, COLOR_ATTACHMENT0, COLOR_BUFFER_BIT, COMPILE_STATUS,
-    DEPTH_BUFFER_BIT, DEPTH_TEST, DYNAMIC_DRAW, ELEMENT_ARRAY_BUFFER, EQUAL, FLOAT,
-    FRAGMENT_SHADER, FRAMEBUFFER, LEQUAL, LESS, LINK_STATUS, MAX_BUFFERS, MAX_FRAMEBUFFERS,
-    MAX_PROGRAMS, MAX_SHADERS, MAX_TEXTURES, MAX_VERTEX_ARRAYS, MAX_VERTICES, MAX_WEBGL_BYTES,
-    MAX_WEBGL_DIM, ONE_MINUS_SRC_ALPHA, RGBA, SCISSOR_TEST, SRC_ALPHA, STATIC_DRAW,
-    STENCIL_BUFFER_BIT, STENCIL_TEST, TEXTURE_2D, TRIANGLES, UNSIGNED_BYTE, UNSIGNED_INT,
-    UNSIGNED_SHORT, VERTEX_SHADER, WebGl2Command, WebGl2Context,
 };

@@ -6,7 +6,7 @@ use crate::js::ecmar_rt::{
     make_resolved_promise, set_prop,
 };
 use crate::js::fetch_response::ResponseBlobData;
-use crate::storage_engine::{DEFAULT_OPFS_QUOTA_BYTES, OpfsRoot};
+use crate::js::storage_engine::{DEFAULT_OPFS_QUOTA_BYTES, OpfsRoot};
 
 use super::credentials::install_credentials_api;
 use super::files_codec::{

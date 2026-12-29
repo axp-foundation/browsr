@@ -181,11 +181,21 @@ pub(crate) fn register_dom_hooks_init(init: fn()) {
     let _ = DOM_HOOKS_INIT.set(init);
 }
 
-/// Invoke the registered coordinator hook initializer, if present.
+/// Invoke the registered coordinator hook initializer, or fall back to pure DOM/style hooks.
 pub(crate) fn run_dom_hooks_init() {
     if let Some(init) = DOM_HOOKS_INIT.get() {
         init();
+        return;
     }
+    crate::attachments::register_forget_animations_hook(crate::css::forget_animations);
+    crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
+        subtree_inserted: |dom, parent, child| dom.note_subtree_inserted_for_named(parent, child),
+        subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
+        children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
+        attr_changed: |dom, slot, is_id, old_val| {
+            dom.note_attr_changed_for_named(slot, is_id, old_val);
+        },
+    });
 }
 
 /// Incremental `window` named-property tracker hooks on [`SlabDom`].

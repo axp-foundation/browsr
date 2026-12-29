@@ -28,6 +28,20 @@ pub(crate) fn ensure_dom_hooks() {
                 .ok()
                 .map(|dims| (dims.width, dims.height))
         });
+        crate::js::paint_bridge::register_image_decode_hook(|bytes| {
+            crate::images::decode_image_rgba(bytes)
+                .map(|img| crate::js::paint_bridge::DecodedImageRgba {
+                    width: img.width,
+                    height: img.height,
+                    rgba: img.rgba,
+                })
+                .map_err(|err| err.to_string())
+        });
+        crate::js::paint_bridge::register_image_dims_hook(|bytes| {
+            crate::images::probe_image_dimensions(bytes)
+                .ok()
+                .map(|dims| (dims.width, dims.height))
+        });
         #[cfg(feature = "bench-cpu-clock")]
         crate::js::register_cpu_clock_hook(browsr_ipc::current_thread_cpu_time_ns);
     });

@@ -3,11 +3,11 @@
 use ecmar::heap::TypedArrayKind;
 use ecmar::{EcmaResult, JsValue, Vm};
 
-use crate::canvas2d::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_f64, define_readonly_prop, get_prop, js_num, js_str, js_undef,
     range_error, throw_dom_exception, type_error,
 };
+use crate::js::paint_bridge::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 
 use super::canvas::with_canvas_mut;
 use super::helpers::alloc_typed_array;

@@ -3,11 +3,11 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 use url::Url;
 
-use crate::canvas2d::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{arg, arg_f64, get_prop, js_undef};
 use crate::js::element::read_handle_from_value;
 use crate::js::iframe::with_doc_dom;
+use crate::js::paint_bridge::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 
 use super::canvas::{with_canvas_by_key_mut, with_canvas_mut};
 

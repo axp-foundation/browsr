@@ -6,7 +6,7 @@ use crate::js::ecmar_rt::{
     alloc_object, arg, arg_str, define_accessor, define_method, get_prop, get_this_data,
     install_host_data_object, js_bool, js_null, js_str, js_undef, set_prop, type_error,
 };
-use crate::url_pattern::{UrlPattern, UrlPatternComponentResult, UrlPatternInit};
+use crate::js::url_pattern::{UrlPattern, UrlPatternComponentResult, UrlPatternInit};
 
 struct UrlPatternData(UrlPattern);
 

@@ -7,9 +7,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::error::CoreEngineError;
-pub(crate) use crate::webgl2_commands::MAX_BUFFER_FLOATS;
-pub use crate::webgl2_commands::{
+use crate::js::error::WebApiError;
+pub(crate) use crate::js::webgl2_commands::MAX_BUFFER_FLOATS;
+pub use crate::js::webgl2_commands::{
     ALWAYS, ARRAY_BUFFER, BLEND, COLOR_ATTACHMENT0, COLOR_BUFFER_BIT, COMPILE_STATUS,
     DEPTH_BUFFER_BIT, DEPTH_TEST, DYNAMIC_DRAW, ELEMENT_ARRAY_BUFFER, EQUAL, FLOAT,
     FRAGMENT_SHADER, FRAMEBUFFER, LEQUAL, LESS, LINK_STATUS, MAX_BUFFERS, MAX_FRAMEBUFFERS,
@@ -18,11 +18,11 @@ pub use crate::webgl2_commands::{
     STENCIL_BUFFER_BIT, STENCIL_TEST, TEXTURE_2D, TRIANGLES, UNSIGNED_BYTE, UNSIGNED_INT,
     UNSIGNED_SHORT, VERTEX_SHADER, WebGl2Command,
 };
-use crate::webgl2_commands::{
+use crate::js::webgl2_commands::{
     MAX_RECORDED_COMMANDS, MAX_SHADER_SOURCE_BYTES, MAX_TEX_IMAGE_BYTES, MAX_TOTAL_BUFFER_BYTES,
     MAX_VERTEX_ATTRIBS, ProgramObject, ShaderObject,
 };
-use crate::webgl2_raster::{
+use crate::js::webgl2_raster::{
     AttribPointer, DepthState, checked_read_pixels_len, checked_webgl_bytes, clamp01,
     copy_rgba_rect, parse_fragment_vec4_color, rasterize_array_triangles,
     rasterize_indexed_triangles, to_u8, transpose_mat4, validate_buffer_upload,
@@ -69,7 +69,7 @@ pub struct WebGl2Context {
 
 impl WebGl2Context {
     /// Allocate a new zeroed RGBA8 WebGL2 context bounded by [`MAX_WEBGL_DIM`] and [`MAX_WEBGL_BYTES`].
-    pub fn new(width: u32, height: u32) -> Result<Self, CoreEngineError> {
+    pub fn new(width: u32, height: u32) -> Result<Self, WebApiError> {
         let byte_len = checked_webgl_bytes(width, height, MAX_WEBGL_DIM, MAX_WEBGL_BYTES)?;
         let pixel_count = (width as usize).saturating_mul(height as usize);
         Ok(Self {
@@ -251,9 +251,9 @@ impl WebGl2Context {
     }
 
     /// Allocate a new buffer object handle.
-    pub fn create_buffer(&mut self) -> Result<u32, CoreEngineError> {
+    pub fn create_buffer(&mut self) -> Result<u32, WebApiError> {
         if self.buffers.len() >= MAX_BUFFERS {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 buffer limit exceeded ({MAX_BUFFERS})"
             )));
         }
@@ -274,13 +274,13 @@ impl WebGl2Context {
     }
 
     /// Upload float data to the buffer currently bound at `target`.
-    pub fn buffer_data(&mut self, target: u32, floats: Vec<f32>) -> Result<(), CoreEngineError> {
+    pub fn buffer_data(&mut self, target: u32, floats: Vec<f32>) -> Result<(), WebApiError> {
         let id = match target {
             ARRAY_BUFFER => self.bound_array_buffer,
             ELEMENT_ARRAY_BUFFER => self.bound_element_buffer,
             _ => None,
         }
-        .ok_or_else(|| CoreEngineError::Paint("WebGL2 bufferData with no bound buffer".into()))?;
+        .ok_or_else(|| WebApiError::Paint("WebGL2 bufferData with no bound buffer".into()))?;
         validate_buffer_upload(
             &self.buffers,
             id,
@@ -291,7 +291,7 @@ impl WebGl2Context {
         let slot = self
             .buffers
             .get_mut(&id)
-            .ok_or_else(|| CoreEngineError::Paint(format!("unknown WebGL2 buffer {id}")))?;
+            .ok_or_else(|| WebApiError::Paint(format!("unknown WebGL2 buffer {id}")))?;
         let float_count = floats.len();
         *slot = floats;
         self.record(WebGl2Command::BufferData {
@@ -302,9 +302,9 @@ impl WebGl2Context {
     }
 
     /// Allocate a new texture object handle.
-    pub fn create_texture(&mut self) -> Result<u32, CoreEngineError> {
+    pub fn create_texture(&mut self) -> Result<u32, WebApiError> {
         if self.textures.len() >= MAX_TEXTURES {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 texture limit exceeded ({MAX_TEXTURES})"
             )));
         }
@@ -335,7 +335,7 @@ impl WebGl2Context {
         format: u32,
         pixel_type: u32,
         data: Vec<u8>,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), WebApiError> {
         validate_tex_image_2d(
             width,
             height,
@@ -366,9 +366,9 @@ impl WebGl2Context {
     }
 
     /// Allocate a new framebuffer object handle.
-    pub fn create_framebuffer(&mut self) -> Result<u32, CoreEngineError> {
+    pub fn create_framebuffer(&mut self) -> Result<u32, WebApiError> {
         if self.framebuffers.len() >= MAX_FRAMEBUFFERS {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 framebuffer limit exceeded ({MAX_FRAMEBUFFERS})"
             )));
         }
@@ -409,9 +409,9 @@ impl WebGl2Context {
     }
 
     /// Allocate a new vertex array object handle.
-    pub fn create_vertex_array(&mut self) -> Result<u32, CoreEngineError> {
+    pub fn create_vertex_array(&mut self) -> Result<u32, WebApiError> {
         if self.vaos.len() >= MAX_VERTEX_ARRAYS {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 VAO limit exceeded ({MAX_VERTEX_ARRAYS})"
             )));
         }
@@ -469,14 +469,14 @@ impl WebGl2Context {
     }
 
     /// Allocate a shader object of type `VERTEX_SHADER` or `FRAGMENT_SHADER`.
-    pub fn create_shader(&mut self, shader_type: u32) -> Result<u32, CoreEngineError> {
+    pub fn create_shader(&mut self, shader_type: u32) -> Result<u32, WebApiError> {
         if shader_type != VERTEX_SHADER && shader_type != FRAGMENT_SHADER {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "unsupported WebGL2 shader type {shader_type:#x}"
             )));
         }
         if self.shaders.len() >= MAX_SHADERS {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 shader limit exceeded ({MAX_SHADERS})"
             )));
         }
@@ -494,9 +494,9 @@ impl WebGl2Context {
     }
 
     /// Assign GLSL source text to `shader`.
-    pub fn shader_source(&mut self, shader: u32, source: &str) -> Result<(), CoreEngineError> {
+    pub fn shader_source(&mut self, shader: u32, source: &str) -> Result<(), WebApiError> {
         if source.len() > MAX_SHADER_SOURCE_BYTES {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 shader source {} bytes exceeds maximum ({MAX_SHADER_SOURCE_BYTES})",
                 source.len()
             )));
@@ -504,18 +504,18 @@ impl WebGl2Context {
         let obj = self
             .shaders
             .get_mut(&shader)
-            .ok_or_else(|| CoreEngineError::Paint(format!("unknown WebGL2 shader {shader}")))?;
+            .ok_or_else(|| WebApiError::Paint(format!("unknown WebGL2 shader {shader}")))?;
         obj.source = source.to_owned();
         obj.compiled = false;
         Ok(())
     }
 
     /// Compile `shader` after validating non-empty GLSL source.
-    pub fn compile_shader(&mut self, shader: u32) -> Result<bool, CoreEngineError> {
+    pub fn compile_shader(&mut self, shader: u32) -> Result<bool, WebApiError> {
         let obj = self
             .shaders
             .get_mut(&shader)
-            .ok_or_else(|| CoreEngineError::Paint(format!("unknown WebGL2 shader {shader}")))?;
+            .ok_or_else(|| WebApiError::Paint(format!("unknown WebGL2 shader {shader}")))?;
         obj.compiled = !obj.source.trim().is_empty();
         Ok(obj.compiled)
     }
@@ -527,9 +527,9 @@ impl WebGl2Context {
     }
 
     /// Allocate a new program object handle.
-    pub fn create_program(&mut self) -> Result<u32, CoreEngineError> {
+    pub fn create_program(&mut self) -> Result<u32, WebApiError> {
         if self.programs.len() >= MAX_PROGRAMS {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 program limit exceeded ({MAX_PROGRAMS})"
             )));
         }
@@ -546,16 +546,16 @@ impl WebGl2Context {
     }
 
     /// Attach a shader object to `program`.
-    pub fn attach_shader(&mut self, program: u32, shader: u32) -> Result<(), CoreEngineError> {
+    pub fn attach_shader(&mut self, program: u32, shader: u32) -> Result<(), WebApiError> {
         let kind = self
             .shaders
             .get(&shader)
-            .ok_or_else(|| CoreEngineError::Paint(format!("unknown WebGL2 shader {shader}")))?
+            .ok_or_else(|| WebApiError::Paint(format!("unknown WebGL2 shader {shader}")))?
             .kind;
         let prog = self
             .programs
             .get_mut(&program)
-            .ok_or_else(|| CoreEngineError::Paint(format!("unknown WebGL2 program {program}")))?;
+            .ok_or_else(|| WebApiError::Paint(format!("unknown WebGL2 program {program}")))?;
         if kind == VERTEX_SHADER {
             prog.vertex_shader = Some(shader);
         } else {
@@ -566,11 +566,12 @@ impl WebGl2Context {
     }
 
     /// Link attached vertex and fragment shaders for `program`.
-    pub fn link_program(&mut self, program: u32) -> Result<bool, CoreEngineError> {
+    pub fn link_program(&mut self, program: u32) -> Result<bool, WebApiError> {
         let (vs_id, fs_id) = {
-            let prog = self.programs.get(&program).ok_or_else(|| {
-                CoreEngineError::Paint(format!("unknown WebGL2 program {program}"))
-            })?;
+            let prog = self
+                .programs
+                .get(&program)
+                .ok_or_else(|| WebApiError::Paint(format!("unknown WebGL2 program {program}")))?;
             (prog.vertex_shader, prog.fragment_shader)
         };
         let vs_ok = vs_id.is_some_and(|id| self.shaders.get(&id).is_some_and(|s| s.compiled));
@@ -597,11 +598,11 @@ impl WebGl2Context {
     }
 
     /// Bind `program` as the active shader program.
-    pub fn use_program(&mut self, program: Option<u32>) -> Result<(), CoreEngineError> {
+    pub fn use_program(&mut self, program: Option<u32>) -> Result<(), WebApiError> {
         if let Some(id) = program {
             let ok = self.programs.get(&id).is_some_and(|p| p.linked);
             if !ok {
-                return Err(CoreEngineError::Paint(format!(
+                return Err(WebApiError::Paint(format!(
                     "WebGL2 program {id} is not linked"
                 )));
             }
@@ -662,14 +663,14 @@ impl WebGl2Context {
         mode: u32,
         first: usize,
         count: usize,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), WebApiError> {
         if mode != TRIANGLES {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "unsupported WebGL2 draw mode {mode:#x}"
             )));
         }
         if count > MAX_VERTICES {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(WebApiError::Paint(format!(
                 "WebGL2 drawArrays count {count} exceeds MAX_VERTICES ({MAX_VERTICES})"
             )));
         }
@@ -713,7 +714,7 @@ impl WebGl2Context {
         count: usize,
         index_type: u32,
         offset: usize,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), WebApiError> {
         validate_draw_elements(mode, TRIANGLES, count, index_type, offset, MAX_VERTICES)?;
         self.record(WebGl2Command::DrawElements {
             mode,
@@ -767,7 +768,7 @@ impl WebGl2Context {
         y: i32,
         width: i32,
         height: i32,
-    ) -> Result<Vec<u8>, CoreEngineError> {
+    ) -> Result<Vec<u8>, WebApiError> {
         let byte_len = checked_read_pixels_len(width, height, MAX_WEBGL_BYTES)?;
         let mut out = vec![0u8; byte_len];
         copy_rgba_rect(

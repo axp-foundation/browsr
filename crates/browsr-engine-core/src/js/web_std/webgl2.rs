@@ -7,13 +7,13 @@ use std::collections::HashMap;
 use ecmar::heap::{JsTypedArray, TypedArrayKind};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::canvas2d::MAX_TOTAL_CANVAS_BYTES;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_f64, define_readonly_prop, define_stateless_method, get_prop,
     get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_null,
     js_num, js_undef, range_error, set_prop, type_error,
 };
-use crate::webgl2::{
+use crate::js::paint_bridge::MAX_TOTAL_CANVAS_BYTES;
+use crate::js::webgl2::{
     COMPILE_STATUS, LINK_STATUS, MAX_BUFFER_FLOATS, MAX_VERTICES, TRIANGLES, UNSIGNED_INT,
     UNSIGNED_SHORT, WebGl2Context,
 };

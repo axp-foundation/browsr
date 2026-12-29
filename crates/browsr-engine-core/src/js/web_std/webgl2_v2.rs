@@ -8,7 +8,7 @@ use crate::js::ecmar_rt::{
     StatelessMethodFn, alloc_array, arg, arg_f64, define_readonly_prop, define_stateless_method,
     js_bool, js_null, js_num, js_str, js_undef, range_error, type_error,
 };
-use crate::webgl2::{MAX_VERTICES, MAX_WEBGL_DIM, TRIANGLES, UNSIGNED_INT, UNSIGNED_SHORT};
+use crate::js::webgl2::{MAX_VERTICES, MAX_WEBGL_DIM, TRIANGLES, UNSIGNED_INT, UNSIGNED_SHORT};
 
 use super::helpers::alloc_typed_array;
 use super::webgl2::{read_opt_id, with_gl_mut, wrap_id};

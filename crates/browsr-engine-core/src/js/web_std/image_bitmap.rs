@@ -5,8 +5,6 @@ use std::any::Any;
 use ecmar::heap::CellRef;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::canvas2d::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
-use crate::images::decode_image_rgba;
 use crate::js::blob::BlobData;
 use crate::js::ecmar_rt::{
     arg, arg_f64, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
@@ -16,6 +14,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::read_handle_from_value;
 use crate::js::fetch_response::ResponseBlobData;
 use crate::js::focus_forms::lookup_image_rgba_for_element;
+use crate::js::paint_bridge::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM, decode_image_rgba};
 
 use super::canvas::with_canvas_by_key_mut;
 use super::helpers::{register_ctor, register_fn};

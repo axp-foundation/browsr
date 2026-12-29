@@ -11,8 +11,8 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
 use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::storage_engine::{OpfsDirectory, OpfsRoot, OpfsSyncAccessHandle};
 use crate::js::uncaught::call_listener;
-use crate::storage_engine::{OpfsDirectory, OpfsRoot, OpfsSyncAccessHandle};
 
 use super::install::{extract_bytes_from_val, is_callable};
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::webgl2_commands::{ALWAYS, EQUAL, GEQUAL, GREATER, LEQUAL, LESS, NEVER, NOTEQUAL};
+use crate::js::webgl2_commands::{ALWAYS, EQUAL, GEQUAL, GREATER, LEQUAL, LESS, NEVER, NOTEQUAL};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AttribPointer {
@@ -524,14 +524,14 @@ pub(crate) fn checked_webgl_bytes(
     height: u32,
     max_dim: u32,
     max_bytes: usize,
-) -> Result<usize, crate::error::CoreEngineError> {
+) -> Result<usize, crate::js::error::WebApiError> {
     if width == 0 || height == 0 {
-        return Err(crate::error::CoreEngineError::Paint(
+        return Err(crate::js::error::WebApiError::Paint(
             "WebGL2 dimensions must be non-zero".to_owned(),
         ));
     }
     if width > max_dim || height > max_dim {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 dimensions {width}x{height} exceed MAX_WEBGL_DIM ({max_dim})"
         )));
     }
@@ -539,10 +539,10 @@ pub(crate) fn checked_webgl_bytes(
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
         .ok_or_else(|| {
-            crate::error::CoreEngineError::Paint("WebGL2 buffer size overflow".to_owned())
+            crate::js::error::WebApiError::Paint("WebGL2 buffer size overflow".to_owned())
         })?;
     if byte_len > max_bytes {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 buffer {byte_len} bytes exceeds MAX_WEBGL_BYTES ({max_bytes})"
         )));
     }
@@ -564,9 +564,9 @@ pub(crate) fn validate_tex_image_2d(
     data_len: usize,
     max_dim: u32,
     max_bytes: usize,
-) -> Result<(), crate::error::CoreEngineError> {
+) -> Result<(), crate::js::error::WebApiError> {
     if width == 0 || height == 0 || width > max_dim || height > max_dim {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 texImage2D dimensions {width}x{height} out of bounds"
         )));
     }
@@ -574,15 +574,15 @@ pub(crate) fn validate_tex_image_2d(
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
         .ok_or_else(|| {
-            crate::error::CoreEngineError::Paint("WebGL2 texImage2D size overflow".to_owned())
+            crate::js::error::WebApiError::Paint("WebGL2 texImage2D size overflow".to_owned())
         })?;
     if expected > max_bytes || data_len > max_bytes {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 texImage2D payload {data_len} bytes exceeds maximum ({max_bytes})"
         )));
     }
     if data_len != expected {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 texImage2D payload length {data_len} does not match expected {expected}"
         )));
     }
@@ -628,15 +628,15 @@ pub(crate) fn validate_buffer_upload(
     new_floats: usize,
     max_floats: usize,
     max_total_bytes: usize,
-) -> Result<(), crate::error::CoreEngineError> {
+) -> Result<(), crate::js::error::WebApiError> {
     if new_floats > max_floats {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 buffer upload {new_floats} floats exceeds maximum ({max_floats})"
         )));
     }
     let old_bytes = buffers
         .get(&id)
-        .ok_or_else(|| crate::error::CoreEngineError::Paint(format!("unknown WebGL2 buffer {id}")))?
+        .ok_or_else(|| crate::js::error::WebApiError::Paint(format!("unknown WebGL2 buffer {id}")))?
         .len()
         .saturating_mul(std::mem::size_of::<f32>());
     let current_total = buffers.values().fold(0usize, |acc, buf| {
@@ -647,7 +647,7 @@ pub(crate) fn validate_buffer_upload(
         .saturating_sub(old_bytes)
         .saturating_add(new_bytes);
     if projected > max_total_bytes {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 total buffer bytes {projected} exceeds maximum ({max_total_bytes})"
         )));
     }
@@ -661,24 +661,24 @@ pub(crate) fn validate_draw_elements(
     index_type: u32,
     offset: usize,
     max_vertices: usize,
-) -> Result<(), crate::error::CoreEngineError> {
+) -> Result<(), crate::js::error::WebApiError> {
     if mode != triangles_mode {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "unsupported WebGL2 draw mode {mode:#x}"
         )));
     }
     let Some(stride) = index_element_stride(index_type) else {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "unsupported WebGL2 index type {index_type:#x}"
         )));
     };
     if !offset.is_multiple_of(stride) {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 drawElements offset {offset} is not aligned to stride {stride}"
         )));
     }
     if count > max_vertices {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 drawElements count {count} exceeds MAX_VERTICES ({max_vertices})"
         )));
     }
@@ -689,18 +689,18 @@ pub(crate) fn checked_read_pixels_len(
     width: i32,
     height: i32,
     max_bytes: usize,
-) -> Result<usize, crate::error::CoreEngineError> {
+) -> Result<usize, crate::js::error::WebApiError> {
     if width < 0 || height < 0 {
-        return Err(crate::error::CoreEngineError::Paint(
+        return Err(crate::js::error::WebApiError::Paint(
             "negative readPixels size".into(),
         ));
     }
     let byte_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| crate::error::CoreEngineError::Paint("WebGL2 readPixels overflow".into()))?;
+        .ok_or_else(|| crate::js::error::WebApiError::Paint("WebGL2 readPixels overflow".into()))?;
     if byte_len > max_bytes {
-        return Err(crate::error::CoreEngineError::Paint(format!(
+        return Err(crate::js::error::WebApiError::Paint(format!(
             "WebGL2 readPixels {byte_len} bytes exceeds {max_bytes}"
         )));
     }

@@ -9,7 +9,7 @@ use crate::js::ecmar_rt::{
     define_stateless_method, js_bool, js_null, js_num, js_str, js_undef, range_error, set_prop,
     type_error,
 };
-use crate::webgl2::{
+use crate::js::webgl2::{
     ARRAY_BUFFER, BLEND, COLOR_ATTACHMENT0, COLOR_BUFFER_BIT, COMPILE_STATUS, DEPTH_BUFFER_BIT,
     DEPTH_TEST, DYNAMIC_DRAW, ELEMENT_ARRAY_BUFFER, EQUAL, FLOAT, FRAGMENT_SHADER, FRAMEBUFFER,
     LEQUAL, LESS, LINK_STATUS, MAX_WEBGL_DIM, ONE_MINUS_SRC_ALPHA, RGBA, SCISSOR_TEST, SRC_ALPHA,

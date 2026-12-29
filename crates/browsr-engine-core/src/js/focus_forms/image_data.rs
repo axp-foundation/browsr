@@ -99,7 +99,7 @@ pub(crate) fn lookup_image_rgba_for_element(
     .flatten()?;
     if is_data_url_prefix(&src) {
         let resp = decode_data_url(&src, MAX_INLINE_DATA_SCRIPT_BYTES)?;
-        let decoded = crate::images::decode_image_rgba(&resp.body_bytes).ok()?;
+        let decoded = crate::js::paint_bridge::decode_image_rgba(&resp.body_bytes).ok()?;
         return Some((decoded.width, decoded.height, decoded.rgba));
     }
     let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
@@ -141,9 +141,9 @@ fn decode_image_data_url(raw_url: &str) -> (&'static str, Option<(u32, u32)>) {
         }
         return ("load", None);
     }
-    match image::load_from_memory(&resp.body_bytes) {
-        Ok(img) => ("load", Some((img.width(), img.height()))),
-        Err(_) => ("error", None),
+    match crate::js::paint_bridge::probe_image_dims(&resp.body_bytes) {
+        Some((w, h)) => ("load", Some((w, h))),
+        None => ("error", None),
     }
 }
 
@@ -213,6 +213,21 @@ mod tests {
 
     #[test]
     fn new_image_data_url_fires_load_and_error_with_natural_dims() {
+        crate::js::paint_bridge::register_image_dims_hook(|bytes| {
+            if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+                let hdr = bytes.get(0..10)?;
+                let w = u16::from_le_bytes([hdr[6], hdr[7]]);
+                let h = u16::from_le_bytes([hdr[8], hdr[9]]);
+                return Some((u32::from(w), u32::from(h)));
+            }
+            let hdr = bytes.get(0..24)?;
+            if &hdr[0..8] != b"\x89PNG\r\n\x1a\n" {
+                return None;
+            }
+            let w = u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
+            let h = u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+            Some((w, h))
+        });
         let mut dom =
             parse_html_chunked(r#"<!doctype html><html><body><div id="out"></div></body></html>"#);
         let mut realm = FrameJsRealm::new(1);

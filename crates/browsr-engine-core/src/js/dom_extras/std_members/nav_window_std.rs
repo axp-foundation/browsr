@@ -8,7 +8,6 @@ use browsr_proto::WireCredentialsMode;
 use ecmar::heap::TypedArrayKind;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::canvas2d::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 use crate::js::dom_bridge::{JsPendingFetch, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
@@ -16,6 +15,7 @@ use crate::js::ecmar_rt::{
     throw_dom_exception, type_error,
 };
 use crate::js::http_cache::{FetchCacheMode, next_fetch_request_id};
+use crate::js::paint_bridge::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 
 /// Construct an instance of a JS constructor via `Reflect.construct`.
 pub(crate) fn construct_js(vm: &mut Vm, ctor: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
