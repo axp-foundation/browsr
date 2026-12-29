@@ -518,44 +518,67 @@ pub(super) fn format_four_sides_shortest(t: &str, r: &str, b: &str, l: &str) -> 
 }
 
 pub(super) fn get_four_sides_shorthand(css: &str, key: &str, names: [&str; 4]) -> String {
-    let mut vals: [Option<String>; 4] = [None, None, None, None];
+    enum SideVal {
+        Concrete(String),
+        VarPending(String),
+    }
+    let set_side = |slot: &mut Option<(SideVal, bool)>, val: SideVal, imp: bool| {
+        if slot.as_ref().is_none_or(|(_, old_imp)| imp && !*old_imp) {
+            *slot = Some((val, imp));
+        }
+    };
+    let mut vals: [Option<(SideVal, bool)>; 4] = [None, None, None, None];
     for part in css.split(';').rev() {
-        let Some((k, v)) = part.trim().split_once(':') else {
+        let Some((k, raw_v)) = part.trim().split_once(':') else {
             continue;
         };
-        let (k, v) = (k.trim(), v.trim());
-        if k.is_empty() || v.is_empty() {
+        let (k, raw_v) = (k.trim(), raw_v.trim());
+        if k.is_empty() || raw_v.is_empty() {
+            continue;
+        }
+        let (v, imp) = super::style::split_important(raw_v);
+        if v.is_empty() {
             continue;
         }
         if k.eq_ignore_ascii_case(key) {
             if let Some(pairs) = expand_four_sides_inline(k, v) {
-                if !pairs
+                if pairs
                     .iter()
                     .all(|(lh, lv)| crate::css::validate_property_value(lh, lv))
                 {
-                    continue;
+                    for (i, (_, pv)) in pairs.into_iter().enumerate() {
+                        set_side(&mut vals[i], SideVal::Concrete(pv), imp);
+                    }
                 }
-                for (i, (_, pv)) in pairs.into_iter().enumerate() {
-                    vals[i].get_or_insert(pv);
+            } else if crate::css::validate_property_value(k, v) {
+                for slot in &mut vals {
+                    set_side(slot, SideVal::VarPending(v.to_owned()), imp);
                 }
-            } else if !crate::css::validate_property_value(k, v) {
-                continue;
-            } else if vals.iter().all(Option::is_none) {
-                return v.to_owned();
             }
         } else {
             for (i, name) in names.iter().enumerate() {
-                if vals[i].is_none() && k.eq_ignore_ascii_case(name) {
-                    vals[i] = Some(v.to_owned());
+                if k.eq_ignore_ascii_case(name) {
+                    set_side(&mut vals[i], SideVal::Concrete(v.to_owned()), imp);
                     break;
                 }
             }
         }
-        if let [Some(t), Some(r), Some(b), Some(l)] = &vals {
-            return format_four_sides_shortest(t, r, b, l);
-        }
     }
-    String::new()
+    match &vals {
+        [
+            Some((SideVal::VarPending(a), _)),
+            Some((SideVal::VarPending(b), _)),
+            Some((SideVal::VarPending(c), _)),
+            Some((SideVal::VarPending(d), _)),
+        ] if a == b && b == c && c == d => a.clone(),
+        [
+            Some((SideVal::Concrete(t), _)),
+            Some((SideVal::Concrete(r), _)),
+            Some((SideVal::Concrete(b), _)),
+            Some((SideVal::Concrete(l), _)),
+        ] => format_four_sides_shortest(t, r, b, l),
+        _ => String::new(),
+    }
 }
 
 pub(super) fn grid_placement_longhands(shorthand: &str) -> Option<(&'static str, &'static str)> {
@@ -729,60 +752,6 @@ pub(super) fn get_logical_pair_shorthand(
     )
 }
 
-pub(super) fn get_column_rule_shorthand(css: &str) -> String {
-    let (mut width, mut style, mut color) = (None::<String>, None::<String>, None::<String>);
-    for part in css.split(';').rev() {
-        let Some((k, v)) = part.trim().split_once(':') else {
-            continue;
-        };
-        let (k, v) = (k.trim(), v.trim());
-        if k.is_empty() || v.is_empty() {
-            continue;
-        }
-        if k.eq_ignore_ascii_case("column-rule") {
-            if let Some(pairs) = crate::css::expand_column_rule_shorthand(v) {
-                for (lh, lv) in pairs {
-                    if let Some(slot) = match lh {
-                        "column-rule-width" => Some(&mut width),
-                        "column-rule-style" => Some(&mut style),
-                        "column-rule-color" => Some(&mut color),
-                        _ => None,
-                    } {
-                        slot.get_or_insert(lv);
-                    }
-                }
-            }
-        } else if width.is_none() && k.eq_ignore_ascii_case("column-rule-width") {
-            width = Some(v.to_owned());
-        } else if style.is_none() && k.eq_ignore_ascii_case("column-rule-style") {
-            style = Some(v.to_owned());
-        } else if color.is_none() && k.eq_ignore_ascii_case("column-rule-color") {
-            color = Some(v.to_owned());
-        }
-        if width.is_some() && style.is_some() && color.is_some() {
-            break;
-        }
-    }
-    let (Some(w), Some(s), Some(c)) = (width, style, color) else {
-        return String::new();
-    };
-    let mut parts = Vec::with_capacity(3);
-    if !w.eq_ignore_ascii_case("medium") {
-        parts.push(w);
-    }
-    if !s.eq_ignore_ascii_case("none") {
-        parts.push(s);
-    }
-    if !c.eq_ignore_ascii_case("currentcolor") {
-        parts.push(c);
-    }
-    if parts.is_empty() {
-        "medium".to_owned()
-    } else {
-        parts.join(" ")
-    }
-}
-
 pub(super) fn get_grid_placement_shorthand(
     css: &str,
     key: &str,
@@ -904,19 +873,19 @@ mod tests {
     #[test]
     fn reconstructs_column_rule_shorthand_omitting_defaults() {
         assert_eq!(
-            get_column_rule_shorthand(
+            super::super::style_shorthands::get_column_rule_shorthand(
                 "column-rule-width: 10px; column-rule-style: none; column-rule-color: currentcolor"
             ),
             "10px"
         );
         assert_eq!(
-            get_column_rule_shorthand(
+            super::super::style_shorthands::get_column_rule_shorthand(
                 "column-rule-width: medium; column-rule-style: hidden; column-rule-color: currentcolor"
             ),
             "hidden"
         );
         assert_eq!(
-            get_column_rule_shorthand(
+            super::super::style_shorthands::get_column_rule_shorthand(
                 "column-rule-width: medium; column-rule-style: none; column-rule-color: currentcolor"
             ),
             "medium"
@@ -1102,6 +1071,31 @@ mod tests {
                 "padding-inline-end"
             ),
             "1px"
+        );
+    }
+
+    #[test]
+    fn four_sides_shorthand_respects_important_with_var() {
+        let names = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
+        assert_eq!(
+            get_four_sides_shorthand("margin: var(--prop); margin-top: 10px", "margin", names),
+            ""
+        );
+        assert_eq!(
+            get_four_sides_shorthand(
+                "margin: var(--prop) !important; margin-top: 10px",
+                "margin",
+                names
+            ),
+            "var(--prop)"
+        );
+        assert_eq!(
+            get_four_sides_shorthand(
+                "margin: var(--prop); margin-top: 10px !important",
+                "margin",
+                names
+            ),
+            ""
         );
     }
 }

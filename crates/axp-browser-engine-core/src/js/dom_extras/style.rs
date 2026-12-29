@@ -18,13 +18,12 @@ use crate::js::iframe::with_doc_dom;
 use super::style_canon::{
     canonicalize_inline_value, expand_four_sides_inline, expand_grid_placement_inline,
     expand_list_style_inline, expand_logical_pair_inline, four_sides_longhands,
-    get_column_rule_shorthand, get_four_sides_shorthand, get_grid_placement_shorthand,
-    get_logical_pair_shorthand, grid_placement_longhands, is_inline_color_prop,
-    logical_pair_longhands,
+    get_four_sides_shorthand, get_grid_placement_shorthand, get_logical_pair_shorthand,
+    grid_placement_longhands, is_inline_color_prop, logical_pair_longhands,
 };
 use super::style_shorthands::{
     canonicalize_timing_function_list, expand_place_pair, get_animation_shorthand,
-    get_place_shorthand, place_shorthand_longhands,
+    get_column_rule_shorthand, get_place_shorthand, place_shorthand_longhands,
 };
 
 #[derive(Clone, Copy)]
@@ -486,7 +485,7 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
     out.push_str(val);
 }
 
-fn split_important(raw: &str) -> (&str, bool) {
+pub(super) fn split_important(raw: &str) -> (&str, bool) {
     let trimmed = trim_css_ws(raw);
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 10
@@ -587,6 +586,7 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
                 return get_grid_placement_shorthand(css, key, start_name, end_name);
             }
         }
+        let mut best: Option<(String, bool)> = None;
         for part in css.split(';').rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
@@ -595,26 +595,38 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             if k.is_empty() || v.is_empty() {
                 continue;
             }
-            if style_key_matches(k, key, is_custom) {
-                return split_important(v).0.to_owned();
-            }
-            let (v, _) = split_important(v);
-            if !is_custom && validate_property_value(k, v) {
-                let expanded = expand_place_pair(k, v)
+            let (v, imp) = split_important(v);
+            let matched = if style_key_matches(k, key, is_custom) {
+                Some(v.to_owned())
+            } else if !is_custom && crate::css::contains_var_call(v) {
+                four_sides_longhands(k)
+                    .filter(|names| names.iter().any(|lh| lh.eq_ignore_ascii_case(key)))
+                    .map(|_| String::new())
+            } else if !is_custom && validate_property_value(k, v) {
+                expand_place_pair(k, v)
                     .map(|p| p.to_vec())
                     .or_else(|| expand_four_sides_inline(k, v))
                     .or_else(|| expand_logical_pair_inline(k, v))
-                    .or_else(|| expand_grid_placement_inline(k, v));
-                if let Some(pairs) = expanded
-                    && let Some((_, val)) = pairs
-                        .into_iter()
-                        .find(|(lh, _)| lh.eq_ignore_ascii_case(key))
-                {
+                    .or_else(|| expand_grid_placement_inline(k, v))
+                    .and_then(|pairs| {
+                        pairs
+                            .into_iter()
+                            .find(|(lh, _)| lh.eq_ignore_ascii_case(key))
+                    })
+                    .map(|(_, val)| val)
+            } else {
+                None
+            };
+            if let Some(val) = matched
+                && best.as_ref().is_none_or(|(_, old_imp)| imp && !*old_imp)
+            {
+                if imp {
                     return val;
                 }
+                best = Some((val, imp));
             }
         }
-        String::new()
+        best.map_or_else(String::new, |(val, _)| val)
     })
     .unwrap_or_default()
 }
