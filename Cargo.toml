@@ -107,6 +107,7 @@ browsr-ext = { path = "crates/browsr-ext", version = "0.0.0-alpha.1" }
 browsr-media = { path = "crates/browsr-media", version = "0.0.0-alpha.1" }
 browsr-ui = { path = "crates/browsr-ui", version = "0.0.0-alpha.1" }
 browsr-compositor = { path = "crates/browsr-compositor", version = "0.0.0-alpha.1" }
+browsr-offscreen = { path = "crates/browsr-offscreen", version = "0.0.0-alpha.1" }
 browsr-shell = { path = "crates/browsr-shell", version = "0.0.0-alpha.1" }
 
 [workspace.lints.rust]

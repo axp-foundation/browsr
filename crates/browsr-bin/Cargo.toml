@@ -27,7 +27,7 @@ browsr-ipc = { workspace = true }
 browsr-macos-events = { workspace = true }
 browsr-media = { workspace = true, optional = true }
 browsr-net = { workspace = true }
-browsr-offscreen = { path = "../browsr-offscreen", version = "0.0.0-alpha.1" }
+browsr-offscreen = { workspace = true }
 browsr-present = { workspace = true, default-features = false }
 browsr-proto = { workspace = true }
 browsr-sandbox = { workspace = true }
