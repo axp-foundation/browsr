@@ -34,6 +34,7 @@ pub(super) fn build_initial_frame_state(
         iframe_sizes_seq: None,
         viewport: prep.built.viewport,
         page_zoom_milli: browsr_proto::DEFAULT_PAGE_ZOOM_MILLI,
+        pipeline: super::pipeline_state::PipelineState::default(),
         ime_events: Vec::new(),
         ime_seq: 0,
         ime_cancelled: false,

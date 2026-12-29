@@ -91,6 +91,7 @@ pub(super) struct FrameState {
     pub(super) viewport: Viewport,
     /// Per-frame page zoom factor in thousandths (`1000` = 100%, clamped to `250..=5000`).
     pub(super) page_zoom_milli: u32,
+    pub(crate) pipeline: super::pipeline_state::PipelineState,
     pub(super) ime_events: Vec<ImeTraceEvent>,
     pub(super) ime_seq: u64,
     pub(super) ime_cancelled: bool,
@@ -219,6 +220,7 @@ impl FrameState {
 
     /// Bring the styles up to date with the document and with the focus and mouse of the user.
     pub(crate) fn recompute_styles(&mut self) {
+        let start = std::time::Instant::now();
         self.sync_user_state();
         let state = self.dom.interaction_state();
         let env = self.media_env();
@@ -236,6 +238,7 @@ impl FrameState {
         );
         self.styled_for = state;
         self.styles_dirty = false;
+        self.pipeline.timings.style_us = elapsed_us(start);
     }
 
     pub(super) fn shared_images_snapshot(
@@ -292,8 +295,13 @@ impl FrameState {
             self.recompute_styles();
         }
         if self.layout_dirty {
+            let start = std::time::Instant::now();
             self.layout =
                 compute_layout_with_fonts(&self.dom, &self.styles, self.viewport, &self.font_faces);
+            self.layout_us = elapsed_us(start);
+            self.pipeline.timings.layout_us = self.layout_us;
+            self.pipeline.timings.layout_runs = self.pipeline.timings.layout_runs.saturating_add(1);
+            self.pipeline.sync_from_layout(&self.layout, &self.styles);
             self.layout_dirty = false;
             self.layout_partial = true;
         }

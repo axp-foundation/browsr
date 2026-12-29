@@ -57,6 +57,8 @@ mod input_helpers;
 mod input_scroll;
 #[cfg(test)]
 mod intersection_tests;
+#[cfg(test)]
+mod invalidation_tests;
 mod ipc_loop;
 mod load_event;
 #[cfg(test)]
@@ -78,6 +80,7 @@ mod page_files;
 #[cfg(test)]
 mod page_scroll_tests;
 mod page_select;
+mod pipeline_state;
 #[cfg(test)]
 mod plan19_async_modules_tests;
 mod pointed_at;

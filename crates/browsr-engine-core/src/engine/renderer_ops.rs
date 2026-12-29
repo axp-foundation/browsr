@@ -98,6 +98,7 @@ impl CoreRenderer {
             dirty
         };
         if needs_layout {
+            let start = std::time::Instant::now();
             let new_layout = {
                 let frame = self
                     .frames
@@ -105,8 +106,16 @@ impl CoreRenderer {
                     .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
                 self.compute_frame_layout_with_resources(frame, &frame.styles)
             };
+            let elapsed = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
             if let Some(frame) = self.frames.get_mut(&frame_id) {
                 frame.layout = new_layout;
+                frame.layout_us = elapsed;
+                frame.pipeline.timings.layout_us = elapsed;
+                frame.pipeline.timings.layout_runs =
+                    frame.pipeline.timings.layout_runs.saturating_add(1);
+                frame
+                    .pipeline
+                    .sync_from_layout(&frame.layout, &frame.styles);
                 frame.layout_dirty = false;
                 frame.layout_partial = false;
             }
@@ -308,14 +317,25 @@ impl CoreRenderer {
                 resolve_font,
             );
         }
-        super::iframe_paint::capture_frame_with_iframes(
+        let raster_start = std::time::Instant::now();
+        let result = super::iframe_paint::capture_frame_with_iframes(
             frame,
             (max_width, max_height),
             redact,
             has_holes,
             &paint_ctx,
             resolve_font,
-        )
+        );
+        let raster_us = raster_start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        if let Ok(RendererToHost::CaptureFrame { rgba, .. }) = &result
+            && let Some(frame) = self.frames.get_mut(&page_id)
+        {
+            frame.pipeline.timings.raster_us = raster_us;
+            frame.pipeline.timings.raster_allocs =
+                frame.pipeline.timings.raster_allocs.saturating_add(1);
+            frame.last_frame_bytes = rgba.len() as u64;
+        }
+        result
     }
 
     /// Return the page that has the document `frame_id`: its own, or that of an iframe.

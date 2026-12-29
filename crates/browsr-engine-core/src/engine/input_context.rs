@@ -320,10 +320,33 @@ pub(super) fn bump_version(frame: &mut FrameState) {
     frame.cursor = frame.cursor.saturating_add(1);
 }
 
-/// Let the next layout follow the focus and the mouse of the user.
+/// Let the next frame follow the focus and mouse state using [`crate::css::StyleDamage`].
+///
+/// Paint-only changes update styles and the retained display list without scheduling layout.
 pub(super) fn restyle_for_interaction(frame: &mut FrameState) {
-    frame.styles_dirty = true;
-    frame.layout_dirty = true;
+    let old_styles = std::mem::take(&mut frame.styles);
+    frame.recompute_styles();
+    let (damage, slot, changed) =
+        super::pipeline_state::max_style_damage(&old_styles, &frame.styles);
+    let boxes_marked = if damage.needs_layout() || damage.needs_reposition() {
+        frame.layout_dirty = true;
+        changed
+    } else {
+        frame
+            .pipeline
+            .sync_from_layout(&frame.layout, &frame.styles);
+        0
+    };
+    frame
+        .pipeline
+        .record_invalidation(super::pipeline_state::InvalidationRecord {
+            seq: frame.mutation_seq,
+            trigger: "hover",
+            slot,
+            damage,
+            boxes_marked,
+            damage_rect: slot.and_then(|s| frame.layout.get(s).map(|b| b.bounds)),
+        });
     bump_version(frame);
 }
 

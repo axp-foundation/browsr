@@ -459,6 +459,52 @@ impl LayoutTree {
         self.scroll_areas.get(&slot)
     }
 
+    /// Shift the cached scroll offset and descendant box positions for `slot` without relayout.
+    ///
+    /// Returns `false` when `slot` has no cached scroll area.
+    pub(crate) fn shift_element_scroll(
+        &mut self,
+        slot: u32,
+        delta: (f32, f32),
+        new_offset: (f32, f32),
+    ) -> bool {
+        let Some(area) = self.scroll_areas.get_mut(&slot) else {
+            return false;
+        };
+        area.offset = new_offset;
+        if delta.0 == 0.0 && delta.1 == 0.0 {
+            return true;
+        }
+        let mut inside = std::collections::HashSet::new();
+        inside.insert(slot);
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for b in &self.boxes {
+                if let Some(p) = b.parent_slot
+                    && inside.contains(&p)
+                    && inside.insert(b.slot_index)
+                {
+                    grew = true;
+                }
+            }
+        }
+        inside.remove(&slot);
+        for b in &mut self.boxes {
+            if inside.contains(&b.slot_index) {
+                b.bounds.x -= delta.0;
+                b.bounds.y -= delta.1;
+                if let Some(clip) = &mut b.clip_rect
+                    && b.parent_slot != Some(slot)
+                {
+                    clip.x -= delta.0;
+                    clip.y -= delta.1;
+                }
+            }
+        }
+        true
+    }
+
     /// Return all elements that scroll.
     pub(crate) fn scroll_areas(&self) -> impl Iterator<Item = (u32, &ScrollArea)> {
         self.scroll_areas.iter().map(|(&slot, area)| (slot, area))

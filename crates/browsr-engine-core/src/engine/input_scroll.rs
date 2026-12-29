@@ -150,8 +150,19 @@ pub(super) fn scroll_one(frame: &mut FrameState, scroller: &Scroller, step: Scro
             );
             let to = area.clamp((area.offset.0 + dx, area.offset.1 + dy));
             if to != area.offset {
+                let delta = (to.0 - area.offset.0, to.1 - area.offset.1);
                 if let Some(dom) = document_dom_mut(frame, child.as_ref()) {
                     dom.set_element_scroll(*slot, to);
+                }
+                if child.is_none() && frame.layout.shift_element_scroll(*slot, delta, to) {
+                    frame
+                        .pipeline
+                        .sync_from_layout(&frame.layout, &frame.styles);
+                    frame
+                        .pipeline
+                        .record_element_scroll(Some(*slot), frame.mutation_seq);
+                } else {
+                    frame.layout_dirty = true;
                 }
                 Moved::Yes
             } else if (dy != 0.0 && !area.chains.1) || (dx != 0.0 && !area.chains.0) {
@@ -162,7 +173,11 @@ pub(super) fn scroll_one(frame: &mut FrameState, scroller: &Scroller, step: Scro
         }
     };
     if matches!(moved, Moved::Yes) {
-        frame.layout_dirty = true;
+        if matches!(scroller, Scroller::Document(..)) {
+            frame
+                .pipeline
+                .record_element_scroll(None, frame.mutation_seq);
+        }
         bump_version(frame);
     }
     moved
@@ -179,7 +194,11 @@ pub(super) fn scroll_page(frame: &mut FrameState, step: ScrollStep) -> bool {
     }
     frame.history_scroll.cancel_restore();
     (frame.viewport.scroll_x, frame.viewport.scroll_y) = to;
-    frame.layout_dirty = true;
+    (
+        frame.layout.viewport.scroll_x,
+        frame.layout.viewport.scroll_y,
+    ) = to;
+    frame.pipeline.update_root_scroll(to, frame.mutation_seq);
     bump_version(frame);
     true
 }
