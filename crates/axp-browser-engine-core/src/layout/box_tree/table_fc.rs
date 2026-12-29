@@ -4,17 +4,18 @@
 
 use std::sync::Arc;
 
-use crate::css::{
-    BorderCollapse, CaptionSide, ComputedStyle, Length, StyleMap, TableLayoutMode, VerticalAlign,
-};
+use crate::css::{BorderCollapse, CaptionSide, ComputedStyle, Length, StyleMap, TableLayoutMode};
 
 use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo};
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::memo::LayoutMemo;
 use super::sizing::resolve_edges;
+use super::table_heights::{
+    CollapsedTracks, apply_cell_span_geometry, collapsed_columns, collapsed_rows,
+    emit_table_col_boxes, finalize_collapsed_tracks, init_row_heights, resolve_cell_pct_h,
+};
 use super::table_widths::{
-    compute_column_widths, distribute_row_heights, expand_columns_to_width,
-    measure_caption_min_width, resolve_cell_pct_h, resolve_row_height_hint,
+    compute_column_widths, distribute_row_heights, resolve_table_content_width,
 };
 use super::tree::{BoxId, BoxKind, BoxTree, TableSectionKind};
 
@@ -86,33 +87,21 @@ pub(super) fn layout_table_box(
         tree, box_id, &mut parts, content_w, !is_auto_w, is_fixed, gap_h, styles, space, fonts,
         memo,
     );
-    let num_cols = col_widths.len();
-    let total_gap_h = if num_cols > 0 {
-        gap_h * (num_cols + 1) as f32
-    } else {
-        0.0
-    };
-    let grid_w = col_widths.iter().sum::<f32>() + total_gap_h;
-    let table_content_w = if is_auto_w {
-        let cap_min_w = measure_caption_min_width(
-            tree,
-            &parts.top_captions,
-            &parts.bottom_captions,
-            styles,
-            space,
-            fonts,
-            memo,
-        );
-        let target = ((grid_w + edges.h_bp()).max(cap_min_w) - edges.h_bp()).max(0.0);
-        if target > grid_w {
-            expand_columns_to_width(&mut col_widths, (target - total_gap_h).max(0.0));
-        }
-        target
-    } else {
-        content_w.max(grid_w)
-    };
+    let (table_content_w, cap_min_content_w) = resolve_table_content_width(
+        tree,
+        &parts,
+        &mut col_widths,
+        content_w,
+        is_auto_w,
+        edges.h_bp(),
+        gap_h,
+        styles,
+        space,
+        fonts,
+        memo,
+    );
 
-    let (cursor_y, children, overflow_w) = layout_table_body_and_captions(
+    let (cursor_y, children, overflow_w, final_grid_w) = layout_table_body_and_captions(
         tree,
         box_id,
         &parts,
@@ -132,7 +121,12 @@ pub(super) fn layout_table_box(
 
     let natural_h = (cursor_y - content_y0).max(0.0);
     let final_h = explicit_h.unwrap_or(natural_h) + edges.v_bp();
-    let final_w = table_content_w + edges.h_bp();
+    let final_content_w = if is_auto_w {
+        final_grid_w.max(cap_min_content_w)
+    } else {
+        table_content_w
+    };
+    let final_w = final_content_w + edges.h_bp();
     Fragment {
         width: final_w,
         height: final_h,
@@ -164,7 +158,7 @@ fn layout_table_body_and_captions(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
-) -> (f32, Vec<PlacedChild>, f32) {
+) -> (f32, Vec<PlacedChild>, f32, f32) {
     let mut cursor_y = content_y0;
     let mut children = Vec::new();
     let mut overflow_w = table_content_w + h_bp;
@@ -197,10 +191,12 @@ fn layout_table_body_and_captions(
         memo,
     );
     let target_grid_h = explicit_h.map(|h| (h - top_h - bot_h).max(0.0));
-    let (grid_h, placed_rows, grid_overflow_w) = layout_grid_rows(
+    let col_collapsed = collapsed_columns(tree, box_id, col_widths.len(), styles);
+    let (grid_h, placed_rows, grid_overflow_w, final_grid_w) = layout_grid_rows(
         tree,
         parts,
         col_widths,
+        &col_collapsed,
         content_x0,
         cursor_y,
         gap_h,
@@ -212,10 +208,11 @@ fn layout_table_body_and_captions(
         memo,
     );
     overflow_w = overflow_w.max(grid_overflow_w);
-    super::table_widths::emit_table_col_boxes(
+    emit_table_col_boxes(
         tree,
         box_id,
         col_widths,
+        &col_collapsed,
         content_x0,
         cursor_y,
         gap_h,
@@ -231,7 +228,7 @@ fn layout_table_body_and_captions(
         c
     }));
     cursor_y += bot_h;
-    (cursor_y, children, overflow_w)
+    (cursor_y, children, overflow_w, final_grid_w)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,7 +339,9 @@ pub(super) fn collect_table_parts(
                 }
             }
             BoxKind::TableRow => body_rows.push((None, cid)),
-            BoxKind::TableCell => loose_cells.push(cid),
+            BoxKind::TableCell if !is_anon_col_only_cell(tree, cid, styles, default_style) => {
+                loose_cells.push(cid);
+            }
             _ => {}
         }
     }
@@ -351,14 +350,22 @@ pub(super) fn collect_table_parts(
         .into_iter()
         .chain(body_rows)
         .chain(footer_rows)
-        .map(|(sec, rid)| {
-            let cell_ids = tree
+        .filter_map(|(sec, rid)| {
+            let is_anon_row = tree.get(rid).is_some_and(|n| n.dom_slot.is_none());
+            let cell_ids: Vec<BoxId> = tree
                 .children(rid)
                 .iter()
                 .copied()
-                .filter(|&id| tree.get(id).is_some_and(|n| n.kind == BoxKind::TableCell))
+                .filter(|&id| {
+                    tree.get(id).is_some_and(|n| n.kind == BoxKind::TableCell)
+                        && !is_anon_col_only_cell(tree, id, styles, default_style)
+                })
                 .collect();
-            (sec, Some(rid), cell_ids)
+            if is_anon_row && cell_ids.is_empty() {
+                None
+            } else {
+                Some((sec, Some(rid), cell_ids))
+            }
         })
         .chain((!loose_cells.is_empty()).then_some((None, None, loose_cells)))
         .collect();
@@ -371,6 +378,49 @@ pub(super) fn collect_table_parts(
         cells,
         num_cols,
     }
+}
+
+pub(super) fn is_col_or_group(t: &BoxTree, id: BoxId, s: &StyleMap, d: &ComputedStyle) -> bool {
+    let is_replaced = t.get(id).is_some_and(|n| {
+        n.kind == BoxKind::Replaced
+            || n.formatting_context == super::tree::FormattingContext::Replaced
+    });
+    !is_replaced
+        && matches!(
+            t.box_style_of(id, s, d).display_computed.as_deref(),
+            Some("table-column" | "table-column-group")
+        )
+}
+
+pub(super) fn is_anon_col_only_cell(
+    t: &BoxTree,
+    cid: BoxId,
+    s: &StyleMap,
+    d: &ComputedStyle,
+) -> bool {
+    if !t
+        .get(cid)
+        .is_some_and(|n| n.kind == BoxKind::TableCell && n.dom_slot.is_none())
+    {
+        return false;
+    }
+    let mut saw_col = false;
+    for &gcid in t.children(cid) {
+        let Some(gn) = t.get(gcid) else { continue };
+        if gn.kind == BoxKind::Text
+            && gn
+                .text
+                .as_deref()
+                .is_some_and(|x| x.chars().all(char::is_whitespace))
+        {
+            continue;
+        }
+        if !is_col_or_group(t, gcid, s, d) {
+            return false;
+        }
+        saw_col = true;
+    }
+    saw_col
 }
 
 fn build_occupancy_grid(
@@ -438,6 +488,7 @@ fn layout_grid_rows(
     tree: &BoxTree,
     parts: &TableParts,
     col_widths: &[f32],
+    col_collapsed: &[bool],
     origin_x: f32,
     origin_y: f32,
     gap_h: f32,
@@ -447,39 +498,20 @@ fn layout_grid_rows(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
-) -> (f32, Vec<PlacedChild>, f32) {
+) -> (f32, Vec<PlacedChild>, f32, f32) {
     let num_rows = parts.rows.len();
     if num_rows == 0 {
-        return (0.0, Vec::new(), origin_x);
+        return (0.0, Vec::new(), origin_x, 0.0);
     }
 
-    // Column left offsets relative to table content origin.
-    let mut col_x = Vec::with_capacity(col_widths.len());
-    let mut cx = gap_h;
-    for &cw in col_widths {
-        col_x.push(cx);
-        cx += cw + gap_h;
-    }
-
-    // Lay out every cell at its spanned column width.
+    // Lay out every cell at its uncollapsed spanned column width so collapsed columns
+    // still participate in row-height measurement (CSS Table 3 §4.5).
     let mut cell_frags: Vec<Fragment> = Vec::with_capacity(parts.cells.len());
-    let mut row_heights = vec![0.0f32; num_rows];
-    let mut row_fixed = vec![false; num_rows];
     let default_style = ComputedStyle::default();
+    let row_collapsed = collapsed_rows(tree, &parts.rows, styles, &default_style);
     let inner_grid_h = target_grid_h.map(|h| (h - gap_v * (num_rows + 1) as f32).max(0.0));
-    for (r_idx, grid_row) in parts.rows.iter().enumerate() {
-        let Some(row_box_id) = grid_row.row_box else {
-            continue;
-        };
-        let rstyle = tree.box_style_of(row_box_id, styles, &default_style);
-        if let Some(h) = resolve_row_height_hint(rstyle.height, space) {
-            row_heights[r_idx] = row_heights[r_idx].max(h);
-            row_fixed[r_idx] = true;
-        }
-        if let Some(mh) = resolve_row_height_hint(rstyle.min_height, space) {
-            row_heights[r_idx] = row_heights[r_idx].max(mh);
-        }
-    }
+    let (mut row_heights, row_fixed) =
+        init_row_heights(tree, &parts.rows, styles, &default_style, space);
 
     for cell in &parts.cells {
         let end = (cell.col + cell.colspan).min(col_widths.len());
@@ -519,97 +551,82 @@ fn layout_grid_rows(
         target_grid_h,
     );
 
-    // Compute row top coordinates.
-    let mut row_y = Vec::with_capacity(num_rows);
-    let mut ry = gap_v;
-    for &rh in &row_heights {
-        row_y.push(ry);
-        ry += rh + gap_v;
-    }
-    let total_grid_h = ry.max(0.0);
-    let total_grid_w = cx.max(0.0);
+    let tracks = finalize_collapsed_tracks(
+        &mut row_heights,
+        &row_collapsed,
+        col_widths,
+        col_collapsed,
+        gap_h,
+        gap_v,
+    );
 
     let (placed_top, overflow_w) = emit_placed_rows(
         tree,
         parts,
-        col_widths,
-        &col_x,
-        &row_y,
+        &tracks,
+        col_collapsed,
         &row_heights,
+        &row_collapsed,
         cell_frags,
         origin_x,
         origin_y,
         gap_h,
         gap_v,
-        total_grid_w,
         styles,
     );
-    (total_grid_h, placed_top, overflow_w)
+    (
+        tracks.total_grid_h,
+        placed_top,
+        overflow_w,
+        tracks.total_grid_w,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn emit_placed_rows(
     tree: &BoxTree,
     parts: &TableParts,
-    col_widths: &[f32],
-    col_x: &[f32],
-    row_y: &[f32],
+    tracks: &CollapsedTracks,
+    col_collapsed: &[bool],
     row_heights: &[f32],
+    row_collapsed: &[bool],
     cell_frags: Vec<Fragment>,
     origin_x: f32,
     origin_y: f32,
     gap_h: f32,
     gap_v: f32,
-    total_grid_w: f32,
     styles: &StyleMap,
 ) -> (Vec<PlacedChild>, f32) {
     let default_style = ComputedStyle::default();
     let num_rows = parts.rows.len();
     let mut placed_top = Vec::new();
+    let total_grid_w = tracks.total_grid_w;
     let mut overflow_w = origin_x + total_grid_w;
     let mut cell_frags_opt: Vec<Option<Fragment>> = cell_frags.into_iter().map(Some).collect();
 
     for (r_idx, grid_row) in parts.rows.iter().enumerate() {
         let mut row_children = Vec::with_capacity(grid_row.cell_indices.len());
-        let r_top = row_y[r_idx];
+        let r_top = tracks.row_y[r_idx];
         let r_h = row_heights[r_idx];
         for &ci in &grid_row.cell_indices {
             let cell = &parts.cells[ci];
             let Some(mut frag) = cell_frags_opt[ci].take() else {
                 continue;
             };
-            let end_r = (cell.row + cell.rowspan).min(num_rows);
-            let span_h = row_heights[cell.row..end_r].iter().sum::<f32>()
-                + gap_v * end_r.saturating_sub(cell.row).saturating_sub(1) as f32;
             let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
-            let align_dy = match cstyle.vertical_align {
-                VerticalAlign::Top | VerticalAlign::TextTop => 0.0,
-                VerticalAlign::Bottom | VerticalAlign::TextBottom => {
-                    (span_h - frag.height).max(0.0)
-                }
-                VerticalAlign::Middle | VerticalAlign::Baseline => {
-                    ((span_h - frag.height) * 0.5).max(0.0)
-                }
-                _ => 0.0,
-            };
-            if align_dy > 0.0 {
-                for ch in &mut frag.children {
-                    ch.y += align_dy;
-                }
-                for run in &mut frag.inline_runs {
-                    run.y += align_dy;
-                }
-                for ifrag in &mut frag.inline_fragments {
-                    ifrag.rect.y += align_dy;
-                }
-            }
-            let end_c = (cell.col + cell.colspan).min(col_widths.len());
-            let span_c = end_c.saturating_sub(cell.col);
-            let cell_w = col_widths[cell.col..end_c].iter().sum::<f32>()
-                + gap_h * span_c.saturating_sub(1) as f32;
-            frag.width = cell_w;
-            frag.height = span_h;
-            let cell_x = col_x.get(cell.col).copied().unwrap_or(0.0);
+            apply_cell_span_geometry(
+                cell,
+                &mut frag,
+                cstyle,
+                num_rows,
+                &tracks.eff_col_widths,
+                col_collapsed,
+                row_heights,
+                row_collapsed,
+                gap_h,
+                gap_v,
+            );
+            let cell_x = tracks.col_x.get(cell.col).copied().unwrap_or(0.0);
             overflow_w = overflow_w.max(origin_x + cell_x + frag.overflow_width.max(frag.width));
             row_children.push(PlacedChild {
                 box_id: cell.box_id,

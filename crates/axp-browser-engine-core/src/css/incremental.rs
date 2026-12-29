@@ -1,5 +1,6 @@
 //! Incremental subtree CSS restyle reusing cached [`StyleMap`] entries and rule indices.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode, SlabDom};
@@ -9,8 +10,10 @@ use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{
     CascadeContext, CascadeScratch, compute_container_size, compute_styles_with_state_and_extra,
-    resolve_element_style, shadow_root_style, text_child_style,
+    resolve_element_style, resolve_element_style_with_after_change, shadow_root_style,
+    text_child_style,
 };
+use super::cascade_pseudo::{apply_pseudo_updates, refresh_slot_pseudos};
 use super::custom_props::CustomPropScope;
 use super::has_index::HasInvalidationState;
 use super::incremental_siblings::{expand_child_list_siblings, expand_self_dirty_siblings};
@@ -246,6 +249,7 @@ fn recompute_styles_incremental_inner(
         has_anchors: &has_anchors,
         dirty_ancestors: &dirty_ancestors,
         cosmetic_parsed: &cosmetic_parsed,
+        pseudo_updates: RefCell::new(FxHashMap::default()),
     };
     walk_effective_roots(
         &wctx,
@@ -314,6 +318,10 @@ fn walk_effective_roots(
             0,
             false,
         );
+    }
+    let updates = std::mem::take(&mut *wctx.pseudo_updates.borrow_mut());
+    if !updates.is_empty() {
+        apply_pseudo_updates(wctx.dom, styles, &updates);
     }
 }
 
@@ -528,40 +536,36 @@ fn resolve_slot_style_for_walk(
     box_tree_changed: &mut bool,
     restyled_elements: &mut u32,
 ) -> Option<ResolvedWalkStyle> {
-    let (mut style, own_props) = match &slot.kind {
-        NodeKind::Document => (ComputedStyle::default(), None),
-        NodeKind::ShadowRoot(_) => (shadow_root_style(parent_style), None),
+    let (mut style, after_change, own_props) = match &slot.kind {
+        NodeKind::Document => (ComputedStyle::default(), ComputedStyle::default(), None),
+        NodeKind::ShadowRoot(_) => {
+            let s = shadow_root_style(parent_style);
+            (s.clone(), s, None)
+        }
         NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => return None,
         NodeKind::Text(_) | NodeKind::CDataSection(_) => {
             let new_st = text_child_style(parent_style);
-            let old_st = out.get(&slot_idx);
-            if old_st.is_none_or(|old| !style_eq_bits(old, &new_st)) {
-                let needs_layout = match old_st {
-                    Some(old) => {
-                        crate::layout::compute_style_damage(old, &new_st).needs_reposition()
-                    }
-                    None => true,
-                };
-                if needs_layout && let Some(slots) = damage_slots {
-                    slots.push(slot_idx);
-                }
-                if !*box_tree_changed {
-                    *box_tree_changed = match old_st {
-                        Some(old) => !box_tree_properties_unchanged(old, &new_st),
-                        None => true,
-                    };
-                }
-                out.insert(slot_idx, new_st);
-            }
+            let unchanged = out
+                .get(&slot_idx)
+                .is_some_and(|old| style_eq_bits(old, &new_st));
+            commit_style_update(
+                out,
+                slot_idx,
+                new_st,
+                unchanged,
+                damage_slots,
+                box_tree_changed,
+            );
             return None;
         }
         NodeKind::Element { tag } if tag.starts_with('#') => return None,
         NodeKind::Element { tag } => {
             *restyled_elements = restyled_elements.saturating_add(1);
-            resolve_element_style(
+            resolve_element_style_with_after_change(
                 wctx.dom,
                 slot,
                 tag,
+                parent_style,
                 parent_style,
                 parent_props,
                 wctx.cctx,
@@ -576,12 +580,31 @@ fn resolve_slot_style_for_walk(
         && wctx
             .cosmetic_parsed
             .iter()
-            .any(|list| selector_list_matches(wctx.dom, slot_idx, list))
+            .any(|l| selector_list_matches(wctx.dom, slot_idx, l))
     {
         style.display = Display::None;
     }
+    if slot.is_real_element() {
+        let props = own_props.as_deref().or(parent_props.map(Arc::as_ref));
+        refresh_slot_pseudos(
+            wctx.dom,
+            wctx.cctx,
+            &wctx.pseudo_updates,
+            slot,
+            &mut style,
+            &after_change,
+            props,
+            containers,
+            scratch,
+            out,
+            damage_slots,
+            box_tree_changed,
+        );
+    }
     Some((style, own_props))
 }
+
+type PseudoUpdateMap = FxHashMap<u32, (Option<ComputedStyle>, Option<ComputedStyle>)>;
 
 struct WalkCtx<'a> {
     dom: &'a SlabDom,
@@ -592,6 +615,7 @@ struct WalkCtx<'a> {
     has_anchors: &'a FxHashMap<u32, ()>,
     dirty_ancestors: &'a FxHashMap<u32, ()>,
     cosmetic_parsed: &'a [SelectorList],
+    pseudo_updates: RefCell<PseudoUpdateMap>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -727,21 +751,12 @@ fn commit_style_update(
         };
     }
     if let Some(dmg) = damage_slots
-        && needs_reposition_damage(old_style, &style)
+        && old_style
+            .is_none_or(|old| crate::layout::compute_style_damage(old, &style).needs_reposition())
     {
         dmg.push(slot_idx);
     }
     out.insert(slot_idx, style);
-}
-
-pub(super) fn needs_reposition_damage(
-    old_style: Option<&ComputedStyle>,
-    new_style: &ComputedStyle,
-) -> bool {
-    match old_style {
-        Some(old) => crate::layout::compute_style_damage(old, new_style).needs_reposition(),
-        None => true,
-    }
 }
 
 #[cfg(test)]

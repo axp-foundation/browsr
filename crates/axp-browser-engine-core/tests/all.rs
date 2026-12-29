@@ -572,6 +572,7 @@ async fn core_renderer_blocks_b07_modal_and_overlay_click_through() -> TestResul
 async fn core_renderer_blocks_activation_behind_open_dialog() -> TestResult {
     let html = r#"<!doctype html><html><head><style>
         #behind { position: absolute; left: 20px; top: 20px; width: 120px; height: 40px; }
+        dialog[open] { left: 0; top: 0; margin: 0; width: 240px; height: 120px; }
     </style></head><body>
         <button id="behind">Behind</button>
         <dialog><p>Confirm</p></dialog>
@@ -591,6 +592,83 @@ async fn core_renderer_blocks_activation_behind_open_dialog() -> TestResult {
             command: HostToRenderer::OpenUrl {
                 tab_id: 1,
                 url: "http://127.0.0.1/dialog".to_owned(),
+                html: Some(html.to_owned()),
+                local_storage_seed: Vec::new(),
+                idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
+            },
+        })
+        .await?;
+    let frame_id = match host_tx.recv_response().await?.reply {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => return Err(format!("unexpected OpenUrl reply: {other:?}").into()),
+    };
+
+    host_tx
+        .send_request(&WireRequest {
+            request_id: 2,
+            command: HostToRenderer::Find {
+                frame_id,
+                query: "behind".to_owned(),
+                limit: 2,
+            },
+        })
+        .await?;
+    let target = match host_tx.recv_response().await?.reply {
+        RendererToHost::FindResult { matches, .. } => {
+            matches.first().copied().ok_or("behind button not found")?
+        }
+        other => return Err(format!("unexpected Find reply: {other:?}").into()),
+    };
+
+    host_tx
+        .send_request(&WireRequest {
+            request_id: 3,
+            command: HostToRenderer::Act {
+                frame_id: target.frame_id,
+                origin_id: target.origin_id,
+                document_epoch: target.document_epoch,
+                control_generation: 0,
+                slot_index: target.slot_index,
+                slot_generation: target.slot_generation,
+                op: WireActionOp::Activate,
+            },
+        })
+        .await?;
+    assert!(matches!(
+        host_tx.recv_response().await?.reply,
+        RendererToHost::ActionOutcome { applied: false, .. }
+    ));
+
+    drop(host_tx);
+    let (serve_res, _) = renderer_task.await?;
+    assert!(serve_res.is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn core_renderer_blocks_activation_behind_modal_dialog() -> TestResult {
+    let html = r#"<!doctype html><html><head><style>
+        #behind { position: fixed; inset: 0; width: 100%; height: 100%; }
+    </style></head><body>
+        <button id="behind">Behind</button>
+        <dialog id="dlg"><p>Confirm</p></dialog>
+        <script>document.getElementById('dlg').showModal();</script>
+    </body></html>"#;
+    let (mut host_tx, renderer_tx) = FramedTransport::pair()?;
+    let mut renderer = CoreRenderer::new();
+    let renderer_task = tokio::spawn(async move {
+        let res = renderer.serve_loop(renderer_tx, "test-build").await;
+        (res, renderer)
+    });
+
+    host_tx.handshake_host("test-build").await?;
+    host_tx
+        .send_request(&WireRequest {
+            request_id: 1,
+            command: HostToRenderer::OpenUrl {
+                tab_id: 1,
+                url: "http://127.0.0.1/dialog-modal".to_owned(),
                 html: Some(html.to_owned()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),

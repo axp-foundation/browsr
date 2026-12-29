@@ -8,6 +8,7 @@ use super::background_props_parse::{
 };
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
+use super::property_table_wave5::is_valid_rotate;
 use super::types::Color;
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
@@ -162,6 +163,10 @@ pub(super) fn validate_wave4_property(
         "accent-color" | "caret-color" => {
             lower == "auto" || parse_color_with_current(raw, Some(DUMMY_COLOR)).is_some()
         }
+        "initial-letters-wrap" => {
+            matches!(lower, "none" | "first" | "all" | "grid")
+                || parse_length_percentage(lower, ctx).is_some()
+        }
         _ => validate_wave5_property(name, raw, lower, ctx),
     }
 }
@@ -210,6 +215,7 @@ fn validate_wave5_property(name: &str, raw: &str, lower: &str, ctx: &LengthConte
         }
         "offset-rotate" => is_valid_offset_rotate(lower),
         "orphans" | "widows" => lower.parse::<u32>().is_ok_and(|n| n >= 1),
+        "overlay" => matches!(lower, "none" | "auto"),
         "overflow-anchor" => matches!(lower, "auto" | "none"),
         "overflow-wrap" => matches!(lower, "normal" | "break-word" | "anywhere"),
         "resize" => matches!(
@@ -314,7 +320,20 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
             lower == "no-limit" || lower.parse::<u32>().is_ok_and(|n| n >= 1)
         }
         "hanging-punctuation" => is_valid_hanging_punctuation(lower),
-        "initial-letter" => is_valid_initial_letter(lower),
+        "initial-letter" | "initial-letters" => is_valid_initial_letter(lower),
+        "initial-letters-align" => matches!(
+            split_top_level_whitespace(lower).as_slice(),
+            ["auto" | "border-box" | "alphabetic" | "ideographic" | "hanging" | "leading"]
+                | [
+                    "border-box",
+                    "alphabetic" | "ideographic" | "hanging" | "leading"
+                ]
+                | [
+                    "alphabetic" | "ideographic" | "hanging" | "leading",
+                    "border-box"
+                ]
+        ),
+        "initial-sizing" => matches!(lower, "normal" | "drop" | "raise"),
         "interactivity" => matches!(lower, "auto" | "inert"),
         "margin-trim" => is_valid_margin_trim(lower),
         "reading-order" => lower.parse::<i32>().is_ok() || lower.starts_with("calc("),
@@ -765,22 +784,4 @@ fn is_balanced_math_list(lower: &str) -> bool {
                 || p.starts_with("clamp(")
                 || parse_number(p).is_some()
         })
-}
-
-fn is_valid_rotate(lower: &str) -> bool {
-    if lower == "none" {
-        return true;
-    }
-    let parts = split_top_level_whitespace(lower);
-    match parts.as_slice() {
-        [ang] => parse_angle_deg(ang).is_some(),
-        [axis, ang] => matches!(*axis, "x" | "y" | "z") && parse_angle_deg(ang).is_some(),
-        [x, y, z, ang] => {
-            parse_number(x).is_some()
-                && parse_number(y).is_some()
-                && parse_number(z).is_some()
-                && parse_angle_deg(ang).is_some()
-        }
-        _ => false,
-    }
 }

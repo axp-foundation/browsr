@@ -402,7 +402,9 @@ fn img_get_complete(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult
         return Ok(js_bool(true));
     };
     if super::image_data::is_data_url_prefix(&src) {
-        return Ok(js_bool(false));
+        // Parser-inserted data URLs do not go through `schedule_image_data_url_load`, so
+        // there is no pending async load event to wait for.
+        return Ok(js_bool(true));
     }
     let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
         .ok()

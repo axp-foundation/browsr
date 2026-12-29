@@ -99,7 +99,6 @@ fn apply_dimension_attr(slot: &NodeSlot, tag: &str, attr: &str, dst: &mut Length
                 | "th"
                 | "img"
                 | "svg"
-                | "canvas"
                 | "video"
                 | "iframe"
                 | "hr"
@@ -112,17 +111,7 @@ fn apply_dimension_attr(slot: &NodeSlot, tag: &str, attr: &str, dst: &mut Length
     } else {
         matches!(
             tag,
-            "table"
-                | "td"
-                | "th"
-                | "tr"
-                | "img"
-                | "svg"
-                | "canvas"
-                | "video"
-                | "iframe"
-                | "embed"
-                | "object"
+            "table" | "td" | "th" | "tr" | "img" | "svg" | "video" | "iframe" | "embed" | "object"
         )
     };
     if !allowed {

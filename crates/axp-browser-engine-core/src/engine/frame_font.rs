@@ -8,6 +8,7 @@ use skrifa::FontRef;
 
 use crate::dom::SlabDom;
 use crate::font_fallback::SystemFontFallback;
+use crate::fonts::FontId;
 
 /// Maximum number of OS fallback font files kept in memory.
 const MAX_LOADED_FALLBACK_FILES: usize = 16;
@@ -15,6 +16,10 @@ const MAX_LOADED_FALLBACK_FILES: usize = 16;
 const MAX_FALLBACK_FILE_BYTES: u64 = 24 * 1024 * 1024;
 /// Maximum number of candidate fallback files probed per missing codepoint.
 const MAX_FALLBACK_PROBES_PER_CHAR: usize = 32;
+/// Maximum number of `(char, weight, italic)` entries cached for default fallback lookups.
+const MAX_CHAR_CACHE_ENTRIES: usize = 2048;
+
+type CachedFontBytes = (Arc<[u8]>, FontId);
 
 /// Bounded process-wide cache of discovered OS fallback fonts.
 #[derive(Debug)]
@@ -23,8 +28,9 @@ struct FallbackFontCache {
     /// Font files that this process mapped before it entered its sandbox.
     #[cfg(unix)]
     mapped: HashMap<PathBuf, axp_browser_ipc::ReadOnlyFileMap>,
-    bytes: HashMap<PathBuf, Option<Arc<[u8]>>>,
+    bytes: HashMap<PathBuf, Option<CachedFontBytes>>,
     order: VecDeque<PathBuf>,
+    char_cache: HashMap<(char, u16, bool), Option<PathBuf>>,
 }
 
 impl FallbackFontCache {
@@ -35,6 +41,7 @@ impl FallbackFontCache {
             mapped: HashMap::new(),
             bytes: HashMap::new(),
             order: VecDeque::new(),
+            char_cache: HashMap::new(),
         }
     }
 
@@ -60,46 +67,73 @@ impl FallbackFontCache {
             .and_then(|_| std::fs::read(path).ok())
     }
 
-    fn load_font_bytes(&mut self, path: &PathBuf) -> Option<Arc<[u8]>> {
+    fn load_font_bytes(&mut self, path: &PathBuf) -> Option<(Arc<[u8]>, FontId)> {
         if let Some(cached) = self.bytes.get(path) {
             return cached.clone();
         }
         let loaded = self
             .read_font_file(path)
             .filter(|raw| FontRef::from_index(raw, 0).is_ok())
-            .map(Arc::<[u8]>::from);
+            .map(|raw| (Arc::<[u8]>::from(raw), FontId::next()));
 
         while self.order.len() >= MAX_LOADED_FALLBACK_FILES {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
             self.bytes.remove(&oldest);
+            self.char_cache
+                .retain(|_, cached| cached.as_ref() != Some(&oldest));
         }
         self.order.push_back(path.clone());
         self.bytes.insert(path.clone(), loaded.clone());
         loaded
     }
 
-    fn resolve_for_char(&mut self, ch: char, weight: u16, italic: bool) -> Option<Arc<[u8]>> {
+    fn record_char_cache(&mut self, key: (char, u16, bool), path: Option<PathBuf>) {
+        if self.char_cache.len() >= MAX_CHAR_CACHE_ENTRIES {
+            self.char_cache.clear();
+        }
+        self.char_cache.insert(key, path);
+    }
+
+    fn resolve_for_char(
+        &mut self,
+        ch: char,
+        family_list: Option<&str>,
+        weight: u16,
+        italic: bool,
+    ) -> Option<(Arc<[u8]>, FontId)> {
+        let cache_key = family_list.is_none().then_some((ch, weight, italic));
+        if let Some(key) = cache_key
+            && let Some(cached_path) = self.char_cache.get(&key).cloned()
+        {
+            return cached_path.and_then(|path| self.load_font_bytes(&path));
+        }
         let candidates: Vec<PathBuf> = self
             .index
-            .fallback_chain(None, weight, italic, ch)
+            .fallback_chain(family_list, weight, italic, ch)
             .into_iter()
             .take(MAX_FALLBACK_PROBES_PER_CHAR)
             .map(|entry| entry.path.clone())
             .collect();
         for path in candidates {
-            let Some(bytes) = self.load_font_bytes(&path) else {
+            let Some((bytes, font_id)) = self.load_font_bytes(&path) else {
                 continue;
             };
             if let Ok(font) = FontRef::from_index(&bytes, 0)
-                && crate::opentype_cache::prepared_font_meta_for_ref(&font)
+                && crate::opentype_cache::prepared_font_meta(&font, font_id)
                     .map_char(&font, ch)
                     .to_u32()
                     != 0
             {
-                return Some(bytes);
+                if let Some(key) = cache_key {
+                    self.record_char_cache(key, Some(path));
+                }
+                return Some((bytes, font_id));
             }
+        }
+        if let Some(key) = cache_key {
+            self.record_char_cache(key, None);
         }
         None
     }
@@ -119,19 +153,36 @@ pub fn preload_system_fonts() {
     }
 }
 
-/// Resolve cached OS fallback font bytes that cover `ch`, if any installed font does.
-pub(crate) fn resolve_system_fallback_for_char(
+/// Resolve cached OS fallback font bytes and load-time [`FontId`] covering `ch`.
+///
+/// Passes `family_list` as a preference hint to [`SystemFontFallback::fallback_chain`].
+pub(crate) fn resolve_system_fallback_with_id_for_char(
     ch: char,
+    family_list: Option<&str>,
     weight: u16,
     italic: bool,
-) -> Option<Arc<[u8]>> {
+) -> Option<(Arc<[u8]>, FontId)> {
     if ch.is_ascii_control() || ch.is_ascii_whitespace() {
         return None;
     }
     let Ok(mut guard) = SYSTEM_FALLBACK_CACHE.lock() else {
         return None;
     };
-    guard.resolve_for_char(ch, weight, italic)
+    guard.resolve_for_char(ch, family_list, weight, italic)
+}
+
+/// Resolve cached OS fallback font bytes that cover `ch`, if any installed font does.
+///
+/// Passes `family_list` as a preference hint to [`SystemFontFallback::fallback_chain`].
+#[allow(dead_code)]
+pub(crate) fn resolve_system_fallback_for_char(
+    ch: char,
+    family_list: Option<&str>,
+    weight: u16,
+    italic: bool,
+) -> Option<Arc<[u8]>> {
+    resolve_system_fallback_with_id_for_char(ch, family_list, weight, italic)
+        .map(|(bytes, _)| bytes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

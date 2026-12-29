@@ -288,6 +288,7 @@ pub struct BoxTree {
     pub(super) textarea_text: HashMap<u32, String>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
     pub(super) html_hints: HashMap<u32, HtmlLayoutHint>,
+    pub(super) quirks_mode: bool,
 }
 
 impl BoxTree {
@@ -295,6 +296,12 @@ impl BoxTree {
     #[must_use]
     pub const fn root(&self) -> Option<BoxId> {
         self.root
+    }
+
+    /// Return `true` when the source document was parsed in quirks mode.
+    #[must_use]
+    pub const fn quirks_mode(&self) -> bool {
+        self.quirks_mode
     }
 
     /// Return the total number of boxes in the tree.

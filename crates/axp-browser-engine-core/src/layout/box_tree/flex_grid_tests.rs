@@ -631,3 +631,44 @@ fn repro_s32_implicit_grid_column_does_not_expand_past_container() {
         title.bounds.height
     );
 }
+
+#[test]
+fn probe_flex_basis_013_canvas_cross_size() {
+    let html = r#"<!doctype html><style>
+        .c { display: inline-flex; width: 50px; height: 50px; }
+        .col { flex-direction: column; }
+        .i { min-width: 0; min-height: 0; }
+        .c.row canvas { display: block; height: 100%; }
+        .c.col canvas { display: block; width: 100%; }
+    </style>
+    <div class="c row"><div id="ri" class="i"><canvas id="rc" width="5" height="5"></canvas></div></div>
+    <div class="c col"><div id="ci" class="i"><canvas id="cc" width="5" height="5"></canvas></div></div>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let tree = build_box_tree(&dom, &styles);
+    let vp = Viewport {
+        width: 800.0,
+        height: 600.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let placed = layout_box_tree(&tree, &styles, ConstraintSpace::from_viewport(vp)).unwrap();
+    let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
+    let ri = layout.get(slot_by_id(&dom, "ri")).unwrap().bounds;
+    let rc = layout.get(slot_by_id(&dom, "rc")).unwrap().bounds;
+    let ci = layout.get(slot_by_id(&dom, "ci")).unwrap().bounds;
+    let cc = layout.get(slot_by_id(&dom, "cc")).unwrap().bounds;
+    eprintln!("ri={ri:?} rc={rc:?} ci={ci:?} cc={cc:?}");
+    let rc_s = styles.get(&slot_by_id(&dom, "rc")).unwrap();
+    let cc_s = styles.get(&slot_by_id(&dom, "cc")).unwrap();
+    eprintln!(
+        "rc_s w={:?} h={:?} disp={:?}",
+        rc_s.width, rc_s.height, rc_s.display
+    );
+    eprintln!(
+        "cc_s w={:?} h={:?} disp={:?}",
+        cc_s.width, cc_s.height, cc_s.display
+    );
+    assert_eq!(ri.width.round(), 50.0);
+    assert_eq!(ci.height.round(), 50.0);
+}

@@ -111,10 +111,14 @@ pub(super) fn queue_css_image_hints(
             continue;
         }
         let resolved = resolve_url_against_base(stylesheet_base_url, trimmed);
+        if frame.seen_subresource_urls.contains(&resolved) {
+            continue;
+        }
         if frame
             .seen_subresource_urls
             .insert(format!("img:{resolved}"))
         {
+            frame.pending_image_urls.insert(resolved.clone());
             frame
                 .pending_tick_subresources
                 .push(WireSubresourceHint::get(
@@ -122,6 +126,56 @@ pub(super) fn queue_css_image_hints(
                     resolved,
                 ));
         }
+    }
+}
+
+fn has_css_url_token(css: &str) -> bool {
+    css.as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"url("))
+}
+
+/// Register `@font-face` rules and queue CSS `url(...)` image hints for a `<style>` element.
+pub(super) fn scan_style_element_subresources(
+    frame: &mut FrameState,
+    slot_index: u32,
+    max_hints: usize,
+) {
+    let Some(slot) = frame.dom.get(slot_index) else {
+        return;
+    };
+    let base_url = slot
+        .attr("data-axp-src")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| frame.url.clone(), str::to_owned);
+    let mut css = String::new();
+    for &child_idx in &slot.children {
+        if let Some(child) = frame.dom.get(child_idx)
+            && let crate::dom::NodeKind::Text(ref t) = child.kind
+        {
+            css.push_str(t);
+        }
+    }
+    if css.contains('@') {
+        super::subresource_ingest_helpers::register_font_faces_from_css(frame, &css, &base_url);
+    }
+    if has_css_url_token(&css) {
+        queue_css_image_hints(frame, &css, &base_url, max_hints);
+    }
+}
+
+/// Queue CSS `url(...)` image hints found in an element's inline `style` attribute.
+pub(super) fn scan_inline_style_images(frame: &mut FrameState, slot_index: u32, max_hints: usize) {
+    let inline = frame
+        .dom
+        .get(slot_index)
+        .and_then(|s| s.attr("style"))
+        .filter(|s| has_css_url_token(s))
+        .map(str::to_owned);
+    if let Some(css) = inline {
+        let base_url = frame.url.clone();
+        queue_css_image_hints(frame, &css, &base_url, max_hints);
     }
 }
 

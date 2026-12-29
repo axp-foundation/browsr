@@ -266,6 +266,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
         property,
         "text-align-last"
             | "perspective-origin"
+            | "alignment-baseline"
             | "dominant-baseline"
             | "transform-box"
             | "caret-shape"
@@ -273,6 +274,10 @@ pub(super) fn apply_cascaded_declaration_normalized(
             | "resize"
             | "user-select"
             | "line-break"
+            | "initial-letters"
+            | "initial-letters-align"
+            | "initial-letters-wrap"
+            | "initial-sizing"
     ) && super::validate_property_value(property, normalized_value))
         || (property == "text-orientation"
             && matches!(normalized_value, "mixed" | "upright" | "sideways"))

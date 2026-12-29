@@ -123,7 +123,10 @@ pub(crate) use child_frames::root_slot;
 pub use find_in_page::FindInPageResult;
 #[cfg(unix)]
 pub use frame_font::preload_system_fonts;
-pub(crate) use frame_font::resolve_system_fallback_for_char;
+#[allow(unused_imports)]
+pub(crate) use frame_font::{
+    resolve_system_fallback_for_char, resolve_system_fallback_with_id_for_char,
+};
 pub use frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 pub use ime::ImeTraceEvent;
 pub(crate) use input_helpers::initial_field_value;

@@ -269,3 +269,23 @@ pub(super) fn stretch_size_override(
     };
     (style.stretch_size_flags & bit != 0).then_some("stretch")
 }
+
+pub(super) fn is_discrete_prop(prop: &str) -> bool {
+    matches!(
+        prop,
+        "display"
+            | "visibility"
+            | "position"
+            | "text-decoration-line"
+            | "text-decoration-style"
+            | "text-emphasis-position"
+            | "text-emphasis-style"
+            | "text-underline-position"
+            | "background-image"
+            | "border-collapse"
+            | "alignment-baseline"
+            | "dominant-baseline"
+            | "color-interpolation-filters"
+            | "overlay"
+    )
+}

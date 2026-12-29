@@ -1,7 +1,6 @@
 //! Box-tree invalidation checks for incremental CSS restyle and layout reuse.
 
 use super::StyleMap;
-use super::incremental::needs_reposition_damage;
 use super::pseudo_cascade::PseudoStyleMap;
 use super::pseudo_props::PseudoElementKind;
 use super::types::{ComputedStyle, Overflow};
@@ -55,7 +54,7 @@ pub(crate) fn damage_between(old: &StyleMap, new: &StyleMap, dirty: &mut Vec<u32
             dirty.push(slot);
             continue;
         };
-        if needs_reposition_damage(Some(before), style) {
+        if crate::layout::compute_style_damage(before, style).needs_reposition() {
             dirty.push(slot);
         }
         is_changed |= !box_tree_properties_unchanged(before, style);

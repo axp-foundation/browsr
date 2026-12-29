@@ -1,7 +1,6 @@
 //! Shaped paragraph, decoration, shadow, and RTL text painting for `vello_cpu`.
 
 use skrifa::FontRef;
-use skrifa::raw::TableProvider;
 use vello_cpu::RenderContext;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{BezPath, Rect as KRect, Stroke};
@@ -14,7 +13,6 @@ use crate::layout::{
     LayoutBox, TextLayoutProps, line_height_normal_rounded_px, measure_line_width,
     measure_line_width_with_props, resolve_line_height_px, wrap_normalized_lines_with_props,
 };
-use crate::opentype_shaper::shape_run_opentype_with_features;
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{
     ScriptKind, ShapedRun, TextDirection, detect_base_direction, is_combining_mark,
@@ -22,8 +20,11 @@ use crate::text_shaping::{
 };
 
 use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity};
+#[cfg(test)]
+use super::glyphs::append_positioned_glyphs_to_path;
 use super::glyphs::{
-    append_positioned_glyphs_to_path, append_text_run_advancing_with_fallback, scaled_ascent,
+    LineMetrics, append_text_run_advancing_with_fallback, scaled_ascent,
+    try_paint_fallback_opentype, try_paint_opentype_text,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -51,17 +52,6 @@ pub(super) struct TextPaintExtras {
 }
 
 #[derive(Clone, Copy)]
-struct LineMetrics<'a> {
-    font_px: f32,
-    baseline_y: f64,
-    pen_x: f64,
-    paint_max_x: f64,
-    letter_spacing: f32,
-    word_spacing: f32,
-    features: &'a [([u8; 4], u32)],
-}
-
-#[derive(Clone, Copy)]
 struct LayerTarget {
     fg: Color,
     opacity: f32,
@@ -69,28 +59,6 @@ struct LayerTarget {
     font_px: f32,
     scale_min: f32,
     ascent: f64,
-}
-
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(super) fn paint_text_with_font(
-    ctx: &mut RenderContext,
-    font: &FontRef<'_>,
-    text: &str,
-    b: &LayoutBox,
-    rect: KRect,
-    scale_min: f32,
-    style: TextPaintStyle,
-) {
-    paint_text_with_font_and_extras(
-        ctx,
-        font,
-        text,
-        b,
-        rect,
-        scale_min,
-        style,
-        &TextPaintExtras::default(),
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -604,90 +572,6 @@ fn visual_run_text(run: &ShapedRun) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn apply_glyph_spacing(
-    glyphs: &mut [crate::opentype_shaper::PositionedGlyph],
-    text: &str,
-    letter_spacing: f32,
-    word_spacing: f32,
-    is_last_run: bool,
-) {
-    if letter_spacing == 0.0 && word_spacing == 0.0 {
-        return;
-    }
-    let len = glyphs.len();
-    for i in 0..len {
-        let next_cluster = glyphs.get(i + 1).map(|g| g.cluster);
-        let cluster_end = next_cluster != Some(glyphs[i].cluster);
-        if !cluster_end {
-            continue;
-        }
-        let is_last_glyph = is_last_run && i + 1 == len;
-        if letter_spacing != 0.0 && !is_last_glyph {
-            glyphs[i].x_advance = (glyphs[i].x_advance + letter_spacing).max(0.0);
-        }
-        if word_spacing != 0.0
-            && text
-                .get(glyphs[i].cluster as usize..)
-                .and_then(|s| s.chars().next())
-                .is_some_and(|ch| ch == ' ' || ch == '\u{00A0}')
-        {
-            glyphs[i].x_advance = (glyphs[i].x_advance + word_spacing).max(0.0);
-        }
-    }
-}
-
-fn try_paint_opentype_run(
-    font: &FontRef<'_>,
-    run: &ShapedRun,
-    lm: LineMetrics<'_>,
-    pen_x: f64,
-    is_last_run: bool,
-    axes: VariableAxisConfig,
-    path: &mut BezPath,
-) -> Option<(bool, f64)> {
-    if (font.gsub().is_err() && font.gpos().is_err()) || run.text.is_empty() {
-        return None;
-    }
-    let meta = crate::opentype_cache::prepared_font_meta_for_ref(font);
-    let all_mapped = run
-        .text
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .all(|ch| meta.map_char(font, ch).to_u32() != 0);
-    if !all_mapped {
-        return None;
-    }
-    let mut positioned = shape_run_opentype_with_features(
-        font,
-        &run.text,
-        run.script,
-        run.direction,
-        lm.font_px,
-        axes,
-        lm.features,
-    );
-    if positioned.is_empty() {
-        return None;
-    }
-    apply_glyph_spacing(
-        &mut positioned,
-        &run.text,
-        lm.letter_spacing,
-        lm.word_spacing,
-        is_last_run,
-    );
-    Some(append_positioned_glyphs_to_path(
-        font,
-        &positioned,
-        lm.font_px,
-        pen_x,
-        lm.baseline_y,
-        lm.paint_max_x,
-        axes,
-        path,
-    ))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_shaped_run(
     font: &FontRef<'_>,
@@ -700,11 +584,45 @@ fn paint_shaped_run(
     axes: VariableAxisConfig,
     path: &mut BezPath,
 ) -> (bool, f64) {
-    if let Some(res) = try_paint_opentype_run(font, run, lm, pen_x, is_last_run, axes, path) {
+    if let Some(res) = try_paint_opentype_text(
+        font,
+        &run.text,
+        run.script,
+        run.direction,
+        lm,
+        pen_x,
+        is_last_run,
+        axes,
+        path,
+    ) {
         return res;
     }
-    let mut resolve_fb =
-        |ch: char| crate::engine::resolve_system_fallback_for_char(ch, weight, italic);
+    #[allow(clippy::type_complexity)]
+    let mut fb_cache: std::collections::HashMap<
+        char,
+        Option<(std::sync::Arc<[u8]>, crate::fonts::FontId)>,
+    > = std::collections::HashMap::new();
+    let mut resolve_fb = |ch: char| {
+        if let Some(cached) = fb_cache.get(&ch) {
+            return cached.clone();
+        }
+        let resolved =
+            crate::engine::resolve_system_fallback_with_id_for_char(ch, None, weight, italic);
+        fb_cache.insert(ch, resolved.clone());
+        resolved
+    };
+    if let Some(res) = try_paint_fallback_opentype(
+        font,
+        run,
+        lm,
+        pen_x,
+        is_last_run,
+        axes,
+        &mut resolve_fb,
+        path,
+    ) {
+        return res;
+    }
     let visual = visual_run_text(run);
     let (emitted, next_x) = if lm.letter_spacing == 0.0 && lm.word_spacing == 0.0 {
         append_text_run_advancing_with_fallback(
@@ -764,7 +682,7 @@ fn paint_fallback_spaced(
     is_last_run: bool,
     axes: VariableAxisConfig,
     path: &mut BezPath,
-    resolve_fb: &mut dyn FnMut(char) -> Option<std::sync::Arc<[u8]>>,
+    resolve_fb: &mut dyn FnMut(char) -> Option<(std::sync::Arc<[u8]>, crate::fonts::FontId)>,
 ) -> (bool, f64) {
     let mut pen_x = start_x;
     let mut emitted = false;

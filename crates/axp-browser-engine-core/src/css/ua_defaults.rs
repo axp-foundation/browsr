@@ -6,7 +6,7 @@ use crate::text_shaping::TextDirection;
 use super::border_props::{BorderSide, BorderSideStyle, BorderSides};
 use super::parser::parse_size;
 use super::text_props::{TextAlign, TextDecoration, TextDecorationLine};
-use super::types::{BoxEdges, Color, ComputedStyle, Display, Length, WhiteSpace};
+use super::types::{BoxEdges, Color, ComputedStyle, Display, Length, Overflow, WhiteSpace};
 use super::units::LengthContext;
 
 const LINK_COLOR: Color = Color {
@@ -241,7 +241,7 @@ fn resolve_font_size(tag: &str, parent_font_size: f32) -> f32 {
         "h6" => parent_font_size * 0.67,
         "small" | "sub" | "sup" => parent_font_size / 1.2,
         "big" => parent_font_size * 1.2,
-        "button" | "input" | "select" => 13.333_333,
+        "button" | "input" | "select" | "textarea" => 13.333_333,
         _ => parent_font_size,
     }
 }
@@ -264,7 +264,7 @@ fn resolve_white_space(tag: &str, parent_white_space: WhiteSpace) -> WhiteSpace 
 }
 
 fn input_box_defaults(slot: &NodeSlot) -> UaBoxDefaults {
-    if input_type_is(slot, &["hidden"]) {
+    if input_type_is(slot, &["hidden", "range", "file", "image"]) {
         return UaBoxDefaults::ZERO;
     }
     if input_type_is(slot, &["button", "submit", "reset"]) {
@@ -297,34 +297,28 @@ fn input_box_defaults(slot: &NodeSlot) -> UaBoxDefaults {
     }
 }
 
+fn heading_margin_em(tag: &str) -> Option<f32> {
+    match tag {
+        "h1" => Some(0.67),
+        "h2" => Some(0.83),
+        "h3" => Some(1.0),
+        "h4" => Some(1.33),
+        "h5" => Some(1.67),
+        "h6" => Some(2.33),
+        _ => None,
+    }
+}
+
 fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool) -> UaBoxDefaults {
+    if let Some(em) = heading_margin_em(tag) {
+        return UaBoxDefaults {
+            margin: margin_block(em * font_size),
+            ..UaBoxDefaults::ZERO
+        };
+    }
     match tag {
         "body" => UaBoxDefaults {
             margin: edges(8.0, 8.0, 8.0, 8.0),
-            ..UaBoxDefaults::ZERO
-        },
-        "h1" => UaBoxDefaults {
-            margin: margin_block(0.67 * font_size),
-            ..UaBoxDefaults::ZERO
-        },
-        "h2" => UaBoxDefaults {
-            margin: margin_block(0.83 * font_size),
-            ..UaBoxDefaults::ZERO
-        },
-        "h3" => UaBoxDefaults {
-            margin: margin_block(font_size),
-            ..UaBoxDefaults::ZERO
-        },
-        "h4" => UaBoxDefaults {
-            margin: margin_block(1.33 * font_size),
-            ..UaBoxDefaults::ZERO
-        },
-        "h5" => UaBoxDefaults {
-            margin: margin_block(1.67 * font_size),
-            ..UaBoxDefaults::ZERO
-        },
-        "h6" => UaBoxDefaults {
-            margin: margin_block(2.33 * font_size),
             ..UaBoxDefaults::ZERO
         },
         "p" | "dl" | "multicol" | "pre" | "xmp" | "plaintext" | "listing" => UaBoxDefaults {
@@ -348,6 +342,10 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
             margin: margin_block(0.5 * font_size),
             border_width: 1.0,
             border_color: Some(HR_BORDER),
+            ..UaBoxDefaults::ZERO
+        },
+        "legend" => UaBoxDefaults {
+            padding: edges(0.0, 2.0, 0.0, 2.0),
             ..UaBoxDefaults::ZERO
         },
         "td" | "th" => UaBoxDefaults {
@@ -430,6 +428,39 @@ fn resolve_ua_color_and_decoration(tag: &str, slot: &NodeSlot) -> (TextDecoratio
     (text_decoration, color)
 }
 
+fn apply_ua_element_overrides(tag: &str, style: &mut ComputedStyle) {
+    let font_size = style.font_size;
+    match tag {
+        "hr" => {
+            style.margin_auto.left = true;
+            style.margin_auto.right = true;
+            style.margin_lengths[1] = Length::Auto;
+            style.margin_lengths[3] = Length::Auto;
+            style.border_sides = BorderSides::uniform(BorderSide {
+                width: style.border_width,
+                style: BorderSideStyle::Inset,
+                color: style.border_color,
+            });
+            style.overflow_x = Overflow::Hidden;
+            style.overflow_y = Overflow::Hidden;
+        }
+        "fieldset" => {
+            style.border_sides = BorderSides::uniform(BorderSide {
+                width: style.border_width,
+                style: BorderSideStyle::Groove,
+                color: style.border_color,
+            });
+            style.min_width = Length::MinContent;
+        }
+        "meter" | "progress" => {
+            style.display = Display::Inline;
+            style.display_computed = Some("inline-block".into());
+            style.vertical_align = crate::css::VerticalAlign::Px(-0.2 * font_size);
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn ua_default_style(
     tag: &str,
     slot: &NodeSlot,
@@ -449,9 +480,10 @@ pub(super) fn ua_default_style(
         _ => parent_style.font_italic,
     };
     let (text_decoration, color) = resolve_ua_color_and_decoration(tag, slot);
+    let is_button_input = tag == "input" && input_type_is(slot, &["button", "submit", "reset"]);
     let text_align = match tag {
         "center" | "th" | "caption" | "button" => TextAlign::Center,
-        "table" => TextAlign::Start,
+        _ if is_button_input => TextAlign::Center,
         _ => TextAlign::Start,
     };
     let html_dir = parse_html_dir_attr(slot);
@@ -478,48 +510,48 @@ pub(super) fn ua_default_style(
     let vertical_align = match tag {
         "sup" => crate::css::VerticalAlign::Super,
         "sub" => crate::css::VerticalAlign::Sub,
+        "th" | "td" | "tr" | "thead" | "tbody" | "tfoot" => crate::css::VerticalAlign::Middle,
         _ if is_radio_or_check => crate::css::VerticalAlign::Middle,
         _ => crate::css::VerticalAlign::Baseline,
     };
-    (
-        ComputedStyle {
-            display,
-            margin: box_defaults.margin,
-            margin_lengths: [
-                crate::css::types::Length::Px(box_defaults.margin.top),
-                crate::css::types::Length::Px(box_defaults.margin.right),
-                crate::css::types::Length::Px(box_defaults.margin.bottom),
-                crate::css::types::Length::Px(box_defaults.margin.left),
-            ],
-            padding: box_defaults.padding,
-            padding_lengths: [
-                crate::css::types::Length::Px(box_defaults.padding.top),
-                crate::css::types::Length::Px(box_defaults.padding.right),
-                crate::css::types::Length::Px(box_defaults.padding.bottom),
-                crate::css::types::Length::Px(box_defaults.padding.left),
-            ],
-            border_width: box_defaults.border_width,
-            border_color: box_defaults.border_color,
-            border_sides,
-            background: box_defaults.background,
-            color,
-            text_decoration,
-            text_align,
-            vertical_align,
-            font_size,
-            font_family,
-            font_weight,
-            font_italic,
-            font_stretch: parent_style.font_stretch,
-            white_space,
-            root_font_size: parent_style.root_font_size,
-            direction,
-            rare: None,
-            border_box_sizing: is_border_box_by_default(tag, slot),
-            ..ComputedStyle::default()
-        },
-        direction_set,
-    )
+    let mut style = ComputedStyle {
+        display,
+        margin: box_defaults.margin,
+        margin_lengths: [
+            crate::css::types::Length::Px(box_defaults.margin.top),
+            crate::css::types::Length::Px(box_defaults.margin.right),
+            crate::css::types::Length::Px(box_defaults.margin.bottom),
+            crate::css::types::Length::Px(box_defaults.margin.left),
+        ],
+        padding: box_defaults.padding,
+        padding_lengths: [
+            crate::css::types::Length::Px(box_defaults.padding.top),
+            crate::css::types::Length::Px(box_defaults.padding.right),
+            crate::css::types::Length::Px(box_defaults.padding.bottom),
+            crate::css::types::Length::Px(box_defaults.padding.left),
+        ],
+        border_width: box_defaults.border_width,
+        border_color: box_defaults.border_color,
+        border_sides,
+        background: box_defaults.background,
+        color,
+        text_decoration,
+        text_align,
+        vertical_align,
+        font_size,
+        font_family,
+        font_weight,
+        font_italic,
+        font_stretch: parent_style.font_stretch,
+        white_space,
+        root_font_size: parent_style.root_font_size,
+        direction,
+        rare: None,
+        border_box_sizing: is_border_box_by_default(tag, slot),
+        ..ComputedStyle::default()
+    };
+    apply_ua_element_overrides(tag, &mut style);
+    (style, direction_set)
 }
 
 #[cfg(test)]
@@ -792,5 +824,52 @@ mod tests {
                 .display,
             Display::Block
         );
+    }
+
+    #[test]
+    fn html_rendering_a4_ua_defaults() {
+        let legend = ua_style("legend", &[]);
+        assert_eq!(legend.padding, edges(0.0, 2.0, 0.0, 2.0));
+
+        let hr = ua_style("hr", &[]);
+        assert!(hr.margin_auto.left && hr.margin_auto.right);
+        assert_eq!(hr.border_sides.top.style, BorderSideStyle::Inset);
+        assert_eq!(hr.overflow_x, Overflow::Hidden);
+        assert_eq!(hr.overflow_y, Overflow::Hidden);
+
+        let fs = ua_style("fieldset", &[]);
+        assert_eq!(fs.border_sides.top.style, BorderSideStyle::Groove);
+        assert_eq!(fs.min_width, Length::MinContent);
+
+        let ta = ua_style("textarea", &[]);
+        assert_close(ta.font_size, 13.333_333);
+
+        for tag in ["meter", "progress"] {
+            let s = ua_style(tag, &[]);
+            assert_eq!(s.display, Display::Inline, "{tag}");
+            assert_eq!(s.display_computed.as_deref(), Some("inline-block"), "{tag}");
+            assert_eq!(
+                s.vertical_align,
+                crate::css::VerticalAlign::Px(-0.2 * 16.0),
+                "{tag}"
+            );
+        }
+
+        for tag in ["th", "td", "tr", "thead", "tbody", "tfoot"] {
+            let s = ua_style(tag, &[]);
+            assert_eq!(s.vertical_align, crate::css::VerticalAlign::Middle, "{tag}");
+        }
+
+        for ty in ["range", "file", "image"] {
+            let s = ua_style("input", &[("type", ty)]);
+            assert_close(s.border_width, 0.0);
+            assert_eq!(s.background, None, "{ty}");
+            assert_eq!(s.padding, edges(0.0, 0.0, 0.0, 0.0), "{ty}");
+        }
+
+        for ty in ["button", "submit", "reset"] {
+            let s = ua_style("input", &[("type", ty)]);
+            assert_eq!(s.text_align, TextAlign::Center, "{ty}");
+        }
     }
 }

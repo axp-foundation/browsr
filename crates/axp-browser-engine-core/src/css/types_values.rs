@@ -34,6 +34,8 @@ pub enum Visibility {
     Visible,
     /// Box occupies layout space but is omitted from painting, hit testing, and projection.
     Hidden,
+    /// Table row, row group, column, or column group is collapsed (`visibility: collapse`).
+    Collapse,
 }
 
 /// CSS `position` scheme.

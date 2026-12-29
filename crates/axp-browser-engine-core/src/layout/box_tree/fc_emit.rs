@@ -261,8 +261,15 @@ pub(super) fn setup_block_children(
     let can_collapse_top = !parent_is_bfc && border[0] == 0.0 && padding[0] == 0.0;
     let can_collapse_stretch_bottom = !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0;
     let can_collapse_bottom = can_collapse_stretch_bottom && explicit_h.is_none();
-    let child_pct_h =
-        explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
+    let child_pct_h = super::float_place::block_child_pct_height(
+        box_id,
+        tree,
+        parent_style,
+        border,
+        padding,
+        explicit_h,
+        space,
+    );
     let child_space = space.for_child(content_w, child_pct_h);
     let hint = tree.html_hint(box_id);
     let is_rtl = parent_style.direction == Some(crate::text_shaping::TextDirection::Rtl);

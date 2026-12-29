@@ -708,6 +708,27 @@ pub(super) fn is_valid_font_variant_ligatures(lower: &str) -> bool {
     true
 }
 
+pub(super) fn is_valid_rotate(lower: &str) -> bool {
+    if lower == "none" {
+        return true;
+    }
+    let parts = super::flex_grid::split_top_level_whitespace(lower);
+    match parts.as_slice() {
+        [ang] => super::background_props_parse::parse_angle_deg(ang).is_some(),
+        [axis, ang] => {
+            matches!(*axis, "x" | "y" | "z")
+                && super::background_props_parse::parse_angle_deg(ang).is_some()
+        }
+        [x, y, z, ang] => {
+            super::units::parse_number(x).is_some()
+                && super::units::parse_number(y).is_some()
+                && super::units::parse_number(z).is_some()
+                && super::background_props_parse::parse_angle_deg(ang).is_some()
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

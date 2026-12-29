@@ -110,6 +110,8 @@ pub(super) fn inherit_text_decor_props(
         "caret-shape",
         "text-orientation",
         "text-combine-upright",
+        "initial-letters-align",
+        "initial-letters-wrap",
         "line-break",
         "color-interpolation-filters",
     ] {

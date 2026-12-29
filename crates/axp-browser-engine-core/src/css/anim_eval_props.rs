@@ -62,6 +62,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-emphasis-position" => computed_or(s, prop, "over"),
         "text-emphasis-style" => computed_or(s, prop, "none"),
         "text-underline-position" => computed_or(s, prop, "auto"),
+        "alignment-baseline" => computed_or(s, prop, "baseline"),
         "dominant-baseline" => computed_or(s, prop, "auto"),
         "color-interpolation-filters" => computed_or(s, prop, "linearrgb"),
         "z-index" => s
@@ -112,10 +113,10 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
             super::table_props::BorderCollapse::Separate => "separate",
         }
         .to_owned(),
-        "visibility" => if matches!(s.visibility, Visibility::Visible) {
-            "visible"
-        } else {
-            "hidden"
+        "visibility" => match s.visibility {
+            Visibility::Visible => "visible",
+            Visibility::Hidden => "hidden",
+            Visibility::Collapse => "collapse",
         }
         .to_owned(),
         "display" => fmt_display(s.display).to_owned(),
@@ -126,6 +127,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
 
 fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
     let out = match prop {
+        "overlay" => computed_or(s, prop, "none"),
         "object-view-box" => computed_or(s, prop, "none"),
         "font-size-adjust" => computed_or(s, prop, "none"),
         "column-count" => s
@@ -538,11 +540,13 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "object-view-box"
         | "background-image"
         | "text-decoration-line"
-        | "text-emphasis-style" => Some("none"),
+        | "text-emphasis-style"
+        | "overlay" => Some("none"),
         "text-decoration-style" => Some("solid"),
         "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
             Some("auto")
         }
+        "alignment-baseline" => Some("baseline"),
         "color-interpolation-filters" => Some("linearrgb"),
         "text-emphasis-position" => Some("over"),
         "padding"
@@ -770,7 +774,7 @@ pub(super) fn sync_transition_computed_prop(
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
-        "dominant-baseline" | "color-interpolation-filters" => {
+        "alignment-baseline" | "dominant-baseline" | "color-interpolation-filters" | "overlay" => {
             if let Some(v) = if matches!(norm, "initial" | "unset") {
                 initial_kw_value(property)
             } else {

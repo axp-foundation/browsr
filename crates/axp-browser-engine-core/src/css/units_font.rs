@@ -192,6 +192,7 @@ fn format_indent_length(len: super::types::Length) -> String {
 /// Return the CSS initial value for masking or wave properties tracked in `computed_colors`.
 pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
     match property {
+        "alignment-baseline" => Some("baseline"),
         "baseline-shift" | "text-indent" => Some("0px"),
         "color-interpolation-filters" => Some("linearrgb"),
         "flood-color" => Some("rgb(0, 0, 0)"),
@@ -206,6 +207,9 @@ pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
         "mask-position" => Some("0% 0%"),
         "mask-size" => Some("auto"),
         "mask-type" => Some("luminance"),
+        "initial-letters" | "initial-sizing" => Some("normal"),
+        "initial-letters-align" => Some("alphabetic"),
+        "initial-letters-wrap" => Some("none"),
         _ => None,
     }
 }
@@ -247,16 +251,25 @@ pub(super) fn is_wave_computed_non_inherited(property: &str) -> bool {
             | "resize"
             | "user-select"
             | "transform-box"
+            | "alignment-baseline"
             | "baseline-shift"
             | "flood-color"
             | "flood-opacity"
             | "lighting-color"
+            | "initial-letters"
+            | "initial-sizing"
     )
 }
 
 /// Return `true` when `property` is an inherited wave property tracked in `computed_colors`.
 pub(super) fn is_wave_computed_inherited(property: &str) -> bool {
-    matches!(property, "color-interpolation-filters" | "text-indent")
+    matches!(
+        property,
+        "color-interpolation-filters"
+            | "text-indent"
+            | "initial-letters-align"
+            | "initial-letters-wrap"
+    )
 }
 
 /// Apply `baseline-shift`, `text-indent`, and filter-effects properties into `computed_colors`.

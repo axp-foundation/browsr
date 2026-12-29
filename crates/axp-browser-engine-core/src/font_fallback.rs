@@ -393,7 +393,14 @@ fn is_cjk_char(ch: char) -> bool {
 }
 
 fn is_arabic_char(ch: char) -> bool {
-    matches!(ch, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}')
+    matches!(
+        ch,
+        '\u{0600}'..='\u{06FF}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{08A0}'..='\u{08FF}'
+            | '\u{FB50}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+    )
 }
 
 fn is_thai_char(ch: char) -> bool {
@@ -542,5 +549,34 @@ mod tests {
         assert_eq!(cjk[0].family, "DroidSansFallbackFull");
         let tamil = fb.fallback_chain(Some("sans-serif"), 400, false, 'த');
         assert_eq!(tamil[0].family, "Noto Sans Tamil");
+    }
+
+    #[test]
+    fn is_arabic_char_recognizes_presentation_forms() {
+        for ch in ['\u{FEE3}', '\u{FEE0}', '\u{FEF4}', '\u{FEB4}', '\u{FE8E}'] {
+            assert!(
+                is_arabic_char(ch),
+                "expected Arabic Presentation Form {ch:?} (U+{:04X}) to match",
+                ch as u32
+            );
+        }
+        let fb = SystemFontFallback::from_entries(vec![
+            SystemFontEntry {
+                family: "DejaVu Sans".to_owned(),
+                path: PathBuf::from("/usr/share/fonts/DejaVuSans.ttf"),
+                weight: 400,
+                italic: false,
+                generic: Some(GenericFontFamily::SansSerif),
+            },
+            SystemFontEntry {
+                family: "Noto Naskh Arabic".to_owned(),
+                path: PathBuf::from("/usr/share/fonts/NotoNaskhArabic-Regular.ttf"),
+                weight: 400,
+                italic: false,
+                generic: Some(GenericFontFamily::SansSerif),
+            },
+        ]);
+        let chain = fb.fallback_chain(Some("sans-serif"), 400, false, '\u{FEE3}');
+        assert_eq!(chain[0].family, "Noto Naskh Arabic");
     }
 }

@@ -347,19 +347,9 @@ fn measure_grid_intrinsic_width(
         return 0.0;
     }
     if explicit_cols.is_empty() {
-        let mut acc = 0.0f32;
-        for &cid in &in_flow {
-            let cw = child_outer_intrinsic_width(tree, cid, styles, space, fonts, memo);
-            if style.grid_auto_flow.column {
-                acc += cw;
-            } else {
-                acc = acc.max(cw);
-            }
-        }
-        if style.grid_auto_flow.column && in_flow.len() > 1 {
-            acc += gap * (in_flow.len() - 1) as f32;
-        }
-        return acc;
+        return measure_implicit_grid_intrinsic_width(
+            tree, &in_flow, style, styles, space, fonts, memo,
+        );
     }
 
     let num_cols = explicit_cols.len();
@@ -410,6 +400,45 @@ fn measure_grid_intrinsic_width(
     }
     let total_tracks: f32 = col_w.iter().sum();
     total_tracks + gap * num_cols.saturating_sub(1) as f32
+}
+
+fn measure_implicit_grid_intrinsic_width(
+    tree: &BoxTree,
+    in_flow: &[BoxId],
+    style: &ComputedStyle,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+) -> f32 {
+    let gap = finite_nonneg(style.column_gap);
+    let auto_cols = style.grid_auto_columns.as_slice();
+    let is_min = space.sizing_mode == SizingMode::MinContent;
+    let mut acc = 0.0f32;
+    for (i, &cid) in in_flow.iter().enumerate() {
+        let cw = child_outer_intrinsic_width(tree, cid, styles, space, fonts, memo);
+        let track = if auto_cols.is_empty() {
+            GridTrack::Auto
+        } else if style.grid_auto_flow.column {
+            auto_cols[i % auto_cols.len()]
+        } else {
+            auto_cols[0]
+        };
+        let track_w = if is_fixed_track_bound(track, is_min) {
+            track_intrinsic_px(track, is_min)
+        } else {
+            cw.max(track_intrinsic_px(track, is_min))
+        };
+        if style.grid_auto_flow.column {
+            acc += track_w;
+        } else {
+            acc = acc.max(track_w);
+        }
+    }
+    if style.grid_auto_flow.column && in_flow.len() > 1 {
+        acc += gap * (in_flow.len() - 1) as f32;
+    }
+    acc
 }
 
 fn is_fixed_track_bound(track: GridTrack, is_min: bool) -> bool {

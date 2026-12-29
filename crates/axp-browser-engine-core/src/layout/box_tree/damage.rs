@@ -80,6 +80,31 @@ fn layout_fields_differ(old: &ComputedStyle, new: &ComputedStyle) -> bool {
         || flex_grid_fields_differ(old, new)
         || rare_fields_differ(old, new)
         || fixed_cb_effect_differs(old, new)
+        || calc_size_colors_differ(old, new)
+}
+
+fn calc_size_colors_differ(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    const KEYS: &[&str] = &[
+        "width",
+        "height",
+        "min-width",
+        "max-width",
+        "min-height",
+        "max-height",
+        "inline-size",
+        "block-size",
+        "min-inline-size",
+        "max-inline-size",
+        "min-block-size",
+        "max-block-size",
+    ];
+    let old_m = old.computed_colors.as_deref();
+    let new_m = new.computed_colors.as_deref();
+    if old_m.is_none() && new_m.is_none() {
+        return false;
+    }
+    KEYS.iter()
+        .any(|k| old_m.and_then(|m| m.get(*k)) != new_m.and_then(|m| m.get(*k)))
 }
 
 fn fixed_cb_effect_differs(old: &ComputedStyle, new: &ComputedStyle) -> bool {
