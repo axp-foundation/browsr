@@ -180,6 +180,7 @@ pub use keyframes_interp::{
 };
 pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
+pub(crate) use presentation::{parse_font_weight_range, parse_single_font_weight};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
 };
