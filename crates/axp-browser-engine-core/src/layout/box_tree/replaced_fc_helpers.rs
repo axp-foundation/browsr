@@ -340,7 +340,11 @@ pub(super) fn resolve_stretch_or_limit(
         );
     }
     let base = match len {
-        Length::Percent(_) | Length::Calc { .. } | Length::Math(_) => base_opt?,
+        Length::Percent(_) | Length::Calc { .. } | Length::Math(_) => match base_opt {
+            Some(b) => b,
+            None if horizontal && bit == 1 && space.sizing_mode == SizingMode::MinContent => 0.0,
+            None => return None,
+        },
         _ => 0.0,
     };
     let bp = if horizontal {
