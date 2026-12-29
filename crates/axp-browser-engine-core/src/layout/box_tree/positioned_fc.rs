@@ -308,35 +308,21 @@ pub(super) fn layout_out_of_flow_box(
         memo,
     );
 
-    let is_flex_cb = matches!(cb_style.display, crate::css::Display::Flex)
+    let is_flex_cb = cb_style.display == crate::css::Display::Flex
         || cb_style.display_computed.as_deref() == Some("inline-flex");
+    let (ax, ay) = (
+        resolve_axis_align(align_x, cb_style, style, true)
+            .map(|(p, _)| (p, align_x.safe, abspos_axis_reversed(cb_style, true))),
+        resolve_axis_align(align_y, cb_style, style, false)
+            .map(|(p, _)| (p, align_y.safe, abspos_axis_reversed(cb_style, false))),
+    );
     let x = solve_axis_position(
-        cb_origin_x,
-        cb_w,
-        frag.width,
-        left,
-        right,
-        edges.margin[3],
-        edges.margin[1],
-        style.margin_auto.left,
-        style.margin_auto.right,
-        entry.static_x,
-        resolve_axis_align(align_x, cb_style, style, true),
-        !is_flex_cb,
+        cb_origin_x, cb_w, frag.width, left, right, edges.margin[3], edges.margin[1],
+        style.margin_auto.left, style.margin_auto.right, entry.static_x, ax, !is_flex_cb,
     );
     let y = solve_axis_position(
-        cb_origin_y,
-        cb_h,
-        frag.height,
-        top,
-        bottom,
-        edges.margin[0],
-        edges.margin[2],
-        style.margin_auto.top,
-        style.margin_auto.bottom,
-        entry.static_y,
-        resolve_axis_align(align_y, cb_style, style, false),
-        !is_flex_cb,
+        cb_origin_y, cb_h, frag.height, top, bottom, edges.margin[0], edges.margin[2],
+        style.margin_auto.top, style.margin_auto.bottom, entry.static_y, ay, !is_flex_cb,
     );
 
     PlacedChild {
@@ -382,9 +368,25 @@ fn abspos_axis_alignment(style: &ComputedStyle, cb_style: &ComputedStyle, is_x: 
     }
 }
 
+fn abspos_axis_reversed(style: &ComputedStyle, is_x: bool) -> bool {
+    let wm = style.writing_mode;
+    let is_rtl = style.direction == Some(TextDirection::Rtl);
+    if is_x {
+        if wm.is_vertical() {
+            wm.is_block_rtl()
+        } else {
+            is_rtl
+        }
+    } else if wm.is_vertical() {
+        wm.is_inline_reversed() != is_rtl
+    } else {
+        false
+    }
+}
+
 fn should_stretch_axis(alignment: Alignment, is_replaced: bool) -> bool {
     if is_replaced {
-        return true;
+        return alignment.keyword == AlignKeyword::Stretch;
     }
     matches!(
         alignment.keyword,
@@ -480,17 +482,21 @@ fn abspos_stretch_axis_base(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn align_in_span(
+    cb_origin: f32,
+    cb_size: f32,
     origin: f32,
     span: f32,
     size: f32,
     m0: f32,
     m1: f32,
     phys: PhysicalAlign,
-    safe: bool,
+    overflow_safe: Option<bool>,
+    cb_rev: bool,
 ) -> f32 {
     let free = span - m0 - m1 - size;
-    if safe && free < 0.0 {
+    if overflow_safe == Some(true) && free < 0.0 {
         return origin + m0;
     }
     let off = match phys {
@@ -498,7 +504,28 @@ fn align_in_span(
         PhysicalAlign::Center => free * 0.5,
         PhysicalAlign::End => free,
     };
-    origin + m0 + off
+    let mut m_pos = origin + off;
+    if overflow_safe.is_none() {
+        let total = m0 + size + m1;
+        let limit_start = cb_origin.min(origin);
+        let limit_end = (cb_origin + cb_size).max(origin + span);
+        if !cb_rev {
+            if m_pos + total > limit_end {
+                m_pos = limit_end - total;
+            }
+            if m_pos < limit_start {
+                m_pos = limit_start;
+            }
+        } else {
+            if m_pos < limit_start {
+                m_pos = limit_start;
+            }
+            if m_pos + total > limit_end {
+                m_pos = limit_end - total;
+            }
+        }
+    }
+    m_pos + m0
 }
 
 /// Solve one axis of the CSS 2.1 §10.3.7 / §10.6.4 and CSS Box Alignment §4.2/§5.2 equation.
@@ -514,7 +541,7 @@ fn solve_axis_position(
     auto_start: bool,
     auto_end: bool,
     static_pos: f32,
-    align: Option<(PhysicalAlign, bool)>,
+    align: Option<(PhysicalAlign, Option<bool>, bool)>,
     align_static: bool,
 ) -> f32 {
     match (start, end) {
@@ -526,15 +553,18 @@ fn solve_axis_position(
                 cb_origin + cb_size - e - margin_end - border_box_size
             } else if auto_end {
                 cb_origin + s + margin_start
-            } else if let Some((phys, safe)) = align {
+            } else if let Some((phys, overflow_safe, cb_rev)) = align {
                 align_in_span(
+                    cb_origin,
+                    cb_size,
                     cb_origin + s,
                     cb_size - s - e,
                     border_box_size,
                     margin_start,
                     margin_end,
                     phys,
-                    safe,
+                    overflow_safe,
+                    cb_rev,
                 )
             } else {
                 cb_origin + s + margin_start
@@ -543,14 +573,17 @@ fn solve_axis_position(
         (Some(s), None) => cb_origin + s + margin_start,
         (None, Some(e)) => cb_origin + cb_size - e - margin_end - border_box_size,
         (None, None) if align_static && !auto_start && !auto_end => match align {
-            Some((phys, safe)) => align_in_span(
+            Some((phys, overflow_safe, cb_rev)) => align_in_span(
+                cb_origin,
+                cb_size,
                 cb_origin,
                 cb_size,
                 border_box_size,
                 margin_start,
                 margin_end,
                 phys,
-                safe,
+                overflow_safe,
+                cb_rev,
             ),
             None => static_pos + margin_start,
         },
@@ -907,7 +940,8 @@ mod tests {
         let solve = |self_style: &ComputedStyle, kw: AlignKeyword| {
             let align = Alignment::new(kw);
             assert!(!should_stretch_axis(align, false));
-            let resolved = resolve_axis_align(align, &cb, self_style, false);
+            let resolved = resolve_axis_align(align, &cb, self_style, false)
+                .map(|(p, _)| (p, align.safe, abspos_axis_reversed(&cb, false)));
             solve_axis_position(
                 0.0,
                 40.0,
@@ -949,7 +983,8 @@ mod tests {
             let mut s = self_style.clone();
             s.align_self = Alignment::new(kw);
             let align = abspos_axis_alignment(&s, &cb, true);
-            let resolved = resolve_axis_align(align, &cb, &s, true);
+            let resolved = resolve_axis_align(align, &cb, &s, true)
+                .map(|(p, _)| (p, align.safe, abspos_axis_reversed(&cb, true)));
             solve_axis_position(
                 0.0,
                 40.0,
@@ -987,7 +1022,8 @@ mod tests {
             let mut s = self_style.clone();
             s.justify_self = Alignment::new(kw);
             let align = abspos_axis_alignment(&s, &cb, false);
-            let resolved = resolve_axis_align(align, &cb, &s, false);
+            let resolved = resolve_axis_align(align, &cb, &s, false)
+                .map(|(p, _)| (p, align.safe, abspos_axis_reversed(&cb, false)));
             solve_axis_position(
                 0.0,
                 40.0,
@@ -1017,5 +1053,64 @@ mod tests {
         assert_eq!(solve(&child_rtl, AlignKeyword::SelfEnd), 0.0);
         assert_eq!(solve(&child_rtl, AlignKeyword::Left), 0.0);
         assert_eq!(solve(&child_rtl, AlignKeyword::Right), 20.0);
+    }
+
+    #[test]
+    fn abspos_default_overflow_clamps_to_imcb_union_cb() {
+        let solve = |s: f32, e: f32, size: f32, cb_rev: bool| {
+            solve_axis_position(
+                0.0,
+                100.0,
+                size,
+                Some(s),
+                Some(e),
+                0.0,
+                0.0,
+                false,
+                false,
+                0.0,
+                Some((PhysicalAlign::Center, None, cb_rev)),
+                true,
+            )
+        };
+        // Normal axis (e.g. htb-ltr block axis, vrl-ltr inline axis).
+        assert_eq!(solve(20.0, 10.0, 20.0, false), 45.0);
+        assert_eq!(solve(20.0, 10.0, 80.0, false), 15.0);
+        assert_eq!(solve(20.0, 10.0, 95.0, false), 5.0);
+        assert_eq!(solve(20.0, 10.0, 120.0, false), 0.0);
+        assert_eq!(solve(-20.0, -10.0, 20.0, false), 35.0);
+        assert_eq!(solve(-20.0, -10.0, 120.0, false), -15.0);
+        assert_eq!(solve(-20.0, -10.0, 160.0, false), -20.0);
+        // Reversed axis (e.g. htb-rtl inline axis, vrl-ltr block axis).
+        assert_eq!(solve(10.0, 20.0, 95.0, true), 0.0);
+        assert_eq!(solve(10.0, 20.0, 120.0, true), -20.0);
+        assert_eq!(solve(-10.0, -20.0, 160.0, true), -40.0);
+    }
+
+    #[test]
+    fn abspos_replaced_canvas_respects_stretch_vs_start() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div style="position:relative;width:60px;height:60px;border:4px solid black">
+                <canvas id="c_ss" width="10" height="10" style="position:absolute;inset:5px 10px 5px 10px;justify-self:start;align-self:start"></canvas>
+                <canvas id="c_xs" width="10" height="10" style="position:absolute;inset:5px 10px 5px 10px;justify-self:stretch;align-self:start"></canvas>
+                <canvas id="c_sx" width="10" height="10" style="position:absolute;inset:5px 10px 5px 10px;justify-self:start;align-self:stretch"></canvas>
+                <canvas id="c_xx" width="10" height="10" style="position:absolute;inset:5px 10px 5px 10px;justify-self:stretch;align-self:stretch"></canvas>
+            </div>
+        </body></html>"#;
+        let (dom, layout) = layout_html(html);
+        for (id, ew, eh) in [
+            ("c_ss", 10.0, 10.0),
+            ("c_xs", 40.0, 40.0),
+            ("c_sx", 50.0, 50.0),
+            ("c_xx", 40.0, 50.0),
+        ] {
+            let b = layout.get(slot_by_id(&dom, id)).unwrap().bounds;
+            assert!(
+                (b.width - ew).abs() < 0.25 && (b.height - eh).abs() < 0.25,
+                "{id}: got ({}, {}), expected ({ew}, {eh})",
+                b.width,
+                b.height
+            );
+        }
     }
 }
