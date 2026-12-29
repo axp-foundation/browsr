@@ -18,7 +18,7 @@ use super::positioned_fc::{
     OutOfFlowEntry, is_abs_containing_block, layout_out_of_flow_box, padding_box_rect,
     shift_oof_entries,
 };
-use super::replaced_fc::apply_aspect_ratio_to_block;
+use super::replaced_fc::{apply_aspect_ratio_to_block, has_aspect_ratio_auto_min_axis};
 pub use super::sizing::FontContext;
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
 use super::sizing::{resolve_content_width, resolve_explicit_height, style_calc_size_raw};
@@ -247,8 +247,22 @@ fn resolve_block_dimensions(
         _ if style_calc_size_raw(style, false).is_some() => None,
         _ => resolve_explicit_height(style, edges, space),
     };
-    let (content_w, explicit_h) =
+    let (mut content_w, explicit_h) =
         apply_aspect_ratio_to_block(raw_content_w, is_auto_w, raw_explicit_h, style, edges);
+    if is_auto_w && raw_explicit_h.is_some() && has_aspect_ratio_auto_min_axis(style, true) {
+        let min_w = super::intrinsic_sizing::measure_intrinsic_width(
+            tree,
+            box_id,
+            styles,
+            ConstraintSpace {
+                sizing_mode: super::fc::SizingMode::MinContent,
+                ..space
+            },
+            fonts,
+            memo,
+        );
+        content_w = content_w.max(min_w);
+    }
     (content_w, is_auto_w, explicit_h, content_w + edges.h_bp())
 }
 
@@ -304,6 +318,10 @@ pub(super) fn layout_block_box_inner_cached(
     let (content_w, is_auto_w, explicit_h, border_box_w) = resolve_block_dimensions(
         tree, box_id, style, edges, styles, space, fonts, known_size, memo,
     );
+    let ratio_auto_min_h = explicit_h.is_some()
+        && known_size.and_then(|(_, kh)| kh).is_none()
+        && style.height == crate::css::Length::Auto
+        && has_aspect_ratio_auto_min_axis(style, false);
     let mut local_oof = Vec::new();
     let (mut frag, grid_info) = dispatch_container_layout(
         tree,
@@ -316,6 +334,7 @@ pub(super) fn layout_block_box_inner_cached(
         border_box_w,
         is_auto_w,
         explicit_h,
+        ratio_auto_min_h,
         styles,
         space,
         parent_floats,
@@ -364,6 +383,7 @@ fn dispatch_container_layout(
     border_box_w: f32,
     is_auto_w: bool,
     explicit_h: Option<f32>,
+    ratio_auto_min_h: bool,
     styles: &StyleMap,
     space: ConstraintSpace,
     parent_floats: &mut FloatSpace,
@@ -418,6 +438,7 @@ fn dispatch_container_layout(
                 border_box_w,
                 is_auto_w,
                 explicit_h,
+                ratio_auto_min_h,
                 styles,
                 space,
                 parent_floats,
@@ -536,6 +557,7 @@ fn layout_bfc_or_inline_fragment(
     mut border_box_w: f32,
     is_auto_w: bool,
     explicit_h: Option<f32>,
+    ratio_auto_min_h: bool,
     styles: &StyleMap,
     space: ConstraintSpace,
     parent_floats: &mut FloatSpace,
@@ -588,13 +610,18 @@ fn layout_bfc_or_inline_fragment(
             memo,
         )
     };
+    let effective_explicit_h = if ratio_auto_min_h {
+        explicit_h.map(|h| h.max(out.content_h))
+    } else {
+        explicit_h
+    };
     super::fc_emit::finalize_block_fragment(
         tree,
         box_id,
         style,
         edges,
         border_box_w,
-        explicit_h,
+        effective_explicit_h,
         space,
         is_effective_bfc,
         has_align_content,
@@ -920,5 +947,33 @@ mod tests {
         let body_box = layout.get(slot_by_tag(&dom, "body")).unwrap();
         assert!((body_box.bounds.height - 100.0).abs() < 0.1);
         assert!((html_box.bounds.height - body_box.bounds.height).abs() < 0.1);
+    }
+
+    #[test]
+    fn aspect_ratio_auto_min_size_respects_single_axis_scroll_container() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div id="ix" style="display:inline-block;aspect-ratio:1/1;width:auto;height:100px;overflow-x:hidden;overflow-y:clip;">
+                <div style="width:200px;height:200px;"></div>
+            </div>
+            <div id="iy" style="display:inline-block;aspect-ratio:1/1;width:auto;height:100px;overflow-x:clip;overflow-y:hidden;">
+                <div style="width:200px;height:200px;"></div>
+            </div>
+            <div id="by" style="aspect-ratio:1/1;width:100px;height:auto;overflow-x:clip;overflow-y:hidden;">
+                <div style="width:200px;height:200px;"></div>
+            </div>
+            <div id="bx" style="aspect-ratio:1/1;width:100px;height:auto;overflow-x:hidden;overflow-y:clip;">
+                <div style="width:200px;height:200px;"></div>
+            </div>
+        </body></html>"#;
+        let (dom, layout) = layout_html(html);
+        let b = |id: &str| layout.get(slot_by_id(&dom, id)).unwrap().bounds;
+        assert!((b("ix").width - 100.0).abs() < 0.1);
+        assert!((b("ix").height - 100.0).abs() < 0.1);
+        assert!((b("iy").width - 200.0).abs() < 0.1);
+        assert!((b("iy").height - 100.0).abs() < 0.1);
+        assert!((b("by").width - 100.0).abs() < 0.1);
+        assert!((b("by").height - 100.0).abs() < 0.1);
+        assert!((b("bx").width - 100.0).abs() < 0.1);
+        assert!((b("bx").height - 200.0).abs() < 0.1);
     }
 }

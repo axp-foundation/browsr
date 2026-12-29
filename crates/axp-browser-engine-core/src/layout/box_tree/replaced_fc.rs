@@ -90,6 +90,28 @@ pub(super) fn apply_aspect_ratio_to_block(
     }
 }
 
+/// Return whether a non-replaced box with a valid `aspect-ratio` uses automatic minimum sizing
+/// on the given axis (`is_horizontal = true` for width, `false` for height) per CSS Sizing 4 §4.2.
+#[must_use]
+pub(super) fn has_aspect_ratio_auto_min_axis(style: &ComputedStyle, is_horizontal: bool) -> bool {
+    let Some(ar) = style.aspect_ratio else {
+        return false;
+    };
+    if !ar.ratio.is_finite() || ar.ratio <= 0.0 {
+        return false;
+    }
+    let (min_len, overflow) = if is_horizontal {
+        (style.min_width, style.overflow_x)
+    } else {
+        (style.min_height, style.overflow_y)
+    };
+    min_len == crate::css::Length::Auto
+        && matches!(
+            overflow,
+            crate::css::Overflow::Visible | crate::css::Overflow::Clip
+        )
+}
+
 /// Lay out a replaced or form-control box (`BoxKind::Replaced`).
 ///
 /// CSS `width` and `height` always override intrinsic dimensions (including SVG `viewBox`).
@@ -454,6 +476,8 @@ fn intrinsic_size_from_meta(
         Some(ar) if !ar.auto && ar.ratio.is_finite() && ar.ratio > 0.0 => Some(ar.ratio),
         Some(ar) if ar.auto => m.natural_ratio.or(Some(ar.ratio)),
         _ if has_no_intrinsic_ratio => None,
+        // Unloaded `<video>` falls back to 300x150 default size without an intrinsic aspect ratio.
+        _ if m.kind == ReplacedKind::Video => m.natural_ratio,
         _ => m.natural_ratio.or_else(|| {
             let (w, h) = (nat_w?, nat_h?);
             let r = w / h;
@@ -680,5 +704,25 @@ mod tests {
         let bw = layout.get(bw_slot).expect("bw box").bounds;
         assert_eq!(bh.height, 45.0);
         assert_eq!(bw.width, 45.0);
+    }
+
+    #[test]
+    fn unloaded_video_fallback_size_has_no_aspect_ratio() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div id="w1" style="float:left;clear:both;"><video></video></div>
+            <div id="w2" style="float:left;clear:both;"><video style="height:100px"></video></div>
+            <div id="w3" style="float:left;clear:both;"><video style="max-height:50px"></video></div>
+            <div id="w4" style="float:left;clear:both;"><video style="min-height:200px"></video></div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        for id in ["w1", "w2", "w3", "w4"] {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("wrapper");
+            let w = layout.get(slot).expect("wrapper box").bounds.width;
+            assert!((w - 300.0).abs() < 0.1, "{id}: expected 300, got {w}");
+        }
     }
 }
