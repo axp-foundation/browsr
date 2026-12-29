@@ -182,4 +182,61 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         let status = self.commands().sync_status().ok()?;
         serde_json::to_value(status).ok()
     }
+
+    /// Return the authoritative owning window identifier for chrome layout.
+    #[must_use]
+    pub fn ui_window_id(&self) -> u64 {
+        self.with_ui_state(|ui| ui.window_id()).unwrap_or(1)
+    }
+
+    /// Update the authoritative owning window identifier for chrome layout.
+    pub fn set_ui_window_id(&self, window_id: u64) {
+        let _ = self.with_ui_state(|ui| ui.set_window_id(window_id));
+    }
+
+    /// Return the authoritative HiDPI display scale factor for chrome layout and masking.
+    #[must_use]
+    pub fn ui_scale(&self) -> f32 {
+        self.with_ui_state(|ui| ui.scale()).unwrap_or(1.0)
+    }
+
+    /// Update the authoritative HiDPI display scale factor (clamped to `0.5..=4.0`).
+    pub fn set_ui_scale(&self, scale: f32) {
+        let _ = self.with_ui_state(|ui| ui.set_scale(scale));
+    }
+
+    /// Return a clone of the canonical split-pane layout tree for the active workspace, if any.
+    #[must_use]
+    pub fn ui_split_tree(&self) -> Option<browsr_ui::SplitNode> {
+        self.with_ui_state(|ui| ui.split_tree().cloned())
+            .ok()
+            .flatten()
+    }
+
+    /// Update the canonical split-pane layout tree for the active workspace.
+    pub fn set_ui_split_tree(&self, tree: Option<browsr_ui::SplitNode>) {
+        let _ = self.with_ui_state(|ui| ui.set_split_tree(tree));
+    }
+
+    /// Return the authoritative DevTools dock placement.
+    #[must_use]
+    pub fn ui_devtools_dock(&self) -> browsr_ui::DevToolsDock {
+        self.with_ui_state(|ui| ui.devtools_dock())
+            .unwrap_or_default()
+    }
+
+    /// Update the authoritative DevTools dock placement.
+    pub fn set_ui_devtools_dock(&self, dock: browsr_ui::DevToolsDock) {
+        let _ = self.with_ui_state(|ui| ui.set_devtools_dock(dock));
+    }
+
+    /// Update the profile list displayed in the profile switcher popover.
+    pub fn set_ui_profile_rows(&self, rows: Vec<browsr_ui::ProfileRowInput>) {
+        let _ = self.with_ui_state(|ui| ui.set_profile_rows(rows));
+    }
+
+    /// Update the profile switcher scroll offset.
+    pub fn set_ui_profile_scroll_offset(&self, offset: usize) {
+        let _ = self.with_ui_state(|ui| ui.set_profile_scroll_offset(offset));
+    }
 }

@@ -1,18 +1,20 @@
 //! Chrome and full-window surface capture helper for `browser.capture`.
 
 use axp_core::Error as AxpError;
-use browsr_compositor::{CompositorFrameInput, WebPaneSurface, composite_frame};
+use browsr_compositor::{
+    CompositorFrameInput, WebPaneSurface, composite_frame_scaled, sensitive_masks_to_present,
+};
 use browsr_present::{
     CaptureBarrier, DamageRect, MAX_CANVAS_DIM, mask_rgba_for_agent, validate_canvas_budget,
 };
-use browsr_ui::{build_chrome_control_tree, compute_chrome_layout};
+use browsr_ui::compute_frame_scene;
 
 use crate::adapter::EngineAdapter;
 use crate::server::options::ChromeFrameRenderRequest;
 use crate::server::provider::capture::{CapturedSurface, capture_masked_tab_rgba};
 use crate::server::provider::schemas::map_host_err;
 use crate::server::state::{BrowserServerState, TabRecord};
-use crate::server::ui_state::{strip_url_credentials, ui_sensitive_rects_to_present};
+use crate::server::ui_state::strip_url_credentials;
 
 const LIGHT_CANVAS_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 const DARK_CANVAS_BG: [u8; 4] = [0x0F, 0x16, 0x1D, 0xFF];
@@ -20,6 +22,23 @@ const DARK_CANVAS_BG: [u8; 4] = [0x0F, 0x16, 0x1D, 0xFF];
 fn exec_failed(err: impl std::fmt::Display) -> AxpError {
     AxpError::ExecutionFailed {
         reason: err.to_string(),
+    }
+}
+
+fn enrich_layout_input_tabs<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    layout_input: &mut browsr_ui::LayoutInput,
+) {
+    for tab_item in &mut layout_input.tabs {
+        if let Some((snap, _)) = state.get_devtools_snapshot(tab_item.tab_id) {
+            let title = snap.title.trim();
+            if !title.is_empty() {
+                tab_item.title = strip_url_credentials(title);
+            }
+        }
+        if !state.show_agent_takeover_banner() {
+            tab_item.agent_active = false;
+        }
     }
 }
 
@@ -39,34 +58,31 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
     let live_tabs = state.list_snapshots();
     let active_tab_id = state.active_tab_id(tab.window_id).or(Some(tab.tab_id));
     let active = state.active_tab_view(active_tab_id);
-    let (mut layout_input, ui_viewport, page_size) = state
+    let (mut layout_input, ui_viewport, page_size, view_epoch) = state
         .with_ui_state(|ui| {
             (
                 ui.layout_input_with_tabs(&live_tabs, active),
                 ui.viewport(),
                 ui.page_size(),
+                ui.view_epoch(),
             )
         })
         .map_err(map_host_err)?;
 
-    for tab_item in &mut layout_input.tabs {
-        if let Some((snap, _)) = state.get_devtools_snapshot(tab_item.tab_id) {
-            let title = snap.title.trim();
-            if !title.is_empty() {
-                tab_item.title = strip_url_credentials(title);
-            }
-        }
-        if !state.show_agent_takeover_banner() {
-            tab_item.agent_active = false;
-        }
-    }
+    enrich_layout_input_tabs(state, &mut layout_input);
 
     let has_shell_renderer = state.chrome_frame_renderer().is_some();
     let (win_w, win_h, logical_w, logical_h, chrome_scale) =
         resolve_capture_dimensions(ui_viewport, explicit_size, scale, has_shell_renderer);
     let expected_bytes = validate_canvas_budget(win_w, win_h).map_err(exec_failed)?;
-    let layout = compute_chrome_layout(&layout_input, logical_w, logical_h);
-    let controls = build_chrome_control_tree(&layout, &layout_input);
+    let scene = compute_frame_scene(
+        &layout_input,
+        logical_w,
+        logical_h,
+        chrome_scale,
+        view_epoch,
+    );
+    let layout = &scene.layout;
 
     let (content_x, content_y, pane_w, pane_h) = if layout.content.is_non_empty() {
         scale_content_rect(layout.content, chrome_scale, win_w, win_h)
@@ -122,6 +138,7 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
         win_w,
         win_h,
         chrome_scale,
+        view_epoch,
         include_web_pane,
         expected_bytes,
         &layout_input,
@@ -132,7 +149,7 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
     // mask_rgba_for_agent BEFORE any crop, downscale, digest, or PNG encode
     // whenever chrome sensitive-rect redaction is enabled (all agent sessions).
     if state.redact_chrome_sensitive_rects() {
-        let chrome_sensitive_rects = ui_sensitive_rects_to_present(&controls, chrome_scale);
+        let chrome_sensitive_rects = sensitive_masks_to_present(&scene.sensitive_masks);
         redacted += mask_rgba_for_agent(win_w, win_h, &mut rgba, &chrome_sensitive_rects)
             .map_err(exec_failed)?;
     }
@@ -216,6 +233,7 @@ fn render_chrome_pixels<A: EngineAdapter + 'static>(
     win_w: u32,
     win_h: u32,
     scale: f32,
+    view_epoch: u64,
     include_web_pane: bool,
     expected_bytes: u64,
     layout_input: &browsr_ui::LayoutInput,
@@ -256,14 +274,18 @@ fn render_chrome_pixels<A: EngineAdapter + 'static>(
             }]
         })
         .unwrap_or_default();
-    Ok(composite_frame(&CompositorFrameInput {
-        width: win_w,
-        height: win_h,
-        layout_input,
-        web_panes: &web_panes,
-        overlays: &[],
-        frame_rev: tab.viewport_rev,
-    })
+    Ok(composite_frame_scaled(
+        &CompositorFrameInput {
+            width: win_w,
+            height: win_h,
+            layout_input,
+            web_panes: &web_panes,
+            overlays: &[],
+            frame_rev: tab.viewport_rev,
+        },
+        scale,
+        view_epoch,
+    )
     .map_err(exec_failed)?
     .rgba)
 }

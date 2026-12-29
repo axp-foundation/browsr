@@ -1,15 +1,16 @@
 //! Host-side window-independent UI state holder backed by `browsr-ui`.
 
-use browsr_compositor::{CompositorFrameInput, composite_frame};
+use browsr_compositor::{composite_frame_scene, finalize_agent_capture_scaled};
 use browsr_present::{
     DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH, DamageRect, MAX_ENCODED_CAPTURE_BYTES,
-    SensitiveReason, SensitiveRect, encode_rgba_png, mask_rgba_for_agent,
+    SensitiveReason, SensitiveRect, encode_rgba_png,
 };
 use browsr_proto::ControlOwner;
 use browsr_ui::{
-    ActorOrigin, CommandDispatcher, CommandOutcome, ControlNode, ControlRegistry, DevToolsTab,
-    LayoutInput, ProfileRowInput, TabLayoutItem, UiCommand, UiError, UiSensitiveReason, UiState,
-    build_chrome_control_tree, compute_chrome_layout, opaque_control_id,
+    ActorOrigin, CommandDispatcher, CommandOutcome, ControlNode, ControlRegistry, DevToolsDock,
+    DevToolsTab, LayoutInput, ProfileRowInput, SplitNode, TabLayoutItem, UiCommand, UiError,
+    UiSensitiveReason, UiState, build_chrome_control_tree, compute_chrome_layout,
+    compute_frame_scene, opaque_control_id,
 };
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -26,10 +27,16 @@ pub const DEFAULT_UI_HEIGHT: u32 = 800;
 #[derive(Debug, Clone)]
 pub struct HostUiState {
     ui: UiState,
+    window_id: u64,
     viewport_width: u32,
     viewport_height: u32,
+    scale: f32,
     page_size: (u32, u32),
     page_window: PageWindow,
+    split_tree: Option<SplitNode>,
+    devtools_dock: DevToolsDock,
+    profile_rows: Vec<ProfileRowInput>,
+    profile_scroll_offset: usize,
     attached: bool,
     view_epoch: u64,
     tab_zoom_milli: std::collections::BTreeMap<u64, u32>,
@@ -81,15 +88,77 @@ impl HostUiState {
     pub fn new(viewport_width: u32, viewport_height: u32) -> Self {
         Self {
             ui: UiState::default(),
+            window_id: 1,
             viewport_width,
             viewport_height,
+            scale: 1.0,
             page_size: (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT),
             page_window: PageWindow::default(),
+            split_tree: None,
+            devtools_dock: DevToolsDock::default(),
+            profile_rows: Vec::new(),
+            profile_scroll_offset: 0,
             attached: false,
             view_epoch: 1,
             tab_zoom_milli: std::collections::BTreeMap::new(),
             cached_capture: None,
         }
+    }
+
+    /// Return the authoritative owning window identifier.
+    #[must_use]
+    pub const fn window_id(&self) -> u64 {
+        self.window_id
+    }
+
+    /// Update the authoritative owning window identifier.
+    pub const fn set_window_id(&mut self, window_id: u64) {
+        self.window_id = window_id;
+    }
+
+    /// Return the authoritative HiDPI display scale factor.
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Update the authoritative HiDPI display scale factor (clamped to `0.5..=4.0`).
+    pub fn set_scale(&mut self, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale.clamp(0.5, 4.0);
+        }
+    }
+
+    /// Return the canonical split-pane layout tree for the active workspace, if any.
+    #[must_use]
+    pub const fn split_tree(&self) -> Option<&SplitNode> {
+        self.split_tree.as_ref()
+    }
+
+    /// Update the canonical split-pane layout tree for the active workspace.
+    pub fn set_split_tree(&mut self, tree: Option<SplitNode>) {
+        self.split_tree = tree;
+    }
+
+    /// Return the authoritative DevTools dock placement.
+    #[must_use]
+    pub const fn devtools_dock(&self) -> DevToolsDock {
+        self.devtools_dock
+    }
+
+    /// Update the authoritative DevTools dock placement.
+    pub const fn set_devtools_dock(&mut self, dock: DevToolsDock) {
+        self.devtools_dock = dock;
+    }
+
+    /// Update the profile list displayed in the profile switcher popover.
+    pub fn set_profile_rows(&mut self, rows: Vec<ProfileRowInput>) {
+        self.profile_rows = rows;
+    }
+
+    /// Update the profile switcher scroll offset.
+    pub const fn set_profile_scroll_offset(&mut self, offset: usize) {
+        self.profile_scroll_offset = offset;
     }
 
     /// Update the measured logical viewport dimensions and window attachment flag.
@@ -209,6 +278,7 @@ impl HostUiState {
     ) -> Option<(String, String)> {
         let cache_key = self.ui.revision.rotate_left(21)
             ^ self.view_epoch.rotate_left(7)
+            ^ u64::from(self.scale.to_bits()).rotate_left(13)
             ^ (live_tabs.len() as u64)
             ^ (u64::from(active.can_go_back) << 62)
             ^ (u64::from(active.can_go_forward) << 63);
@@ -220,18 +290,8 @@ impl HostUiState {
 
         let input = self.layout_input_with_tabs(live_tabs, active);
         let (width, height) = self.viewport();
-        let layout = compute_chrome_layout(&input, width, height);
-        let controls = build_chrome_control_tree(&layout, &input);
-
-        let mut composited = composite_frame(&CompositorFrameInput {
-            width,
-            height,
-            layout_input: &input,
-            web_panes: &[],
-            overlays: &[],
-            frame_rev: self.ui.revision,
-        })
-        .ok()?;
+        let scene = compute_frame_scene(&input, width, height, self.scale, self.view_epoch);
+        let composited = composite_frame_scene(&scene, &[], &[], self.ui.revision).ok()?;
 
         let unmasked_png = encode_rgba_png(
             composited.width,
@@ -251,19 +311,14 @@ impl HostUiState {
             )
             .ok()?;
 
-        let sensitive_rects = ui_sensitive_rects_to_present(&controls, 1.0);
-        mask_rgba_for_agent(
+        let max_side = composited.width.max(composited.height).max(1);
+        let encoded = finalize_agent_capture_scaled(
             composited.width,
             composited.height,
-            &mut composited.rgba,
-            &sensitive_rects,
-        )
-        .ok()?;
-
-        let masked_png = encode_rgba_png(
-            composited.width,
-            composited.height,
-            &composited.rgba,
+            composited.rgba,
+            &scene.sensitive_masks,
+            None,
+            max_side,
             MAX_ENCODED_CAPTURE_BYTES,
         )
         .ok()?;
@@ -274,7 +329,7 @@ impl HostUiState {
                     "ui-frame-masked-rev{}-ep{}.png",
                     self.ui.revision, self.view_epoch
                 )),
-                Bytes::from(masked_png),
+                Bytes::from(encoded.png_bytes),
             )
             .ok()?;
 
@@ -311,11 +366,24 @@ impl HostUiState {
         } else {
             active_url.unwrap_or_else(|| strip_url_credentials(&self.ui.omnibox_text))
         };
+        let profile_rows = if self.profile_rows.is_empty() {
+            vec![ProfileRowInput {
+                id: self.ui.active_profile_id.clone(),
+                name: self.ui.active_profile_id.clone(),
+            }]
+        } else {
+            self.profile_rows.clone()
+        };
         LayoutInput {
-            window_id: 1,
+            window_id: self.window_id,
             sidebar_mode: self.ui.sidebar_mode,
             tabs,
+            split_tree: self.split_tree.clone(),
             split_panes: None,
+            spaces: Vec::new(),
+            active_workspace_id: "main".to_owned(),
+            command_palette_open: false,
+            command_palette_entries: 0,
             show_home_button: true,
             can_go_back: active.can_go_back,
             can_go_forward: active.can_go_forward,
@@ -323,12 +391,10 @@ impl HostUiState {
             omnibox_focused: self.ui.omnibox_focused,
             active_profile_name: self.ui.active_profile_id.clone(),
             profile_switcher_open: self.ui.profile_switcher_open,
-            profile_rows: vec![ProfileRowInput {
-                id: self.ui.active_profile_id.clone(),
-                name: self.ui.active_profile_id.clone(),
-            }],
-            profile_scroll_offset: 0,
+            profile_rows,
+            profile_scroll_offset: self.profile_scroll_offset,
             devtools_open: self.ui.devtools_open,
+            devtools_dock: self.devtools_dock,
             devtools_active_tab: self.ui.devtools_active_tab,
             theme_dark: self.ui.theme_dark,
             revision: self.ui.revision,
@@ -358,8 +424,9 @@ impl HostUiState {
     ) -> Value {
         let input = self.layout_input_with_tabs(live_tabs, active);
         let (w, h) = self.viewport();
-        let layout = compute_chrome_layout(&input, w, h);
-        let controls = build_chrome_control_tree(&layout, &input);
+        let scene = compute_frame_scene(&input, w, h, self.scale, self.view_epoch);
+        let layout = scene.layout;
+        let controls = scene.controls;
         let frame_id = format!("frame-ui-rev-{}-ep-{}", self.ui.revision, self.view_epoch);
         let elements: Vec<Value> = controls
             .nodes()
