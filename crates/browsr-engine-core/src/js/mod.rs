@@ -88,6 +88,7 @@ mod frame_promise_tests;
 pub(crate) mod gc_roots;
 mod history;
 mod hit_test_3d;
+mod host_layout_queries;
 mod html_serialize;
 pub(crate) mod http_cache;
 mod idl_core_ctors;
@@ -192,6 +193,7 @@ pub use ecmar_backend::{EcmarEvalReport, JsEngineKind, eval_with_ecmar};
 pub use ecmar_dom::{
     EcmarDomOutcome, MAX_DOM_MUTATIONS, MAX_TEXT_BYTES, execute_dom_script_with_ecmar,
 };
+pub use host_layout_queries::{ComputedStyleSummary, CoordinatorLayoutQueries, HostLayoutQueries};
 pub use http_cache::FetchCacheMode;
 pub(crate) use iframe::{ChildFrameDoc, parse_iframe_sandbox_flags, sandbox_blocks_files};
 pub(crate) use inline_handlers::has_inline_handler;

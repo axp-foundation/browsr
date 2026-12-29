@@ -113,6 +113,7 @@ pub use js::{
     execute_document_scripts_with_modules, execute_dom_script_with_ecmar,
     execute_isolated_content_scripts, has_transient_user_activation, same_origin_or_cors,
 };
+pub use js::{ComputedStyleSummary, CoordinatorLayoutQueries, HostLayoutQueries};
 pub use layout::{
     AvailableSize, BoxId, BoxKind, BoxPaintEffects, BoxTree, CachedBoxTree, CachedFragment,
     ClientMetrics, ConstraintSpace, FloatRect, FloatSide, FloatSpace, FontContext,
