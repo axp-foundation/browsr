@@ -532,6 +532,10 @@ fn apply_ua_element_overrides(tag: &str, slot: &NodeSlot, style: &mut ComputedSt
         style.margin_lengths = [Length::Auto; 4];
         style.overflow_x = Overflow::Auto;
         style.overflow_y = Overflow::Auto;
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("overlay".to_owned(), "auto".to_owned());
     }
 }
 

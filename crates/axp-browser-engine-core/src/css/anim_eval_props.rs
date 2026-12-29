@@ -127,6 +127,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
 
 fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
     let out = match prop {
+        "overlay" => computed_or(s, prop, "none"),
         "object-view-box" => computed_or(s, prop, "none"),
         "font-size-adjust" => computed_or(s, prop, "none"),
         "column-count" => s
@@ -539,7 +540,8 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "object-view-box"
         | "background-image"
         | "text-decoration-line"
-        | "text-emphasis-style" => Some("none"),
+        | "text-emphasis-style"
+        | "overlay" => Some("none"),
         "text-decoration-style" => Some("solid"),
         "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
             Some("auto")
@@ -772,7 +774,7 @@ pub(super) fn sync_transition_computed_prop(
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
-        "alignment-baseline" | "dominant-baseline" | "color-interpolation-filters" => {
+        "alignment-baseline" | "dominant-baseline" | "color-interpolation-filters" | "overlay" => {
             if let Some(v) = if matches!(norm, "initial" | "unset") {
                 initial_kw_value(property)
             } else {

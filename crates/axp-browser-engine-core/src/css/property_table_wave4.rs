@@ -215,6 +215,7 @@ fn validate_wave5_property(name: &str, raw: &str, lower: &str, ctx: &LengthConte
         }
         "offset-rotate" => is_valid_offset_rotate(lower),
         "orphans" | "widows" => lower.parse::<u32>().is_ok_and(|n| n >= 1),
+        "overlay" => matches!(lower, "none" | "auto"),
         "overflow-anchor" => matches!(lower, "auto" | "none"),
         "overflow-wrap" => matches!(lower, "normal" | "break-word" | "anywhere"),
         "resize" => matches!(

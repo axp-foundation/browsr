@@ -116,6 +116,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "text-shadow",
     "visibility",
     "display",
+    "overlay",
 ];
 
 /// Target identity for a tracked CSS transition.
@@ -792,6 +793,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "alignment-baseline"
             | "dominant-baseline"
             | "color-interpolation-filters"
+            | "overlay"
     )
 }
 
