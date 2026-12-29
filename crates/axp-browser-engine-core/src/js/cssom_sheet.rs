@@ -304,7 +304,7 @@ pub(super) fn step_css_quote(quote: &mut Option<char>, escaped: &mut bool, ch: c
 }
 
 /// Normalize CSS Syntax 3 escaped-EOF tokens (`\` at end of value).
-pub(super) fn normalize_escaped_eof(val: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn normalize_escaped_eof(val: &str) -> std::borrow::Cow<'_, str> {
     if !val.ends_with('\\') || val.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0 {
         return std::borrow::Cow::Borrowed(val);
     }
