@@ -1054,6 +1054,7 @@ dependencies = [
 name = "browsr-ipc"
 version = "0.0.0-alpha.1"
 dependencies = [
+ "browsr-proto",
  "libc",
  "rkyv",
  "thiserror 2.0.21",

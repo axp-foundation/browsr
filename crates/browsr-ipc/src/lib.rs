@@ -31,6 +31,8 @@ mod patch_limits;
 mod pixels;
 #[cfg(unix)]
 mod poll;
+mod proto_convert;
+mod proto_convert_media;
 #[cfg(unix)]
 mod scm_rights;
 #[cfg(target_os = "linux")]

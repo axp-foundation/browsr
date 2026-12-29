@@ -16,6 +16,7 @@ bench-cpu-clock = []
 site-replay = []
 
 [dependencies]
+browsr-proto = { workspace = true }
 rkyv = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
