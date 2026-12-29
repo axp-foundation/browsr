@@ -732,3 +732,23 @@ pub(super) fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedSt
             || has_pct_padding);
     needs_layout.then(|| style.clone())
 }
+
+pub(super) fn serialize_for_node(
+    style: &ComputedStyle,
+    custom_props: Option<&crate::css::CustomPropScope>,
+) -> ComputedStyleData {
+    let mut data = super::computed_style_ext::serialize_computed_style(
+        style,
+        super::computed_style_ext::format_length(style.width),
+        super::computed_style_ext::format_length(style.height),
+        custom_props,
+    );
+    if let Some(mc) = style.multicol.as_deref() {
+        let span = mc.column_span.as_str().to_owned();
+        if !data.props.contains_key("column-span") {
+            data.ordered_keys.push("column-span".to_owned());
+        }
+        data.props.insert("column-span".to_owned(), span);
+    }
+    data
+}

@@ -134,7 +134,7 @@ fn ensure_rule_style_handler(vm: &mut Vm) -> EcmaResult<Handle> {
     Ok(handler)
 }
 
-fn strip_important(raw: &str) -> (&str, bool) {
+pub(super) fn strip_important(raw: &str) -> (&str, bool) {
     let t = raw.trim();
     const IMP: &str = "important";
     if let Some(rest_len) = t.len().checked_sub(IMP.len())

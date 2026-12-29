@@ -150,10 +150,22 @@ pub(super) fn get_decl(decls: &str, name: &str) -> String {
     decl_entries(decls)
         .rev()
         .find(|(k, _)| key_eq(k, key))
-        .map_or_else(String::new, |(_, v)| normalize_escaped_eof(v).into_owned())
+        .map_or_else(String::new, |(_, v)| {
+            let val = super::cssom_rule_style::strip_important(v).0;
+            normalize_escaped_eof(val).into_owned()
+        })
 }
 
-pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
+pub(super) fn get_decl_priority(decls: &str, name: &str) -> &'static str {
+    let key = name.trim();
+    decl_entries(decls)
+        .rev()
+        .find(|(k, _)| key_eq(k, key))
+        .filter(|(_, v)| super::cssom_rule_style::strip_important(v).1)
+        .map_or("", |_| "important")
+}
+
+pub(super) fn set_decl(decls: &str, name: &str, value: &str, important: bool) -> Option<String> {
     let (key, val) = (name.trim(), value.trim());
     let ok = if val.is_empty() {
         is_supported_property(key) || is_valid_custom_property_name(key)
@@ -173,7 +185,8 @@ pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
         } else {
             key.to_ascii_lowercase()
         };
-        parts.push(format!("{k}: {val}"));
+        let suffix = if important { " !important" } else { "" };
+        parts.push(format!("{k}: {val}{suffix}"));
     }
     Some(parts.join("; "))
 }
@@ -682,6 +695,7 @@ pub(super) fn write_prop_val_fmt(
     decls: &str,
     name: &str,
     value: &str,
+    important: bool,
 ) -> Option<String> {
     if is_font_face && is_font_face_width_desc(name) {
         return set_font_face_width_decl(decls, value);
@@ -692,9 +706,9 @@ pub(super) fn write_prop_val_fmt(
         } else {
             serialize_font_feature_settings(value)?
         };
-        return set_decl(decls, name, &ser);
+        return set_decl(decls, name, &ser, important);
     }
-    set_decl(decls, name, value)
+    set_decl(decls, name, value, important)
 }
 
 pub(super) fn is_scope_selector(sel: &str) -> bool {
@@ -867,5 +881,33 @@ mod tests {
         assert_eq!(get_decl(r"--foo:1foo\", "--foo"), "1foo\u{FFFD}");
         assert_eq!(get_decl(r"--foo:url(foo\", "--foo"), "url(foo\u{FFFD})");
         assert_eq!(get_decl(r#"--foo:"foo\"#, "--foo"), r#""foo""#);
+    }
+
+    #[test]
+    fn decl_strips_important_and_tracks_priority() {
+        assert_eq!(get_decl("--var2:red!important;", "--var2"), "red");
+        assert_eq!(
+            get_decl_priority("--var2:red!important;", "--var2"),
+            "important"
+        );
+        assert_eq!(get_decl("--var1:red;", "--var1"), "red");
+        assert_eq!(get_decl_priority("--var1:red;", "--var1"), "");
+        assert_eq!(get_decl("color: blue !IMPORTANT;", "color"), "blue");
+        assert_eq!(
+            get_decl_priority("color: blue !IMPORTANT;", "color"),
+            "important"
+        );
+        assert_eq!(
+            set_decl("--var2:red!important;", "--var2", "pink", true).as_deref(),
+            Some("--var2: pink !important")
+        );
+        assert_eq!(
+            set_decl("--var2: pink !important", "--var2", "blue", false).as_deref(),
+            Some("--var2: blue")
+        );
+        assert_eq!(
+            set_decl("--var2: blue", "--var2", "", false).as_deref(),
+            Some("")
+        );
     }
 }

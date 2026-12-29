@@ -28,10 +28,10 @@ use super::cssom_rule_types::{
 };
 pub(super) use super::cssom_rules_fmt::build_css_rule_list_proxy;
 use super::cssom_rules_fmt::{
-    decl_entries, extract_selector_text, format_decl_list, format_rule_css_text, is_media_selector,
-    is_scope_selector, media_condition_from_selector, normalize_nth_selectors, parse_array_index,
-    parse_keyframes_rule, read_prop_val_fmt, selector_for_rule, set_decl, split_body_parts,
-    split_rule_block, strip_nested_blocks, write_prop_val_fmt,
+    decl_entries, extract_selector_text, format_decl_list, format_rule_css_text, get_decl_priority,
+    is_media_selector, is_scope_selector, media_condition_from_selector, normalize_nth_selectors,
+    parse_array_index, parse_keyframes_rule, read_prop_val_fmt, selector_for_rule, set_decl,
+    split_body_parts, split_rule_block, strip_nested_blocks, write_prop_val_fmt,
 };
 use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules};
 
@@ -222,8 +222,14 @@ fn read_prop_val(d: SheetRefData, decls: &str, name: &str) -> String {
     read_prop_val_fmt(d.is_font_face, decls, name)
 }
 
-fn write_prop_val(d: SheetRefData, decls: &str, name: &str, value: &str) -> Option<String> {
-    write_prop_val_fmt(d.is_font_face, decls, name, value)
+fn write_prop_val(
+    d: SheetRefData,
+    decls: &str,
+    name: &str,
+    value: &str,
+    important: bool,
+) -> Option<String> {
+    write_prop_val_fmt(d.is_font_face, decls, name, value, important)
 }
 
 pub(super) fn style_decl_proxy(vm: &mut Vm, d: SheetRefData) -> EcmaResult<Handle> {
@@ -245,16 +251,43 @@ pub(super) fn style_decl_proxy(vm: &mut Vm, d: SheetRefData) -> EcmaResult<Handl
     define_method(
         vm,
         target,
+        "getPropertyPriority",
+        Box::new(|vm, this, args| {
+            let prio = read_ref_data(vm, this)
+                .map(|d| get_decl_priority(&read_rule_decls(vm, d), &arg_str(vm, args, 0)))
+                .unwrap_or("");
+            js_str(vm, prio)
+        }),
+    )?;
+    define_method(
+        vm,
+        target,
         "setProperty",
         Box::new(|vm, this, args| {
-            if let Some(d) = read_ref_data(vm, this)
-                && let Some(next) = write_prop_val(
-                    d,
-                    &read_rule_decls(vm, d),
-                    &arg_str(vm, args, 0),
-                    &arg_str(vm, args, 1),
-                )
-            {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_undef());
+            };
+            let name = arg_str(vm, args, 0);
+            let val = if arg(args, 1).is_null() {
+                String::new()
+            } else {
+                arg_str(vm, args, 1)
+            };
+            let prio_arg = arg(args, 2);
+            let raw_prio = if prio_arg.is_null() || prio_arg.is_undefined() {
+                String::new()
+            } else {
+                arg_str(vm, args, 2)
+            };
+            let prio = raw_prio.trim();
+            let important = if prio.is_empty() {
+                false
+            } else if prio.eq_ignore_ascii_case("important") {
+                true
+            } else {
+                return Ok(js_undef());
+            };
+            if let Some(next) = write_prop_val(d, &read_rule_decls(vm, d), &name, &val, important) {
                 write_rule_decls(vm, d, &next)?;
             }
             Ok(js_undef())
@@ -270,7 +303,7 @@ pub(super) fn style_decl_proxy(vm: &mut Vm, d: SheetRefData) -> EcmaResult<Handl
             };
             let (name, decls) = (arg_str(vm, args, 0), read_rule_decls(vm, d));
             let old = read_prop_val(d, &decls, &name);
-            if let Some(next) = set_decl(&decls, &name, "") {
+            if let Some(next) = set_decl(&decls, &name, "", false) {
                 write_rule_decls(vm, d, &next)?;
             }
             js_str(vm, &old)
@@ -321,7 +354,7 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     let prop = arg_str(vm, args, 1);
     if matches!(
         prop.as_str(),
-        "getPropertyValue" | "setProperty" | "removeProperty" | "item"
+        "getPropertyValue" | "getPropertyPriority" | "setProperty" | "removeProperty" | "item"
     ) {
         return get_prop(vm, tobj, &prop);
     }
@@ -353,9 +386,13 @@ fn style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     let (prop, val) = (arg_str(vm, args, 1), arg_str(vm, args, 2));
     if prop == "cssText" {
         write_rule_decls(vm, d, val.trim())?;
-    } else if let Some(next) =
-        write_prop_val(d, &read_rule_decls(vm, d), &css_prop_kebab(&prop), &val)
-    {
+    } else if let Some(next) = write_prop_val(
+        d,
+        &read_rule_decls(vm, d),
+        &css_prop_kebab(&prop),
+        &val,
+        false,
+    ) {
         write_rule_decls(vm, d, &next)?;
     }
     Ok(js_bool(true))
