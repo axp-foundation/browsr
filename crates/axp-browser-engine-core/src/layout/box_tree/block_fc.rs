@@ -242,10 +242,23 @@ fn resolve_block_dimensions(
     } else {
         resolve_content_width(tree, box_id, style, edges, styles, space, fonts, memo)
     };
+    let is_quirks_cell = tree.quirks_mode()
+        && tree
+            .get(box_id)
+            .is_some_and(|n| n.kind == BoxKind::TableCell);
     let raw_explicit_h = match known_size {
         Some((_, Some(kh))) => Some((kh - edges.v_bp()).max(0.0)),
         _ if style_calc_size_raw(style, false).is_some() => None,
-        _ => resolve_explicit_height(style, edges, space),
+        _ => resolve_explicit_height(style, edges, space).map(|h| {
+            if is_quirks_cell
+                && !style.border_box_sizing
+                && style.height != crate::css::Length::Auto
+            {
+                (h - edges.v_bp()).max(0.0)
+            } else {
+                h
+            }
+        }),
     };
     let (mut content_w, explicit_h) =
         apply_aspect_ratio_to_block(raw_content_w, is_auto_w, raw_explicit_h, style, edges);
@@ -975,5 +988,21 @@ mod tests {
         assert!((b("by").height - 100.0).abs() < 0.1);
         assert!((b("bx").width - 100.0).abs() < 0.1);
         assert!((b("bx").height - 200.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn quirks_mode_table_cell_height_uses_border_box() {
+        let html = concat!(
+            r#"<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN">"#,
+            r#"<html><body style="margin:0">"#,
+            r#"<table id="t" style="border-spacing:8px 8px;table-layout:auto">"#,
+            r#"<tr><td id="c" style="height:100px;padding:20px;box-sizing:content-box">x</td></tr>"#,
+            r#"</table></body></html>"#,
+        );
+        let (dom, layout) = layout_html(html);
+        let t_box = layout.get(slot_by_id(&dom, "t")).unwrap();
+        let c_box = layout.get(slot_by_id(&dom, "c")).unwrap();
+        assert!((c_box.bounds.height - 100.0).abs() < 0.1);
+        assert!((t_box.bounds.height - 116.0).abs() < 0.1);
     }
 }
