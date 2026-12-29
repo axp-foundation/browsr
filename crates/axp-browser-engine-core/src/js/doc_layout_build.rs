@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::doc_layout_fonts::augment_dynamic_font_faces;
 use crate::css::{
     ComputedStyle, IncrementalRestyleOutcome, InteractionState, MediaEnv, PseudoStyleMap, StyleMap,
     compute_pseudo_styles, damage_between, needs_full_restyle, pseudo_styles_box_tree_unchanged,
@@ -506,9 +507,10 @@ fn run_cached_layout(
         .flatten()
         .filter(|ff| !ff.faces().is_empty());
     if let Some(ff) = font_faces {
+        let effective_ff = augment_dynamic_font_faces(&state.dom, state.base_url.as_deref(), ff);
         let resolver = |style: &ComputedStyle, text: &str| {
             let fam = style.font_family.as_deref()?;
-            ff.resolve_family_list_identified_for_text(
+            effective_ff.resolve_family_list_identified_for_text(
                 fam,
                 style.font_weight,
                 style.font_italic,

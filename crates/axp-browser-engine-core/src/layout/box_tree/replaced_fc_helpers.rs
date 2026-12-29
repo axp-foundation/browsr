@@ -7,10 +7,12 @@ use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, flush_deferred_oof};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
+use super::inline_boxes::font_ascent_descent_for_ref;
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, shift_oof_entries};
 use super::replaced_fc::layout_replaced_box;
-use super::tree::{BoxId, BoxTree, TextAreaText};
+use super::tree::{BoxId, BoxTree};
+use crate::layout::tree::InlineRun;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_replaced_with_oof(
@@ -57,6 +59,14 @@ pub(super) fn layout_replaced_with_oof(
     frag
 }
 
+/// Lines of a `<textarea>`, and the baselines of the first and the last one.
+#[derive(Default)]
+pub(super) struct TextAreaLines {
+    pub(super) runs: Vec<InlineRun>,
+    pub(super) first_baseline: Option<f32>,
+    pub(super) last_baseline: Option<f32>,
+}
+
 pub(super) fn build_textarea_inline_runs(
     tree: &BoxTree,
     box_id: BoxId,
@@ -64,29 +74,36 @@ pub(super) fn build_textarea_inline_runs(
     edges: BoxEdgesResolved,
     content_w: f32,
     fonts: FontContext<'_>,
-) -> Vec<crate::layout::tree::InlineRun> {
-    let Some(TextAreaText { text, is_unwrapped }) = tree.textarea_text(box_id) else {
-        return Vec::new();
-    };
-    let Some(dom_slot) = tree.get(box_id).and_then(|n| n.dom_slot) else {
-        return Vec::new();
-    };
-    let keeps_lines =
-        *is_unwrapped || matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap);
+) -> TextAreaLines {
+    let content_w = content_w.max(0.0);
+    let content = tree.textarea_text(box_id);
+    let text = content.map_or("", |content| content.text.as_str());
+    let dom_slot = tree.get(box_id).and_then(|n| n.dom_slot);
+    let keeps_lines = content.is_some_and(|content| content.is_unwrapped)
+        || matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap);
     let is_rtl = style.direction == Some(TextDirection::Rtl);
     let view = f64::from(content_w);
     let left = edges.border[3] + edges.padding[3];
-    let mut y = edges.border[0] + edges.padding[0];
-    let mut runs = Vec::new();
-    fonts.with_font(style, text, |font, _| {
+    let top = edges.border[0] + edges.padding[0];
+    let axes =
+        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let mut out = TextAreaLines::default();
+    let sample = if text.is_empty() { " " } else { text };
+    fonts.with_font(style, sample, |font, _| {
+        let (ascent, descent) = font_ascent_descent_for_ref(font, style.font_size, axes);
         let is_masked = style.webkit_text_security;
         let font = FieldFont::new(font, Some(style), style.font_size, 1.0, is_masked);
+        let line_height = font.line_height as f32;
         let lines = font.lines(text, (!keeps_lines).then_some(view.max(1.0)));
         let last = lines.len().saturating_sub(1);
+        let mut y = top;
         for (index, line) in lines.into_iter().enumerate() {
             let line = &text[line];
             // An empty line at the end scrolls into view too.
-            if !line.is_empty() || index == last {
+            if let Some(slot_index) = dom_slot
+                && content.is_some()
+                && (!line.is_empty() || index == last)
+            {
                 // Spaces at the end of a wrapped line hang over the edge.
                 let width = if keeps_lines {
                     font.width(line)
@@ -98,13 +115,13 @@ pub(super) fn build_textarea_inline_runs(
                 } else {
                     style.text_align.resolve_offset_x(view, width, is_rtl)
                 };
-                runs.push(crate::layout::tree::InlineRun {
-                    slot_index: dom_slot,
+                out.runs.push(InlineRun {
+                    slot_index,
                     text: font.shown(line),
                     x: left + x as f32,
                     y,
                     width: width as f32,
-                    height: font.line_height as f32,
+                    height: line_height,
                     background: None,
                     color: style.color,
                     font_size: style.font_size,
@@ -115,10 +132,22 @@ pub(super) fn build_textarea_inline_runs(
                     text_decoration: crate::css::TextDecoration::default(),
                 });
             }
-            y += font.line_height as f32;
+            y += line_height;
         }
+        let (first, end) = if style.writing_mode.is_vertical() {
+            let first = if style.writing_mode.is_block_rtl() {
+                content_w - line_height * 0.5
+            } else {
+                line_height * 0.5
+            };
+            (left + first, left + content_w * 0.5)
+        } else {
+            let first = top + (line_height - (ascent + descent).max(0.0)) * 0.5 + ascent;
+            (first, first + last as f32 * line_height)
+        };
+        (out.first_baseline, out.last_baseline) = (Some(first), Some(end));
     });
-    runs
+    out
 }
 
 #[allow(clippy::too_many_arguments)]

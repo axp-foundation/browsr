@@ -151,6 +151,9 @@ fn classify_soft_break(
     if ch == '-' && !matches!(next, '-' | ' ' | '\t') {
         return Some(BreakOpportunity::Allowed);
     }
+    if is_ba_break_after(ch) && !is_no_break_before(next) && !is_glue_or_wj(next) {
+        return Some(BreakOpportunity::Allowed);
+    }
     if is_cjk_breakable(ch) && !is_no_break_before(next) && !is_no_break_after(ch) {
         return Some(BreakOpportunity::Allowed);
     }
@@ -188,6 +191,91 @@ pub(crate) fn is_prohibited_break(prev: char, next: char) -> bool {
     is_no_break_after(prev) || is_no_break_before(next)
 }
 
+/// Characters with UAX #14 `BA` (Break After) property (breaking spaces, dashes,
+/// visible word dividers, historic word separators, dandas, and terminating punctuation).
+fn is_ba_break_after(ch: char) -> bool {
+    matches!(
+        ch,
+        // Breaking spaces
+        '\u{1680}'
+            | '\u{2000}'..='\u{2006}'
+            | '\u{2008}'..='\u{200A}'
+            | '\u{205F}'
+            // Hyphens and dashes
+            | '\u{058A}'
+            | '\u{2010}'
+            | '\u{2012}'
+            | '\u{2013}'
+            | '\u{2E17}'
+            // Visible word dividers
+            | '\u{05BE}'
+            | '\u{0F0B}'
+            | '\u{1361}'
+            | '\u{17D8}'
+            | '\u{17DA}'
+            | '\u{2027}'
+            // Historic word separators
+            | '\u{16EB}'..='\u{16ED}'
+            | '\u{2056}'
+            | '\u{2058}'..='\u{205B}'
+            | '\u{205D}'..='\u{205E}'
+            | '\u{2E19}'
+            | '\u{2E2A}'..='\u{2E2D}'
+            | '\u{2E30}'
+            | '\u{10100}'..='\u{10102}'
+            | '\u{1039F}'
+            | '\u{103D0}'
+            | '\u{1091F}'
+            | '\u{12470}'
+            // Dandas
+            | '\u{0964}'..='\u{0965}'
+            | '\u{0E5A}'..='\u{0E5B}'
+            | '\u{104A}'..='\u{104B}'
+            | '\u{1735}'..='\u{1736}'
+            | '\u{17D4}'..='\u{17D5}'
+            | '\u{1B5E}'..='\u{1B5F}'
+            | '\u{A8CE}'..='\u{A8CF}'
+            | '\u{AA5D}'..='\u{AA5F}'
+            | '\u{10A56}'..='\u{10A57}'
+            // Tibetan and other terminating punctuation
+            | '\u{0F34}'
+            | '\u{0F7F}'
+            | '\u{0F85}'
+            | '\u{0FBE}'..='\u{0FBF}'
+            | '\u{0FD2}'
+            | '\u{1804}'..='\u{1805}'
+            | '\u{1B5A}'..='\u{1B5B}'
+            | '\u{1B5D}'
+            | '\u{1B60}'
+            | '\u{1C3B}'..='\u{1C3F}'
+            | '\u{1C7E}'..='\u{1C7F}'
+            | '\u{2CFA}'..='\u{2CFC}'
+            | '\u{2CFF}'
+            | '\u{A60D}'
+            | '\u{A60F}'
+            | '\u{A92E}'..='\u{A92F}'
+            | '\u{10A50}'..='\u{10A55}'
+    )
+}
+
+/// Characters with UAX #14 `GL`/`WJ` (Glue / Word Joiner) non-breaking property.
+fn is_glue_or_wj(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00A0}'
+            | '\u{034F}'
+            | '\u{0F08}'
+            | '\u{0F0C}'
+            | '\u{0F12}'
+            | '\u{180E}'
+            | '\u{2007}'
+            | '\u{2011}'
+            | '\u{202F}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
+}
+
 /// Characters prohibited at the start of a wrapped line (UAX #14 CL/CP/EX/IN/NS).
 fn is_no_break_before(ch: char) -> bool {
     matches!(
@@ -211,6 +299,17 @@ fn is_no_break_before(ch: char) -> bool {
             | '〉'
             | '；'
             | '：'
+            | '\u{2024}'
+            | '\u{2025}'
+            | '\u{2026}'
+            | '\u{22EF}'
+            | '\u{FE19}'
+            | '\u{3005}'
+            | '\u{303B}'
+            | '\u{309D}'
+            | '\u{309E}'
+            | '\u{30FD}'
+            | '\u{30FE}'
             | '.'
             | ','
             | '!'
@@ -421,5 +520,51 @@ mod tests {
             );
             assert!(is_prohibited_break(ch, '字'));
         }
+    }
+
+    #[test]
+    fn prohibits_break_before_iteration_and_inseparable_marks_strict() {
+        let chars = [
+            '\u{3005}', '\u{303B}', '\u{309D}', '\u{309E}', '\u{30FD}', '\u{30FE}', '\u{2024}',
+            '\u{2025}', '\u{2026}', '\u{22EF}', '\u{FE19}',
+        ];
+        for ch in chars {
+            let text = format!("文文文文文文{ch}字字");
+            let mark_pos = text.find(ch).expect("mark");
+            let breaks = find_line_breaks(&text);
+            assert!(
+                !breaks.iter().any(|&(pos, _)| pos == mark_pos),
+                "must not break before U+{:04X}",
+                ch as u32
+            );
+            assert!(is_prohibited_break('文', ch));
+        }
+    }
+
+    #[test]
+    fn allows_break_after_uax14_ba_characters() {
+        let chars = [
+            '\u{2003}', '\u{05BE}', '\u{205D}', '\u{0964}', '\u{AA5E}', '\u{1B5D}', '\u{A92E}',
+        ];
+        for ch in chars {
+            let text = format!("aaa{ch}bbb");
+            let after_pos = text.find(ch).expect("ba") + ch.len_utf8();
+            let breaks = find_line_breaks(&text);
+            assert!(
+                breaks
+                    .iter()
+                    .any(|&(pos, opp)| pos == after_pos && opp == BreakOpportunity::Allowed),
+                "must allow break after U+{:04X}",
+                ch as u32
+            );
+        }
+        // Glue / Word Joiner must suppress break after BA.
+        let glued = "aaa\u{2003}\u{2060}bbb";
+        let after_space = glued.find('\u{2003}').expect("sp") + '\u{2003}'.len_utf8();
+        assert!(
+            !find_line_breaks(glued)
+                .iter()
+                .any(|&(pos, _)| pos == after_space)
+        );
     }
 }

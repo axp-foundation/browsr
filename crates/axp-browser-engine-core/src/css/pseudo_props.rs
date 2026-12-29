@@ -28,6 +28,8 @@ pub enum PseudoElementKind {
     ScrollBar,
     /// `::-webkit-scrollbar-thumb` moving part of a scroll bar.
     ScrollBarThumb,
+    /// `::column` multicol fragment column pseudo-element.
+    Column,
 }
 
 impl PseudoElementKind {
@@ -43,6 +45,7 @@ impl PseudoElementKind {
             "selection" => Some(Self::Selection),
             "-webkit-scrollbar" => Some(Self::ScrollBar),
             "-webkit-scrollbar-thumb" => Some(Self::ScrollBarThumb),
+            "column" => Some(Self::Column),
             _ => None,
         }
     }
@@ -65,6 +68,7 @@ impl PseudoElementKind {
             Self::Selection => "::selection",
             Self::ScrollBar => "::-webkit-scrollbar",
             Self::ScrollBarThumb => "::-webkit-scrollbar-thumb",
+            Self::Column => "::column",
         }
     }
 
@@ -781,6 +785,7 @@ mod tests {
                 "::selection",
                 false,
             ),
+            ("column", PseudoElementKind::Column, "::column", false),
         ];
         for (raw, kind, css, accepts_content) in cases {
             assert_eq!(PseudoElementKind::parse(raw), Some(kind));

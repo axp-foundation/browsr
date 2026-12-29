@@ -362,7 +362,7 @@ impl CoreRenderer {
                     max_hints,
                 );
             }
-            super::subresource_ingest_helpers::register_font_faces_from_css(
+            super::subresource_fonts::register_font_faces_from_css(
                 frame,
                 effective_css,
                 &stylesheet_base_url,

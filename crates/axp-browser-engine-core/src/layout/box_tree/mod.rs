@@ -24,6 +24,7 @@ mod inline_boxes;
 mod inline_fc;
 mod inline_metrics;
 mod inline_text;
+mod inline_vertical;
 mod intrinsic_sizing;
 mod intrinsic_sizing_inline;
 #[cfg(test)]
@@ -53,6 +54,7 @@ mod table_heights;
 mod table_widths;
 #[cfg(test)]
 mod tests;
+mod transform_shift;
 mod tree;
 
 pub use block_fc::{
@@ -73,9 +75,11 @@ pub use fc::{
 pub use fragment_geom::{FragmentBoxGeom, query_fragment_geometry};
 pub use inline_fc::layout_inline_box;
 pub(in crate::layout) use positioned_fc::OutOfFlowEntry;
-pub(crate) use positioned_fc::resolve_transform_translation;
 #[cfg(test)]
-pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
+pub use positioned_fc::resolve_sticky_offset_y;
 #[cfg(test)]
 pub use replaced_fc::compute_object_fit_rect;
+pub(crate) use transform_shift::resolve_transform_translation;
+#[cfg(test)]
+pub use transform_shift::transformed_visual_bounds;
 pub use tree::{BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind};

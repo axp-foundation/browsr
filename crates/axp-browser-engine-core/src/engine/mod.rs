@@ -105,6 +105,7 @@ mod scroll_bar_input;
 mod srcset;
 #[cfg(test)]
 mod sticky_tests;
+mod subresource_fonts;
 mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;

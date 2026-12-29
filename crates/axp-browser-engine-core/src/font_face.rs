@@ -165,6 +165,11 @@ impl FontFaceRegistry {
         self.faces.push(rule);
     }
 
+    /// Remove and return the face at `index`, preserving insertion order.
+    pub fn remove_at(&mut self, index: usize) -> Option<FontFaceRule> {
+        (index < self.faces.len()).then(|| self.faces.remove(index))
+    }
+
     /// Parse a raw `@font-face` declaration block and register it if valid.
     pub fn register_from_block(&mut self, block: &str) -> bool {
         if let Some(rule) = parse_font_face_rule(block) {
@@ -512,7 +517,7 @@ pub fn parse_font_face_rule(block: &str) -> Option<FontFaceRule> {
                 sources.extend(parse_font_face_src(val));
             }
             "font-weight" => {
-                if let Some((lo, hi)) = parse_weight_range(val) {
+                if let Some((lo, hi)) = crate::css::parse_font_weight_range(val) {
                     weight_min = lo;
                     weight_max = hi;
                 }
@@ -633,27 +638,6 @@ fn parse_font_face_src(val: &str) -> Vec<FontFaceSrc> {
         }
     }
     out
-}
-
-fn parse_weight_range(val: &str) -> Option<(u16, u16)> {
-    let tokens: Vec<&str> = val.split_ascii_whitespace().collect();
-    let first = parse_single_weight(tokens.first()?)?;
-    if let Some(second_raw) = tokens.get(1) {
-        let second = parse_single_weight(second_raw)?;
-        return Some((first.min(second), first.max(second)));
-    }
-    Some((first, first))
-}
-
-fn parse_single_weight(tok: &str) -> Option<u16> {
-    if tok.eq_ignore_ascii_case("normal") {
-        return Some(400);
-    }
-    if tok.eq_ignore_ascii_case("bold") {
-        return Some(700);
-    }
-    let n = tok.parse::<u16>().ok()?;
-    (100..=900).contains(&n).then_some(n)
 }
 
 fn parse_stretch_range(val: &str) -> Option<(f32, f32)> {
@@ -975,6 +959,40 @@ mod tests {
                 reg.resolve_family_list_for_text(&format!("\"{kw}\""), 400, false, Some("00000")),
                 Some([0x01u8].as_slice()),
                 "quoted font-family: \"{kw}\" must match @font-face"
+            );
+        }
+    }
+
+    #[test]
+    fn font_face_weight_calc_and_invalid_fallback() {
+        let valid = parse_font_face_rule(
+            "font-family: CalcFont; font-weight: calc(400 + 500); src: url('/a.ttf');",
+        )
+        .expect("valid calc rule");
+        assert_eq!((valid.weight_min, valid.weight_max), (900, 900));
+
+        let range = parse_font_face_rule(
+            "font-family: CalcRange; font-weight: calc(100 + 200) calc(700 + 200); src: url('/a.ttf');",
+        )
+        .expect("valid calc range rule");
+        assert_eq!((range.weight_min, range.weight_max), (300, 900));
+
+        for invalid in [
+            "calc(0)",
+            "calc(1001)",
+            "calc(0 / 0)",
+            "calc(1 / 0)",
+            "calc(NaN)",
+            "calc(-100)",
+        ] {
+            let rule = parse_font_face_rule(&format!(
+                "font-family: BadFont; font-weight: {invalid}; src: url('/a.ttf');"
+            ))
+            .expect("rule parses with default weight");
+            assert_eq!(
+                (rule.weight_min, rule.weight_max),
+                (400, 400),
+                "invalid weight {invalid} must fall back to 400"
             );
         }
     }

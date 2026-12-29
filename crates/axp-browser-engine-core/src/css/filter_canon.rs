@@ -28,7 +28,9 @@ pub(crate) fn canonicalize_filter_value(value: &str) -> Option<String> {
     let mut out = Vec::new();
     while !rest.is_empty() {
         let open = rest.find('(')?;
-        let close = open + find_closing_paren(rest.get(open..)?)?;
+        let tail = rest.get(open..)?;
+        // Per CSS Syntax Level 3, EOF auto-closes an open function block.
+        let close = find_closing_paren(tail).map_or(rest.len(), |c| open + c);
         let raw_name = rest.get(..open)?;
         if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
             return None;
@@ -36,7 +38,7 @@ pub(crate) fn canonicalize_filter_value(value: &str) -> Option<String> {
         let name = raw_name.to_ascii_lowercase();
         let inner = rest.get(open + 1..close)?.trim();
         out.push(canon_single_filter(&name, inner)?);
-        rest = rest.get(close + 1..)?.trim_start();
+        rest = rest.get(close + 1..).unwrap_or("").trim_start();
     }
     Some(out.join(" "))
 }
@@ -325,6 +327,10 @@ mod tests {
         assert_eq!(
             canonicalize_filter_value("drop-shadow(10px 10px -0px red)").as_deref(),
             Some("drop-shadow(red 10px 10px 0px)")
+        );
+        assert_eq!(
+            canonicalize_filter_value("drop-shadow(20px 10px #00FF00").as_deref(),
+            Some("drop-shadow(rgb(0, 255, 0) 20px 10px)")
         );
     }
 }

@@ -93,6 +93,7 @@ pub(super) fn parse_pseudo(vm: &mut Vm, value: JsValue) -> EcmaResult<Option<Pse
         "placeholder" => PseudoElementKind::Placeholder,
         "first-line" => PseudoElementKind::FirstLine,
         "selection" => PseudoElementKind::Selection,
+        "column" => PseudoElementKind::Column,
         _ => {
             return Err(dom_exception(
                 "SyntaxError",

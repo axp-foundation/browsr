@@ -77,6 +77,17 @@ impl InlineMeasureAcc {
         }
     }
 
+    fn push_unbreakable_atom(&mut self, atom_w: f32) {
+        if self.is_min {
+            self.cur_run_w += atom_w;
+            self.max_w = self.max_w.max(self.cur_run_w);
+        } else {
+            self.cur_line_w += self.pending_space_w + atom_w;
+            self.pending_space_w = 0.0;
+            self.max_w = self.max_w.max(self.cur_line_w);
+        }
+    }
+
     fn break_line(&mut self) {
         self.pending_space_w = 0.0;
         self.max_w = self
@@ -196,6 +207,10 @@ pub(super) fn measure_inline_intrinsic_width(
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
 ) -> f32 {
+    let quirks_no_wrap_img = tree.quirks_mode()
+        && tree
+            .get(root_id)
+            .is_some_and(|n| n.kind == BoxKind::TableCell);
     let mut acc = InlineMeasureAcc::new(space.sizing_mode == SizingMode::MinContent);
     let mut stack: Vec<InlineWalkEvent<'_>> = tree
         .children(root_id)
@@ -239,60 +254,109 @@ pub(super) fn measure_inline_intrinsic_width(
             );
             continue;
         }
-        match cnode.kind {
-            BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
-                if let Some(raw) = cnode.text.as_deref() {
-                    acc.feed_text(raw, cstyle, fonts);
-                }
+        visit_inline_node(
+            tree,
+            cid,
+            cnode,
+            cstyle,
+            inherited,
+            container_style,
+            quirks_no_wrap_img,
+            styles,
+            space,
+            fonts,
+            memo,
+            &mut acc,
+            &mut stack,
+        );
+    }
+    acc.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_inline_node<'a>(
+    tree: &BoxTree,
+    cid: BoxId,
+    cnode: &super::tree::LayoutBoxNode,
+    cstyle: &'a ComputedStyle,
+    inherited: &'a ComputedStyle,
+    container_style: &ComputedStyle,
+    quirks_no_wrap_img: bool,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+    acc: &mut InlineMeasureAcc,
+    stack: &mut Vec<InlineWalkEvent<'a>>,
+) {
+    match cnode.kind {
+        BoxKind::Marker => {
+            let pos = cnode
+                .dom_slot
+                .and_then(|s| styles.get(&s))
+                .map_or(inherited.list_style_position, |es| es.list_style_position);
+            if pos == crate::css::ListStylePosition::Outside {
+                return;
             }
-            BoxKind::Inline if tree.html_hint(cid) == Some(HtmlLayoutHint::Br) => {
-                acc.break_line();
+            if let Some(raw) = cnode.text.as_deref() {
+                acc.feed_text(raw, cstyle, fonts);
             }
-            BoxKind::Inline
-                if cstyle.writing_mode.is_vertical()
-                    == container_style.writing_mode.is_vertical() =>
-            {
-                let cedges = resolve_edges(cstyle, space);
-                let left_edge = cedges.border[3] + cedges.padding[3] + cedges.margin[3];
-                let right_edge = cedges.border[1] + cedges.padding[1] + cedges.margin[1];
-                acc.push_edge(left_edge);
-                stack.push(InlineWalkEvent::LeaveInline(right_edge));
-                for &grand in tree.children(cid).iter().rev() {
-                    stack.push(InlineWalkEvent::Enter(grand, cstyle));
-                }
+        }
+        BoxKind::Text | BoxKind::Pseudo => {
+            if let Some(raw) = cnode.text.as_deref() {
+                acc.feed_text(raw, cstyle, fonts);
             }
-            BoxKind::Inline
-            | BoxKind::InlineBlock
-            | BoxKind::InlineFlex
-            | BoxKind::InlineGrid
-            | BoxKind::Replaced
-            | BoxKind::Flex
-            | BoxKind::Grid
-            | BoxKind::Table => {
-                let cedges = resolve_edges(cstyle, space);
-                let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
-                acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
+        }
+        BoxKind::Inline if tree.html_hint(cid) == Some(HtmlLayoutHint::Br) => {
+            acc.break_line();
+        }
+        BoxKind::Inline
+            if cstyle.writing_mode.is_vertical() == container_style.writing_mode.is_vertical() =>
+        {
+            let cedges = resolve_edges(cstyle, space);
+            let left_edge = cedges.border[3] + cedges.padding[3] + cedges.margin[3];
+            let right_edge = cedges.border[1] + cedges.padding[1] + cedges.margin[1];
+            acc.push_edge(left_edge);
+            stack.push(InlineWalkEvent::LeaveInline(right_edge));
+            for &grand in tree.children(cid).iter().rev() {
+                stack.push(InlineWalkEvent::Enter(grand, cstyle));
             }
-            BoxKind::Block if cnode.formatting_context == FormattingContext::Replaced => {
-                acc.break_line();
-                let cedges = resolve_edges(cstyle, space);
-                let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
-                acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
-                acc.break_line();
+        }
+        BoxKind::Replaced if quirks_no_wrap_img => {
+            let cedges = resolve_edges(cstyle, space);
+            let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
+            acc.push_unbreakable_atom(inner + cedges.h_bp() + cedges.h_margin());
+        }
+        BoxKind::Inline
+        | BoxKind::InlineBlock
+        | BoxKind::InlineFlex
+        | BoxKind::InlineGrid
+        | BoxKind::Replaced
+        | BoxKind::Flex
+        | BoxKind::Grid
+        | BoxKind::Table => {
+            let cedges = resolve_edges(cstyle, space);
+            let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
+            acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
+        }
+        BoxKind::Block if cnode.formatting_context == FormattingContext::Replaced => {
+            acc.break_line();
+            let cedges = resolve_edges(cstyle, space);
+            let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
+            acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
+            acc.break_line();
+        }
+        BoxKind::Block => {
+            acc.break_line();
+            stack.push(InlineWalkEvent::BreakLine);
+            for &grand in tree.children(cid).iter().rev() {
+                stack.push(InlineWalkEvent::Enter(grand, cstyle));
             }
-            BoxKind::Block => {
-                acc.break_line();
-                stack.push(InlineWalkEvent::BreakLine);
-                for &grand in tree.children(cid).iter().rev() {
-                    stack.push(InlineWalkEvent::Enter(grand, cstyle));
-                }
-            }
-            _ => {
-                for &grand in tree.children(cid).iter().rev() {
-                    stack.push(InlineWalkEvent::Enter(grand, cstyle));
-                }
+        }
+        _ => {
+            for &grand in tree.children(cid).iter().rev() {
+                stack.push(InlineWalkEvent::Enter(grand, cstyle));
             }
         }
     }
-    acc.finish()
 }

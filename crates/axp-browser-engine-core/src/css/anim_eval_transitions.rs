@@ -97,6 +97,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "text-emphasis-style",
     "text-underline-position",
     "alignment-baseline",
+    "baseline-source",
     "dominant-baseline",
     "z-index",
     "transform",

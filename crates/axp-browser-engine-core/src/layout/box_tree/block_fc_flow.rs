@@ -276,12 +276,6 @@ fn place_in_flow_child(
     if let Some(tc) = top_collapse {
         flow.first_collapsed_top = tc;
     }
-    if flow.baseline.is_none() {
-        flow.baseline = frag.baseline.map(|b| content_y0 + y_pos + b);
-    }
-    if let Some(lb) = frag.last_baseline {
-        flow.last_baseline = Some(content_y0 + y_pos + lb);
-    }
     flow.y = next_flow;
     flow.pending_margin = next_pending;
     flow.seen_in_flow = true;
@@ -291,10 +285,18 @@ fn place_in_flow_child(
     let (band_l, band_w) = child_band_bounds(tree, cid, floats, y_pos, frag.height, content_w);
     let margin_x = child_margin_x(band_l, band_w, frag.width, s.is_center_tag, cstyle, cedges);
     let align_dy = super::fc_emit::vertical_justify_self_offset(s, cstyle, cedges, frag.height);
+    let (child_x, child_y) = (content_x0 + margin_x, content_y0 + y_pos + align_dy);
+    let bl_off = if s.is_vertical { child_x } else { child_y };
+    if flow.baseline.is_none() {
+        flow.baseline = frag.baseline.map(|b| bl_off + b);
+    }
+    if let Some(lb) = frag.last_baseline.or(frag.baseline) {
+        flow.last_baseline = Some(bl_off + lb);
+    }
     let mut pc = PlacedChild {
         box_id: cid,
-        x: content_x0 + margin_x,
-        y: content_y0 + y_pos + align_dy,
+        x: child_x,
+        y: child_y,
         fragment: frag,
     };
     apply_relative_offset(&mut pc, cstyle, child_space);

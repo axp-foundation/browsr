@@ -128,6 +128,7 @@ pub(super) enum InlineItem {
         margin_bottom: f32,
         margin_left: f32,
         vertical_align: VerticalAlign,
+        resolved_baseline: Option<f32>,
         rel_offset: (f32, f32),
     },
     OofPlaceholder {
@@ -814,6 +815,7 @@ mod tests {
             margin_bottom: 0.0,
             margin_left: 0.0,
             vertical_align: va,
+            resolved_baseline: Some(h),
             rel_offset: (0.0, 0.0),
         };
         let target_y = |filler_va: VerticalAlign, target_va: VerticalAlign| {

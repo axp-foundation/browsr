@@ -413,7 +413,7 @@ impl CoreRenderer {
         );
         let max_hints = self.max_subresource_hints();
         super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
-        super::subresource_ingest_helpers::register_inline_style_font_faces(&mut frame);
+        super::subresource_fonts::register_inline_style_font_faces(&mut frame);
         let mut subresources = subresources;
         if subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
             let extra = max_hints - subresources.len();
@@ -530,7 +530,7 @@ impl CoreRenderer {
             frame.frame_tree.set_name(root_fid, "");
         }
         super::frame_state::enqueue_static_srcdoc_iframes(frame, max_hints);
-        super::subresource_ingest_helpers::register_inline_style_font_faces(frame);
+        super::subresource_fonts::register_inline_style_font_faces(frame);
         if prep.subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
             let extra = max_hints - prep.subresources.len();
             let drained = super::frame_state::drain_subresource_hints(

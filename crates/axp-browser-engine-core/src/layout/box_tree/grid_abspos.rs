@@ -740,6 +740,29 @@ pub(super) fn apply_flex_grid_post_layout_baselines(
     }
 }
 
+/// Clamp available space for an auto-sized replaced abspos box to its IMCB.
+pub(super) fn apply_replaced_imcb_space(
+    space: &mut ConstraintSpace,
+    style: &ComputedStyle,
+    is_replaced: bool,
+    cb: (f32, f32),
+    insets: (Option<f32>, Option<f32>, Option<f32>, Option<f32>),
+) {
+    if !is_replaced {
+        return;
+    }
+    if let (Some(l), Some(r)) = (insets.0, insets.1)
+        && style.width == crate::css::Length::Auto
+    {
+        space.available_width = super::fc::AvailableSize::Definite((cb.0 - l - r).max(0.0));
+    }
+    if let (Some(t), Some(b)) = (insets.2, insets.3)
+        && style.height == crate::css::Length::Auto
+    {
+        space.available_height = super::fc::AvailableSize::Definite((cb.1 - t - b).max(0.0));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::css::compute_styles;

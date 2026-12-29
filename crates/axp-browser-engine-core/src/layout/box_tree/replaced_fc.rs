@@ -197,22 +197,23 @@ pub(super) fn layout_replaced_box(
 
     let width = content_w.max(0.0) + edges.h_bp();
     let height = content_h.max(0.0) + edges.v_bp();
-    let baseline = if meta.is_some_and(|m| m.has_text_line) {
-        let above = edges.border[0] + edges.padding[0];
-        Some(above + text_line_baseline(style, content_h.max(0.0), fonts))
-    } else {
-        (height > 0.0).then_some(height)
-    };
-    let inline_runs = if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
-        build_textarea_inline_runs(tree, box_id, style, edges, content_w.max(0.0), fonts)
-    } else {
-        Vec::new()
-    };
+    let (inline_runs, baseline, last_baseline) =
+        if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
+            let text = build_textarea_inline_runs(tree, box_id, style, edges, content_w, fonts);
+            (text.runs, text.first_baseline, text.last_baseline)
+        } else if meta.is_some_and(|m| m.has_text_line) {
+            let above = edges.border[0] + edges.padding[0];
+            let line = above + text_line_baseline(style, content_h.max(0.0), fonts);
+            (Vec::new(), Some(line), Some(line))
+        } else {
+            let bottom = (height > 0.0).then_some(height);
+            (Vec::new(), bottom, bottom)
+        };
     Fragment {
         width,
         height,
         baseline,
-        last_baseline: baseline,
+        last_baseline,
         overflow_width: width,
         overflow_height: height,
         margin_collapsed_top: 0.0,
@@ -781,6 +782,65 @@ mod tests {
                 .expect("wrapper");
             let w = layout.get(slot).expect("wrapper box").bounds.width;
             assert!((w - 300.0).abs() < 0.1, "{id}: expected 300, got {w}");
+        }
+    }
+
+    #[test]
+    fn textarea_baseline_source_aligns_to_first_or_last_line_not_box_height() {
+        let html = r#"<!doctype html><html><body style="margin:0;font-size:20px;line-height:20px">
+            <div style="width:400px">
+                <textarea id="first" style="baseline-source:first;height:70px;padding:4px 0 0 0;border:0;font-size:20px;line-height:20px">one
+two</textarea>
+                <textarea id="last" style="baseline-source:last;height:70px;padding:4px 0 0 0;border:0;font-size:20px;line-height:20px">one
+two</textarea>
+                <span id="ref">x</span>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        let first_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("first"))
+            .expect("first textarea");
+        let last_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("last"))
+            .expect("last textarea");
+        let first_y = layout.get(first_slot).expect("first box").bounds.y;
+        let last_y = layout.get(last_slot).expect("last box").bounds.y;
+        assert!(
+            (first_y - last_y - 20.0).abs() < 0.5,
+            "expected baseline-source:last textarea shifted 20px above first, got first_y={first_y} last_y={last_y}"
+        );
+    }
+
+    #[test]
+    fn textarea_baseline_source_vertical_rl_aligns_central_baseline() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div style="inline-size:200px;padding:10px;border:solid 3px;position:relative;line-height:0;font-size:20px;writing-mode:vertical-rl">
+                <span id="s1" style="display:inline-block;width:1em;height:1em"></span>
+                <textarea style="border:solid 5px;padding:10px;baseline-source:first;font-size:30px;width:60px;height:60px;line-height:1;margin:0"></textarea>
+            </div>
+            <div style="inline-size:200px;padding:10px;border:solid 3px;position:relative;line-height:0;font-size:20px;writing-mode:vertical-rl">
+                <span id="s2" style="display:inline-block;width:1em;height:1em"></span>
+                <textarea style="border:solid 5px;padding:10px;baseline-source:first;font-size:100px;width:60px;height:60px;line-height:1;margin:0"></textarea>
+            </div>
+            <div style="inline-size:200px;padding:10px;border:solid 3px;position:relative;line-height:0;font-size:20px;writing-mode:vertical-rl">
+                <span id="s3" style="display:inline-block;width:1em;height:1em"></span>
+                <textarea style="border:solid 5px;padding:10px;baseline-source:last;font-size:30px;width:60px;height:60px;line-height:1;margin:0"></textarea>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        for (id, expected_x) in [("s1", 60.0f32), ("s2", 25.0f32), ("s3", 45.0f32)] {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("span slot");
+            let x = layout.get(slot).expect("span box").bounds.x - 3.0;
+            assert!(
+                (x - expected_x).abs() < 0.5,
+                "{id}: expected offsetLeft {expected_x}, got {x}"
+            );
         }
     }
 }

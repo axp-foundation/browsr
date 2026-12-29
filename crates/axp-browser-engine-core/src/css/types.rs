@@ -363,6 +363,21 @@ pub struct AspectRatio {
 }
 
 impl ComputedStyle {
+    /// Resolve the cascaded CSS `baseline-source` keyword for this style.
+    #[must_use]
+    pub fn baseline_source(&self) -> BaselineSource {
+        match self
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("baseline-source"))
+            .map(String::as_str)
+        {
+            Some("first") => BaselineSource::First,
+            Some("last") => BaselineSource::Last,
+            _ => BaselineSource::Auto,
+        }
+    }
+
     /// Intrinsic sizing keyword code: none.
     pub const INTRINSIC_NONE: u32 = 0;
     /// Intrinsic sizing keyword code: `min-content`.
@@ -616,6 +631,18 @@ impl Default for ComputedStyle {
             quotes: QuotesSpec::Auto,
         }
     }
+}
+
+/// CSS Inline 3 `baseline-source` keyword.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BaselineSource {
+    /// Use `last` for `inline-block` and `first` for other inline-level boxes.
+    #[default]
+    Auto,
+    /// Use the box's first baseline set.
+    First,
+    /// Use the box's last baseline set.
+    Last,
 }
 
 #[derive(Debug, Clone, Copy, Default)]

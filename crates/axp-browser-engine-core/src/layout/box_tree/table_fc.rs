@@ -12,7 +12,8 @@ use super::memo::LayoutMemo;
 use super::sizing::resolve_edges;
 use super::table_heights::{
     CollapsedTracks, apply_cell_span_geometry, collapsed_columns, collapsed_rows,
-    emit_table_col_boxes, finalize_collapsed_tracks, init_row_heights, resolve_cell_pct_h,
+    emit_table_col_boxes, finalize_collapsed_tracks, init_row_heights, push_emitted_row,
+    record_table_row_baselines, resolve_cell_pct_h,
 };
 use super::table_widths::{
     compute_column_widths, distribute_row_heights, resolve_table_content_width,
@@ -71,7 +72,11 @@ pub(super) fn layout_table_box(
 
     let mut parts = collect_table_parts(tree, box_id, style, styles, &default_style);
     if parts.rows.is_empty() && parts.top_captions.is_empty() && parts.bottom_captions.is_empty() {
-        let w = content_w + edges.h_bp();
+        let w = if is_auto_w {
+            edges.h_bp()
+        } else {
+            content_w + edges.h_bp()
+        };
         let h = explicit_h.unwrap_or(0.0) + edges.v_bp();
         return Fragment {
             width: w,
@@ -101,23 +106,24 @@ pub(super) fn layout_table_box(
         memo,
     );
 
-    let (cursor_y, children, overflow_w, final_grid_w) = layout_table_body_and_captions(
-        tree,
-        box_id,
-        &parts,
-        &col_widths,
-        table_content_w,
-        content_x0,
-        content_y0,
-        edges.h_bp(),
-        gap_h,
-        gap_v,
-        explicit_h,
-        styles,
-        space,
-        fonts,
-        memo,
-    );
+    let (cursor_y, children, overflow_w, final_grid_w, (baseline, last_baseline)) =
+        layout_table_body_and_captions(
+            tree,
+            box_id,
+            &parts,
+            &col_widths,
+            table_content_w,
+            content_x0,
+            content_y0,
+            edges.h_bp(),
+            gap_h,
+            gap_v,
+            explicit_h,
+            styles,
+            space,
+            fonts,
+            memo,
+        );
 
     let natural_h = (cursor_y - content_y0).max(0.0);
     let final_h = explicit_h.unwrap_or(natural_h) + edges.v_bp();
@@ -130,8 +136,8 @@ pub(super) fn layout_table_box(
     Fragment {
         width: final_w,
         height: final_h,
-        baseline: None,
-        last_baseline: None,
+        baseline,
+        last_baseline,
         overflow_width: overflow_w.max(final_w),
         overflow_height: final_h.max(cursor_y + edges.border[2] + edges.padding[2]),
         margin_collapsed_top: 0.0,
@@ -141,6 +147,8 @@ pub(super) fn layout_table_box(
         children,
     }
 }
+
+type TableRowsOutput = (f32, Vec<PlacedChild>, f32, f32, (Option<f32>, Option<f32>));
 
 #[allow(clippy::too_many_arguments)]
 fn layout_table_body_and_captions(
@@ -159,7 +167,7 @@ fn layout_table_body_and_captions(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
-) -> (f32, Vec<PlacedChild>, f32, f32) {
+) -> TableRowsOutput {
     let mut cursor_y = content_y0;
     let mut children = Vec::new();
     let mut overflow_w = table_content_w + h_bp;
@@ -193,7 +201,7 @@ fn layout_table_body_and_captions(
     );
     let target_grid_h = explicit_h.map(|h| (h - top_h - bot_h).max(0.0));
     let col_collapsed = collapsed_columns(tree, box_id, col_widths.len(), styles);
-    let (grid_h, placed_rows, grid_overflow_w, final_grid_w) = layout_grid_rows(
+    let (grid_h, placed_rows, grid_overflow_w, final_grid_w, baselines) = layout_grid_rows(
         tree,
         parts,
         col_widths,
@@ -229,7 +237,7 @@ fn layout_table_body_and_captions(
         c
     }));
     cursor_y += bot_h;
-    (cursor_y, children, overflow_w, final_grid_w)
+    (cursor_y, children, overflow_w, final_grid_w, baselines)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -499,10 +507,10 @@ fn layout_grid_rows(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
-) -> (f32, Vec<PlacedChild>, f32, f32) {
+) -> TableRowsOutput {
     let num_rows = parts.rows.len();
     if num_rows == 0 {
-        return (0.0, Vec::new(), origin_x, 0.0);
+        return (0.0, Vec::new(), origin_x, 0.0, (None, None));
     }
 
     // Lay out every cell at its uncollapsed spanned column width so collapsed columns
@@ -561,7 +569,7 @@ fn layout_grid_rows(
         gap_v,
     );
 
-    let (placed_top, overflow_w) = emit_placed_rows(
+    let (placed_top, overflow_w, baselines) = emit_placed_rows(
         tree,
         parts,
         &tracks,
@@ -580,6 +588,7 @@ fn layout_grid_rows(
         placed_top,
         overflow_w,
         tracks.total_grid_w,
+        baselines,
     )
 }
 
@@ -597,18 +606,22 @@ fn emit_placed_rows(
     gap_h: f32,
     gap_v: f32,
     styles: &StyleMap,
-) -> (Vec<PlacedChild>, f32) {
+) -> (Vec<PlacedChild>, f32, (Option<f32>, Option<f32>)) {
     let default_style = ComputedStyle::default();
     let num_rows = parts.rows.len();
     let mut placed_top = Vec::new();
     let total_grid_w = tracks.total_grid_w;
     let mut overflow_w = origin_x + total_grid_w;
+    let mut first_baseline: Option<f32> = None;
+    let mut last_baseline: Option<f32> = None;
     let mut cell_frags_opt: Vec<Option<Fragment>> = cell_frags.into_iter().map(Some).collect();
 
     for (r_idx, grid_row) in parts.rows.iter().enumerate() {
         let mut row_children = Vec::with_capacity(grid_row.cell_indices.len());
         let r_top = tracks.row_y[r_idx];
         let r_h = row_heights[r_idx];
+        let mut row_first_bl: Option<f32> = None;
+        let mut row_last_bl: Option<f32> = None;
         for &ci in &grid_row.cell_indices {
             let cell = &parts.cells[ci];
             let Some(mut frag) = cell_frags_opt[ci].take() else {
@@ -627,6 +640,14 @@ fn emit_placed_rows(
                 gap_h,
                 gap_v,
             );
+            if !row_collapsed[r_idx] {
+                record_table_row_baselines(
+                    &frag,
+                    origin_y + r_top,
+                    &mut row_first_bl,
+                    &mut row_last_bl,
+                );
+            }
             let cell_x = tracks.col_x.get(cell.col).copied().unwrap_or(0.0);
             overflow_w = overflow_w.max(origin_x + cell_x + frag.overflow_width.max(frag.width));
             row_children.push(PlacedChild {
@@ -636,113 +657,24 @@ fn emit_placed_rows(
                 fragment: Arc::new(frag),
             });
         }
-        if let Some(sec_box_id) = grid_row.section_box {
-            push_row_in_section(
-                &mut placed_top,
-                sec_box_id,
-                grid_row.row_box,
-                row_children,
-                origin_x,
-                origin_y,
-                r_top,
-                r_h,
-                total_grid_w,
-            );
-        } else if let Some(row_box_id) = grid_row.row_box {
-            placed_top.push(PlacedChild {
-                box_id: row_box_id,
-                x: origin_x,
-                y: origin_y + r_top,
-                fragment: Arc::new(Fragment {
-                    width: total_grid_w,
-                    height: r_h,
-                    overflow_width: total_grid_w,
-                    overflow_height: r_h,
-                    children: row_children,
-                    ..Fragment::default()
-                }),
-            });
-        } else {
-            for mut ch in row_children {
-                ch.x += origin_x;
-                ch.y += origin_y + r_top;
-                placed_top.push(ch);
-            }
+        if first_baseline.is_none() {
+            first_baseline = row_first_bl;
         }
-    }
-    (placed_top, overflow_w)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_row_in_section(
-    placed_top: &mut Vec<PlacedChild>,
-    sec_box_id: BoxId,
-    row_box: Option<BoxId>,
-    row_children: Vec<PlacedChild>,
-    origin_x: f32,
-    origin_y: f32,
-    r_top: f32,
-    r_h: f32,
-    total_grid_w: f32,
-) {
-    let row_placed = if let Some(row_box_id) = row_box {
-        vec![PlacedChild {
-            box_id: row_box_id,
-            x: 0.0,
-            y: r_top,
-            fragment: Arc::new(Fragment {
-                width: total_grid_w,
-                height: r_h,
-                overflow_width: total_grid_w,
-                overflow_height: r_h,
-                children: row_children,
-                ..Fragment::default()
-            }),
-        }]
-    } else {
-        row_children
-            .into_iter()
-            .map(|mut ch| {
-                ch.y += r_top;
-                ch
-            })
-            .collect()
-    };
-    if let Some(sec) = placed_top
-        .last_mut()
-        .filter(|p: &&mut PlacedChild| p.box_id == sec_box_id)
-    {
-        let sec_top = sec.y - origin_y;
-        let sec_bottom = (r_top + r_h).max(sec_top + sec.fragment.height);
-        let sec_frag = Arc::make_mut(&mut sec.fragment);
-        sec_frag.height = (sec_bottom - sec_top).max(0.0);
-        sec_frag.overflow_height = sec_frag.height;
-        for mut ch in row_placed {
-            ch.y -= sec_top;
-            sec_frag.children.push(ch);
+        if row_last_bl.is_some() {
+            last_baseline = row_last_bl;
         }
-    } else {
-        let sec_children: Vec<PlacedChild> = row_placed
-            .into_iter()
-            .map(|mut ch| {
-                ch.y -= r_top;
-                ch
-            })
-            .collect();
-        placed_top.push(PlacedChild {
-            box_id: sec_box_id,
-            x: origin_x,
-            y: origin_y + r_top,
-            fragment: Arc::new(Fragment {
-                width: total_grid_w,
-                height: r_h,
-                overflow_width: total_grid_w,
-                overflow_height: r_h,
-                children: sec_children,
-                ..Fragment::default()
-            }),
-        });
+        push_emitted_row(
+            &mut placed_top,
+            grid_row,
+            row_children,
+            origin_x,
+            origin_y,
+            r_top,
+            r_h,
+            total_grid_w,
+        );
     }
+    (placed_top, overflow_w, (first_baseline, last_baseline))
 }
 
 pub(super) fn table_border_gaps(style: &ComputedStyle) -> (f32, f32) {
@@ -753,5 +685,31 @@ pub(super) fn table_border_gaps(style: &ComputedStyle) -> (f32, f32) {
             style.table_props.border_spacing.horizontal.max(0.0),
             style.table_props.border_spacing.vertical.max(0.0),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fc::Fragment;
+    use super::record_table_row_baselines;
+
+    #[test]
+    fn record_table_row_baselines_tracks_max_first_and_last_across_cells() {
+        let c1 = Fragment {
+            baseline: Some(12.0),
+            last_baseline: Some(12.0),
+            ..Fragment::default()
+        };
+        let c2 = Fragment {
+            baseline: Some(16.0),
+            last_baseline: Some(48.0),
+            ..Fragment::default()
+        };
+        let mut first = None;
+        let mut last = None;
+        record_table_row_baselines(&c1, 10.0, &mut first, &mut last);
+        record_table_row_baselines(&c2, 10.0, &mut first, &mut last);
+        assert_eq!(first, Some(26.0));
+        assert_eq!(last, Some(58.0));
     }
 }

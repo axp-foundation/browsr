@@ -3,6 +3,7 @@
 mod alignment;
 mod anim_eval;
 mod anim_eval_css;
+mod anim_eval_filter;
 mod anim_eval_props;
 mod anim_eval_transitions;
 mod anim_store;
@@ -142,8 +143,8 @@ pub use background_props_fmt::{
 pub use background_props_parse::extract_css_url_refs;
 pub(crate) use background_props_parse::parse_object_position;
 pub use border_format::{
-    format_border_radii, format_border_side, format_box_shadows, format_corner_radius,
-    format_outline, format_outline_offset,
+    format_border_radii, format_border_side, format_box_shadows, format_color_css,
+    format_corner_radius, format_outline, format_outline_offset,
 };
 pub use border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
@@ -195,6 +196,7 @@ pub use keyframes_interp::{
 };
 pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
+pub(crate) use presentation::{parse_font_weight_range, parse_single_font_weight};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
 };
@@ -248,10 +250,10 @@ pub use transitions::{
     solve_cubic_bezier,
 };
 pub use types::{
-    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, Display, FlexDirection,
-    FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine, GridPlacement, GridTrack,
-    GridTrackBound, GridTracks, InteractionState, Length, LinearGradient, MAX_GRID_TRACKS,
-    Overflow, Position, Transform2D, Visibility,
+    AlignKeyword, Alignment, AspectRatio, BaselineSource, BoxEdges, Color, ComputedStyle, Display,
+    FlexDirection, FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine,
+    GridPlacement, GridTrack, GridTrackBound, GridTracks, InteractionState, Length, LinearGradient,
+    MAX_GRID_TRACKS, Overflow, Position, Transform2D, Visibility,
 };
 pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{

@@ -12,7 +12,7 @@ use crate::text_shaping::TextDirection;
 
 use super::fc::{Fragment, PlacedChild};
 use super::margin_collapse::{MarginCollapse, is_self_collapsing_frag};
-use super::positioned_fc::resolve_transform_translation;
+use super::transform_shift::resolve_transform_translation;
 use super::tree::{BoxTree, LayoutBoxNode};
 
 /// How the page itself scrolls.

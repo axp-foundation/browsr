@@ -1,14 +1,13 @@
 //! Computed style property serialization and filter accumulation helpers for `anim_eval`.
 
-use super::background_props::{CssFilter, DropShadowSpec};
 use super::background_props_fmt::{
     format_background_image, format_background_position, format_background_size, format_clip_path,
-    format_filter, format_filter_with_current, format_object_position,
+    format_filter_with_current, format_object_position,
 };
 use super::border_format::format_text_shadows;
 use super::border_format::{format_box_shadows, format_color_css, format_corner_radius};
 use super::border_props::BORDER_WIDTH_MEDIUM;
-use super::keyframes_interp::{filter_identity, format_transform_ops, format_transform_origin_css};
+use super::keyframes_interp::{format_transform_ops, format_transform_origin_css};
 use super::style_map::FxHashMap;
 use super::text_props::LineHeight;
 use super::types::{Color, ComputedStyle, InheritedFlags, Length, Position, Visibility};
@@ -24,7 +23,9 @@ pub(super) const DEFAULT_COLOR: Color = Color {
 /// Serialize a single `ComputedStyle` property to canonical CSS text for interpolation.
 pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<String> {
     let cur = s.color.unwrap_or(DEFAULT_COLOR);
-    if let Some(out) = extract_box_and_border_prop(s, prop, cur) {
+    if let Some(out) =
+        extract_box_and_border_prop(s, prop, cur).or_else(|| extract_background_prop(s, prop))
+    {
         return Some(out);
     }
     let out = match prop {
@@ -61,9 +62,10 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         }
         "text-emphasis-position" => computed_or(s, prop, "over"),
         "text-emphasis-style" => computed_or(s, prop, "none"),
-        "text-underline-position" => computed_or(s, prop, "auto"),
+        "text-underline-position" | "baseline-source" | "dominant-baseline" => {
+            computed_or(s, prop, "auto")
+        }
         "alignment-baseline" => computed_or(s, prop, "baseline"),
-        "dominant-baseline" => computed_or(s, prop, "auto"),
         "color-interpolation-filters" => computed_or(s, prop, "linearrgb"),
         "z-index" => s
             .z_index
@@ -81,6 +83,26 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "position" => fmt_position(s.position).to_owned(),
         "box-shadow" => format_box_shadows(&s.box_shadows),
         "text-shadow" => format_text_shadows(&s.text_shadows, cur),
+        "object-position" => format_object_position(s.object_position),
+        "border-collapse" => match s.table_props.border_collapse {
+            super::table_props::BorderCollapse::Collapse => "collapse",
+            super::table_props::BorderCollapse::Separate => "separate",
+        }
+        .to_owned(),
+        "visibility" => match s.visibility {
+            Visibility::Visible => "visible",
+            Visibility::Hidden => "hidden",
+            Visibility::Collapse => "collapse",
+        }
+        .to_owned(),
+        "display" => fmt_display(s.display).to_owned(),
+        _ => return extract_multicol_and_misc_prop(s, prop, cur),
+    };
+    Some(out)
+}
+
+fn extract_background_prop(s: &ComputedStyle, prop: &str) -> Option<String> {
+    Some(match prop {
         "background-position" => s.background_layers.first().map_or_else(
             || "0% 0%".to_owned(),
             |l| format_background_position(&[l.position]),
@@ -107,22 +129,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
                     .collect();
                 format_background_image(&imgs)
             }),
-        "object-position" => format_object_position(s.object_position),
-        "border-collapse" => match s.table_props.border_collapse {
-            super::table_props::BorderCollapse::Collapse => "collapse",
-            super::table_props::BorderCollapse::Separate => "separate",
-        }
-        .to_owned(),
-        "visibility" => match s.visibility {
-            Visibility::Visible => "visible",
-            Visibility::Hidden => "hidden",
-            Visibility::Collapse => "collapse",
-        }
-        .to_owned(),
-        "display" => fmt_display(s.display).to_owned(),
-        _ => return extract_multicol_and_misc_prop(s, prop, cur),
-    };
-    Some(out)
+        _ => return None,
+    })
 }
 
 fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
@@ -385,54 +393,6 @@ fn fmt_line_height(lh: LineHeight, font_size: f32) -> String {
     }
 }
 
-/// Accumulate two CSS filter lists component-wise using filter identity defaults.
-///
-/// Amounts are kept unclamped so subsequent interpolation clamps only the final value.
-pub(super) fn try_accumulate_filter(base: &str, val: &str) -> Option<String> {
-    use CssFilter as F;
-    let (b, v) = (parse_filter_unclamped(base)?, parse_filter_unclamped(val)?);
-    if b.is_empty() {
-        return Some(format_filter(&v));
-    }
-    if v.is_empty() {
-        return Some(format_filter(&b));
-    }
-    let max_len = b.len().max(v.len());
-    let mut out = Vec::with_capacity(max_len);
-    for i in 0..max_len {
-        let (x, y) = match (b.get(i), v.get(i)) {
-            (Some(x), Some(y)) => (x.clone(), y.clone()),
-            (Some(x), None) => (x.clone(), filter_identity(x)),
-            (None, Some(y)) => (filter_identity(y), y.clone()),
-            (None, None) => continue,
-        };
-        out.push(match (x, y) {
-            (F::Blur(a), F::Blur(b)) => F::Blur(a + b),
-            (F::Brightness(a), F::Brightness(b)) => F::Brightness(a + b - 1.0),
-            (F::Contrast(a), F::Contrast(b)) => F::Contrast(a + b - 1.0),
-            (F::Opacity(a), F::Opacity(b)) => F::Opacity(a + b - 1.0),
-            (F::Saturate(a), F::Saturate(b)) => F::Saturate(a + b - 1.0),
-            (F::Grayscale(a), F::Grayscale(b)) => F::Grayscale(a + b),
-            (F::Invert(a), F::Invert(b)) => F::Invert(a + b),
-            (F::Sepia(a), F::Sepia(b)) => F::Sepia(a + b),
-            (F::HueRotate(a), F::HueRotate(b)) => F::HueRotate(a + b),
-            (F::DropShadow(a), F::DropShadow(b)) => F::DropShadow(DropShadowSpec {
-                offset_x: a.offset_x + b.offset_x,
-                offset_y: a.offset_y + b.offset_y,
-                blur: (a.blur + b.blur).max(0.0),
-                color: Color {
-                    r: a.color.r.saturating_add(b.color.r),
-                    g: a.color.g.saturating_add(b.color.g),
-                    b: a.color.b.saturating_add(b.color.b),
-                    a: a.color.a.saturating_add(b.color.a),
-                },
-            }),
-            _ => return None,
-        });
-    }
-    Some(format_filter(&out))
-}
-
 fn fmt_position(p: Position) -> &'static str {
     match p {
         Position::Static => "static",
@@ -544,9 +504,10 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "overlay"
         | "appearance" => Some("none"),
         "text-decoration-style" => Some("solid"),
-        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
-            Some("auto")
-        }
+        "text-decoration-thickness"
+        | "text-underline-position"
+        | "dominant-baseline"
+        | "baseline-source" => Some("auto"),
         "alignment-baseline" => Some("baseline"),
         "color-interpolation-filters" => Some("linearrgb"),
         "text-emphasis-position" => Some("over"),
@@ -612,74 +573,6 @@ pub(super) fn parse_interp_length(
         }
     }
     super::units::parse_length_percentage(raw, ctx)
-}
-
-/// Parse a CSS filter list without clamping amounts (preserves negative/over-1 intermediates).
-pub(super) fn parse_filter_unclamped(value: &str) -> Option<Vec<CssFilter>> {
-    let mut rest = value.trim();
-    if rest.eq_ignore_ascii_case("none") {
-        return Some(Vec::new());
-    }
-    if rest.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
-    while !rest.is_empty() {
-        let open = rest.find('(')?;
-        let close = open + super::background_props_parse::find_closing_paren(rest.get(open..)?)?;
-        let raw_name = rest.get(..open)?;
-        if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
-            return None;
-        }
-        let name = raw_name.to_ascii_lowercase();
-        let inner = rest.get(open + 1..close)?.trim();
-        let num_or_pct = |s: &str| {
-            let t = s.trim();
-            if let Some(p) = t.strip_suffix('%') {
-                p.trim()
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .map(|v| v / 100.0)
-            } else {
-                t.parse::<f32>().ok().filter(|v| v.is_finite())
-            }
-        };
-        let fallback = || {
-            super::background_props_effects::parse_filter(rest.get(..=close)?)
-                .and_then(|v| v.into_iter().next())
-        };
-        let item = if !inner.is_empty()
-            && let Some(ctor) = filter_amount_ctor(&name)
-        {
-            num_or_pct(inner).map(ctor).or_else(fallback)?
-        } else if name == "blur" && !inner.is_empty() {
-            inner
-                .strip_suffix("px")
-                .and_then(|s| s.trim().parse::<f32>().ok())
-                .filter(|v| v.is_finite())
-                .map(CssFilter::Blur)
-                .or_else(fallback)?
-        } else {
-            fallback()?
-        };
-        out.push(item);
-        rest = rest.get(close + 1..)?.trim_start();
-    }
-    Some(out)
-}
-
-fn filter_amount_ctor(name: &str) -> Option<fn(f32) -> CssFilter> {
-    Some(match name {
-        "brightness" => CssFilter::Brightness,
-        "contrast" => CssFilter::Contrast,
-        "opacity" => CssFilter::Opacity,
-        "saturate" => CssFilter::Saturate,
-        "grayscale" => CssFilter::Grayscale,
-        "invert" => CssFilter::Invert,
-        "sepia" => CssFilter::Sepia,
-        _ => return None,
-    })
 }
 
 /// Sync transitionable properties without dedicated `computed_style_ext` serializers into
@@ -775,7 +668,11 @@ pub(super) fn sync_transition_computed_prop(
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
-        "alignment-baseline" | "dominant-baseline" | "color-interpolation-filters" | "overlay" => {
+        "alignment-baseline"
+        | "baseline-source"
+        | "dominant-baseline"
+        | "color-interpolation-filters"
+        | "overlay" => {
             if let Some(v) = if matches!(norm, "initial" | "unset") {
                 initial_kw_value(property)
             } else {

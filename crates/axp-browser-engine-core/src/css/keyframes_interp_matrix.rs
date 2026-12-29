@@ -373,3 +373,186 @@ fn minor3(m: [f64; 16], sr: usize, sc: usize) -> f64 {
     s[0] * (s[4] * s[8] - s[5] * s[7]) - s[3] * (s[1] * s[8] - s[2] * s[7])
         + s[6] * (s[1] * s[5] - s[2] * s[4])
 }
+
+fn clamp_non_neg_length(len: super::types::Length) -> super::types::Length {
+    match len {
+        super::types::Length::Px(px) => super::types::Length::Px(px.max(0.0)),
+        super::types::Length::Percent(p) => super::types::Length::Percent(p.max(0.0)),
+        other => other,
+    }
+}
+
+fn is_zero_length(len: super::types::Length) -> bool {
+    match len {
+        super::types::Length::Px(px) => px.abs() <= 1e-6,
+        super::types::Length::Percent(p) => p.abs() <= 1e-6,
+        _ => false,
+    }
+}
+
+fn expand_quad_len(vals: &[super::types::Length]) -> Option<[super::types::Length; 4]> {
+    match vals {
+        [a] => Some([*a, *a, *a, *a]),
+        [a, b] => Some([*a, *b, *a, *b]),
+        [a, b, c] => Some([*a, *b, *c, *b]),
+        [a, b, c, d] => Some([*a, *b, *c, *d]),
+        _ => None,
+    }
+}
+
+fn parse_clip_lens(raw: &str) -> Option<Vec<super::types::Length>> {
+    let ctx = super::units::LengthContext::default();
+    let toks = super::flex_grid::split_top_level_whitespace(raw);
+    if toks.is_empty() {
+        return None;
+    }
+    toks.into_iter()
+        .map(|tok| {
+            let l = super::units::parse_length_percentage(tok, &ctx)?;
+            (!matches!(l, super::types::Length::Auto)).then_some(l)
+        })
+        .collect()
+}
+
+fn split_at_pos(inner: &str) -> (&str, Option<&str>) {
+    let lower = inner.to_ascii_lowercase();
+    if let Some(idx) = lower.find(" at ") {
+        (inner[..idx].trim(), Some(inner[idx + 4..].trim()))
+    } else {
+        (inner.trim(), None)
+    }
+}
+
+pub(super) fn try_interp_clip_radial(name: &str, s0: &str, s1: &str, t: f32) -> Option<String> {
+    let prefix_len = name.len() + 1;
+    let i0 = s0.get(prefix_len..)?.strip_suffix(')')?;
+    let i1 = s1.get(prefix_len..)?.strip_suffix(')')?;
+    let (r0_raw, p0_opt) = split_at_pos(i0);
+    let (r1_raw, p1_opt) = split_at_pos(i1);
+    let r0 = parse_clip_lens(r0_raw)?;
+    let r1 = parse_clip_lens(r1_raw)?;
+    let expected = if name == "circle" { 1 } else { 2 };
+    if r0.len() != expected || r1.len() != expected {
+        return None;
+    }
+    let rad_out: Vec<String> = r0
+        .into_iter()
+        .zip(r1)
+        .map(|(a, b)| {
+            let m = clamp_non_neg_length(super::keyframes_interp::interpolate_length(a, b, t));
+            super::keyframes_interp_ext::fmt_length_clean(m)
+        })
+        .collect();
+    if p0_opt.is_none() && p1_opt.is_none() {
+        return Some(format!("{name}({})", rad_out.join(" ")));
+    }
+    let pos0 = parse_clip_lens(p0_opt.unwrap_or("50% 50%"))?;
+    let pos1 = parse_clip_lens(p1_opt.unwrap_or("50% 50%"))?;
+    if pos0.len() != 2 || pos1.len() != 2 {
+        return None;
+    }
+    let pos_out: Vec<String> = pos0
+        .into_iter()
+        .zip(pos1)
+        .map(|(a, b)| {
+            let m = super::keyframes_interp::interpolate_length(a, b, t);
+            super::keyframes_interp_ext::fmt_length_clean(m)
+        })
+        .collect();
+    Some(format!(
+        "{name}({} at {})",
+        rad_out.join(" "),
+        pos_out.join(" ")
+    ))
+}
+
+fn split_inset_round(inner: &str) -> (&str, Option<&str>) {
+    let lower = inner.to_ascii_lowercase();
+    if let Some(idx) = lower.find(" round ") {
+        (inner[..idx].trim(), Some(inner[idx + 7..].trim()))
+    } else {
+        (inner.trim(), None)
+    }
+}
+
+pub(super) fn try_interp_clip_inset(s0: &str, s1: &str, t: f32) -> Option<String> {
+    let i0 = s0.get(6..)?.strip_suffix(')')?;
+    let i1 = s1.get(6..)?.strip_suffix(')')?;
+    let (e0_raw, r0_opt) = split_inset_round(i0);
+    let (e1_raw, r1_opt) = split_inset_round(i1);
+    let e0 = expand_quad_len(&parse_clip_lens(e0_raw)?)?;
+    let e1 = expand_quad_len(&parse_clip_lens(e1_raw)?)?;
+    let edges: Vec<String> = (0..4)
+        .map(|i| {
+            let m = super::keyframes_interp::interpolate_length(e0[i], e1[i], t);
+            super::keyframes_interp_ext::fmt_length_clean(m)
+        })
+        .collect();
+    if r0_opt.is_none() && r1_opt.is_none() {
+        return Some(format!("inset({})", edges.join(" ")));
+    }
+    let r0_str = r0_opt.unwrap_or("0px");
+    let r1_str = r1_opt.unwrap_or("0px");
+    if r0_str.contains('/') || r1_str.contains('/') {
+        return None;
+    }
+    let r0 = expand_quad_len(&parse_clip_lens(r0_str)?)?;
+    let r1 = expand_quad_len(&parse_clip_lens(r1_str)?)?;
+    let radii: Vec<super::types::Length> = (0..4)
+        .map(|i| clamp_non_neg_length(super::keyframes_interp::interpolate_length(r0[i], r1[i], t)))
+        .collect();
+    if radii.iter().all(|&r| is_zero_length(r)) {
+        return Some(format!("inset({})", edges.join(" ")));
+    }
+    let r_fmt: Vec<String> = radii
+        .into_iter()
+        .map(super::keyframes_interp_ext::fmt_length_clean)
+        .collect();
+    Some(format!(
+        "inset({} round {})",
+        edges.join(" "),
+        r_fmt.join(" ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_shape_interp_clamps_negative_radii() {
+        assert_eq!(
+            try_interp_clip_radial(
+                "circle",
+                "circle(0px at 50% 50%)",
+                "circle(26px at 50% 50%)",
+                -0.01
+            )
+            .as_deref(),
+            Some("circle(0px at 50% 50%)")
+        );
+        assert_eq!(
+            try_interp_clip_radial("circle", "circle(10px)", "circle(30px)", 0.4).as_deref(),
+            Some("circle(18px)")
+        );
+        assert_eq!(
+            try_interp_clip_radial(
+                "ellipse",
+                "ellipse(26px 26px at 50% 50%)",
+                "ellipse(0px 0px at 50% 50%)",
+                1.01
+            )
+            .as_deref(),
+            Some("ellipse(0px 0px at 50% 50%)")
+        );
+        assert_eq!(
+            try_interp_clip_inset(
+                "inset(10% 10% 10% 10% round 26px)",
+                "inset(10% 10% 10% 10%)",
+                1.01
+            )
+            .as_deref(),
+            Some("inset(10% 10% 10% 10%)")
+        );
+    }
+}
