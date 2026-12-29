@@ -165,7 +165,11 @@ fn t_html_chrome_layout_regressions() {
         })
         .collect();
 
-    let get = |id: &str| *rects.get(id).unwrap_or_else(|| panic!("missing {id} in:\n{out}"));
+    let get = |id: &str| {
+        *rects
+            .get(id)
+            .unwrap_or_else(|| panic!("missing {id} in:\n{out}"))
+    };
 
     // Inline metrics and replaced/form heights (1280x720 viewport).
     let a1 = get("a1");
