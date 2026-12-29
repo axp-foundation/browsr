@@ -248,7 +248,10 @@ pub(super) fn measure_inline_intrinsic_width(
             BoxKind::Inline if tree.html_hint(cid) == Some(HtmlLayoutHint::Br) => {
                 acc.break_line();
             }
-            BoxKind::Inline => {
+            BoxKind::Inline
+                if cstyle.writing_mode.is_vertical()
+                    == container_style.writing_mode.is_vertical() =>
+            {
                 let cedges = resolve_edges(cstyle, space);
                 let left_edge = cedges.border[3] + cedges.padding[3] + cedges.margin[3];
                 let right_edge = cedges.border[1] + cedges.padding[1] + cedges.margin[1];
@@ -258,7 +261,8 @@ pub(super) fn measure_inline_intrinsic_width(
                     stack.push(InlineWalkEvent::Enter(grand, cstyle));
                 }
             }
-            BoxKind::InlineBlock
+            BoxKind::Inline
+            | BoxKind::InlineBlock
             | BoxKind::InlineFlex
             | BoxKind::InlineGrid
             | BoxKind::Replaced

@@ -96,6 +96,7 @@ pub(super) fn make_br_item(
         font_ascent,
         font_descent,
         baseline_shift: 0.0,
+        rel_offset: (0.0, 0.0),
         paint: TextRunPaint::from_style(style, TextDecoration::default()),
         is_space: false,
         forced_break: true,
@@ -114,6 +115,7 @@ pub(super) enum InlineItem {
         font_ascent: f32,
         font_descent: f32,
         baseline_shift: f32,
+        rel_offset: (f32, f32),
         paint: TextRunPaint,
         is_space: bool,
         forced_break: bool,
@@ -126,6 +128,7 @@ pub(super) enum InlineItem {
         margin_bottom: f32,
         margin_left: f32,
         vertical_align: VerticalAlign,
+        rel_offset: (f32, f32),
     },
     OofPlaceholder {
         oof_idx: usize,
@@ -199,6 +202,7 @@ pub(super) struct InlineOpenData {
     pub(super) font_descent: f32,
     pub(super) line_height: f32,
     pub(super) baseline_shift: f32,
+    pub(super) rel_offset: (f32, f32),
 }
 
 impl InlineOpenData {
@@ -330,8 +334,8 @@ impl InlineSpanTracker {
             let width = (end_x - span.start_x).max(0.0);
             if width > 0.0 || span.saw_content || span.opened_this_line {
                 let rect = Rect {
-                    x: span.start_x,
-                    y: span.data.box_top(baseline_y),
+                    x: span.start_x + span.data.rel_offset.0,
+                    y: span.data.box_top(baseline_y) + span.data.rel_offset.1,
                     width,
                     height: span.data.box_height(),
                 };
@@ -359,8 +363,8 @@ impl InlineSpanTracker {
                 continue;
             }
             let rect = Rect {
-                x: span.start_x,
-                y: span.data.box_top(baseline_y),
+                x: span.start_x + span.data.rel_offset.0,
+                y: span.data.box_top(baseline_y) + span.data.rel_offset.1,
                 width,
                 height: span.data.box_height(),
             };
@@ -810,6 +814,7 @@ mod tests {
             margin_bottom: 0.0,
             margin_left: 0.0,
             vertical_align: va,
+            rel_offset: (0.0, 0.0),
         };
         let target_y = |filler_va: VerticalAlign, target_va: VerticalAlign| {
             let items = vec![atomic(60.0, filler_va), atomic(20.0, target_va)];

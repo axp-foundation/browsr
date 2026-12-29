@@ -466,7 +466,15 @@ fn layout_inline_children(
     );
     let saved_origin = (!is_effective_bfc && (content_x0 != 0.0 || content_y0 != 0.0))
         .then(|| floats.push_origin(content_x0, content_y0));
-    let inline_space = space.for_child(content_w, explicit_h);
+    let pct_h = if tree
+        .get(box_id)
+        .is_some_and(|n| n.kind == BoxKind::AnonymousBlock)
+    {
+        explicit_h.or(space.pct_base_height)
+    } else {
+        explicit_h
+    };
+    let inline_space = space.for_child(content_w, pct_h);
     let oof_start = local_oof.len();
     let mut f = layout_inline_box_with_memo(
         tree,
