@@ -2,11 +2,10 @@
 
 use std::cell::RefCell;
 
-use super::anim_eval::is_non_interpolable_keyword_transition;
-use super::anim_eval::set_computed_custom_prop;
-use super::anim_eval_props::{
-    extract_computed_prop, is_sizing_prop, logical_to_physical_prop, logical_to_physical_sizing,
+use super::anim_eval::{
+    is_non_interpolable_keyword_transition, set_calc_size_prop, set_computed_custom_prop,
 };
+use super::anim_eval_props::{extract_computed_prop, is_sizing_prop, logical_to_physical_prop};
 use super::cascade_decl::apply_cascaded_declaration;
 use super::keyframes_interp::interpolate_css_value_with_options;
 use super::pseudo_props::PseudoElementKind;
@@ -600,7 +599,7 @@ pub(super) fn apply_interpolated_transition(
     }
     let val = interp_transition_val(prop, from_val, to_val, eased, allow_kw);
     if val.starts_with("calc-size(") {
-        set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
+        set_calc_size_prop(out, prop, val);
     } else if is_sizing_prop(prop)
         && matches!(
             val.as_str(),
@@ -608,11 +607,11 @@ pub(super) fn apply_interpolated_transition(
         )
     {
         if matches!(prop, "width" | "height" | "block-size" | "inline-size") {
-            let phys = logical_to_physical_prop(out, prop);
             if allow_kw {
-                set_computed_custom_prop(out, phys, format!("calc-size({val}, size)"));
+                set_calc_size_prop(out, prop, format!("calc-size({val}, size)"));
             } else {
-                apply_cascaded_declaration(out, flags, phys, "auto");
+                let phys = logical_to_physical_prop(out, prop);
+                apply_cascaded_declaration(out, flags, phys, &val);
             }
         }
     } else {
@@ -649,7 +648,7 @@ fn store_transition_value(
     allow_keywords: bool,
 ) {
     if val.starts_with("calc-size(") {
-        set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
+        set_calc_size_prop(out, prop, val);
     } else if is_sizing_prop(prop)
         && matches!(
             val.as_str(),
@@ -657,8 +656,7 @@ fn store_transition_value(
         )
     {
         if matches!(prop, "width" | "height" | "block-size" | "inline-size") && allow_keywords {
-            let phys = logical_to_physical_prop(out, prop);
-            set_computed_custom_prop(out, phys, format!("calc-size({val}, size)"));
+            set_calc_size_prop(out, prop, format!("calc-size({val}, size)"));
         } else if val == from_val
             && let Some(pl) = extract_computed_prop(prev, prop)
         {
@@ -772,7 +770,7 @@ fn sizing_kw_override<'a>(
         ("max-height", false) | ("max-width", true) => Some("max-block-size"),
         _ => None,
     };
-    let phys = logical_to_physical_sizing(style, prop);
+    let phys = super::anim_eval_props::logical_to_physical_sizing(style, prop);
     map.get(prop)
         .or_else(|| (phys != prop).then(|| map.get(phys)).flatten())
         .or_else(|| alt.and_then(|l| map.get(l)))

@@ -7,11 +7,12 @@ use crate::css::{ComputedStyle, Length, StyleMap};
 use super::block_fc::{BlockChildrenOutput, FontContext, layout_block_box_inner_cached};
 use super::cache::FragmentCache;
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
+use super::margin_collapse::{MarginCollapse, advance_block_y};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, apply_relative_offset, shift_oof_entries};
 use super::sizing::{
-    BoxEdgesResolved, MarginCollapse, advance_block_y, compute_auto_margin_x, resolve_float_side,
-    stretch_height_border_box, style_calc_size_raw,
+    BoxEdgesResolved, compute_auto_margin_x, resolve_float_side, stretch_height_border_box,
+    style_calc_size_raw,
 };
 use super::tree::{BoxId, BoxTree};
 

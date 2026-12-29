@@ -71,6 +71,9 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
             crate::css::canonicalize_counter_ops(value, 0).map(Cow::Owned)
         }
         "cursor" => super::style_shorthands::canonicalize_cursor_value(value).map(Cow::Owned),
+        "animation-range" => {
+            super::style_shorthands::canonicalize_animation_range(value).map(Cow::Owned)
+        }
         "background-image"
         | "content"
         | "border-image-source"

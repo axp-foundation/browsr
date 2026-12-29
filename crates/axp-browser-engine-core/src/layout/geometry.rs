@@ -133,6 +133,58 @@ impl LayoutTree {
         })
     }
 
+    pub(super) fn with_used_end_margins(mut self, styles: &crate::css::StyleMap) -> Self {
+        let vp = self.viewport();
+        let mut margins = crate::opentype_cache::FxHashMap::default();
+        for b in self.boxes() {
+            if let Some(mr) = self.used_end_margin_for_box(b, styles, vp) {
+                margins.insert(b.slot_index, mr);
+            }
+        }
+        self.set_scroll_end_margins(margins);
+        self
+    }
+
+    fn used_end_margin_for_box(
+        &self,
+        b: &LayoutBox,
+        styles: &crate::css::StyleMap,
+        vp: super::tree::Viewport,
+    ) -> Option<f32> {
+        use crate::css::{Display, Overflow, Position};
+        if b.is_text || b.is_pseudo {
+            return None;
+        }
+        let pslot = b.parent_slot?;
+        let pstyle = styles.get(&pslot)?;
+        let is_scroll =
+            |ov: Overflow| matches!(ov, Overflow::Auto | Overflow::Scroll | Overflow::Hidden);
+        if !is_scroll(pstyle.overflow_x) && !is_scroll(pstyle.overflow_y) {
+            return None;
+        }
+        let cstyle = styles.get(&b.slot_index)?;
+        if matches!(cstyle.position, Position::Absolute | Position::Fixed)
+            || cstyle.display == Display::Inline
+            || cstyle.margin_auto.right
+        {
+            return None;
+        }
+        let pbox = self.get(pslot)?;
+        let [_, br, _, bl] = box_border_widths(pbox);
+        let pad_base = (pbox.bounds.width - bl - br).max(0.0);
+        let pad_r = pstyle.padding_lengths[1]
+            .resolve_with_viewport(pad_base, vp.width, vp.height)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let pad_l = pstyle.padding_lengths[3]
+            .resolve_with_viewport(pad_base, vp.width, vp.height)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let cb_w = (pad_base - pad_l - pad_r).max(0.0);
+        let mr = cstyle.margin_lengths[1].resolve_with_viewport(cb_w, vp.width, vp.height)?;
+        (mr.is_finite() && mr > 0.0).then_some(mr)
+    }
+
     /// Return `scrollWidth` and `scrollHeight` for `slot`, accounting for overflowing descendants.
     #[must_use]
     pub fn scroll_metrics(&self, slot: u32) -> Option<ScrollMetrics> {
@@ -148,6 +200,10 @@ impl LayoutTree {
         let origin_y = b.bounds.y + bt;
         let mut max_w = (b.bounds.width - bl - br).max(0.0);
         let mut max_h = (b.bounds.height - bt - bb).max(0.0);
+        let own_oh = self.scroll_overflow_height(slot) - bt - bb;
+        if own_oh.is_finite() && own_oh > max_h {
+            max_h = own_oh;
+        }
 
         let index = self.child_index();
         if index.first_child(slot).is_none() {
@@ -176,7 +232,9 @@ impl LayoutTree {
                 if visited.insert(child.slot_index, ()).is_some() {
                     continue;
                 }
-                let right = child.bounds.x + child.bounds.width - origin_x;
+                let right =
+                    child.bounds.x + child.bounds.width + self.scroll_end_margin(child.slot_index)
+                        - origin_x;
                 let bottom = child.bounds.y + child.bounds.height - origin_y;
                 if right.is_finite() && right > max_w {
                     max_w = right;
@@ -335,5 +393,172 @@ mod tests {
         assert!(high_pos < low_pos);
         assert!(!stack.contains(&pass));
         assert_eq!(layout.element_from_point(5000.0, 5000.0), None);
+    }
+
+    #[test]
+    fn scroll_width_over_constrained_block_in_inline_and_used_end_margin() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;">
+            <style>
+            .host { width: 100px; height: 50px; overflow: hidden; }
+            .child { width: 150px; height: 20px; margin-right: 20px; }
+            </style>
+            <div class="host" id="overConstrained">
+                <div>text<span><div class="child"></div></span></div>
+            </div>
+            <div class="host" id="marginIsUsed">text<div class="child"></div></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let over = find_slot_by_id(&dom, "overConstrained");
+        let used = find_slot_by_id(&dom, "marginIsUsed");
+        assert_eq!(
+            layout
+                .scroll_metrics(over)
+                .expect("over scroll")
+                .scroll_width,
+            150.0
+        );
+        assert_eq!(
+            layout
+                .scroll_metrics(used)
+                .expect("used scroll")
+                .scroll_width,
+            170.0
+        );
+    }
+
+    #[test]
+    fn scroll_width_grid_item_margin_inline_end_respects_scroll_container() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;">
+            <style>
+            .g { width: 100px; height: 100px; display: grid; }
+            .i { width: 50px; height: 50px; margin-inline-end: 950px; }
+            </style>
+            <div class="g" id="clip" style="overflow: clip;"><div class="i"></div></div>
+            <div class="g" id="vis_hid" style="overflow-x: visible; overflow-y: hidden;"><div class="i"></div></div>
+            <div class="g" id="vis_auto" style="overflow-x: visible; overflow-y: auto;"><div class="i"></div></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        assert_eq!(
+            layout
+                .scroll_metrics(find_slot_by_id(&dom, "clip"))
+                .expect("clip")
+                .scroll_width,
+            100.0
+        );
+        assert_eq!(
+            layout
+                .scroll_metrics(find_slot_by_id(&dom, "vis_hid"))
+                .expect("vis_hid")
+                .scroll_width,
+            1000.0
+        );
+        let mixed = find_slot_by_id(&dom, "vis_hid");
+        let mixed = styles.get(&mixed).expect("style");
+        assert_eq!(mixed.overflow_x, crate::css::Overflow::Auto);
+        assert_eq!(
+            layout
+                .scroll_metrics(find_slot_by_id(&dom, "vis_auto"))
+                .expect("vis_auto")
+                .scroll_width,
+            1000.0
+        );
+    }
+
+    #[test]
+    fn scroll_height_includes_end_self_collapsing_block_margins() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;">
+            <div id="t1" style="width:100px;height:100px;overflow:scroll;">
+                <div style="width:50px;height:100px;margin-bottom:10px;"></div>
+                <div></div>
+            </div>
+            <div id="t2" style="width:100px;height:100px;overflow:scroll;">
+                <div style="width:50px;height:100px;margin-bottom:10px;"></div>
+                <div style="margin-bottom:50px;"></div>
+            </div>
+            <div id="t3" style="width:100px;height:100px;overflow:scroll;">
+                <div style="width:50px;height:100px;margin-bottom:30px;"></div>
+                <div style="margin-bottom:100px;"><div style="margin-top:-20px;"></div></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        assert_eq!(
+            layout
+                .scroll_metrics(find_slot_by_id(&dom, "t1"))
+                .expect("t1")
+                .scroll_height,
+            110.0
+        );
+        assert_eq!(
+            layout
+                .scroll_metrics(find_slot_by_id(&dom, "t2"))
+                .expect("t2")
+                .scroll_height,
+            150.0
+        );
+        assert_eq!(
+            layout
+                .scroll_metrics(find_slot_by_id(&dom, "t3"))
+                .expect("t3")
+                .scroll_height,
+            180.0
+        );
+    }
+
+    #[test]
+    fn relpos_percentage_offset_inline_with_and_without_sibling_block() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;">
+            <div id="c1" style="width:400px;height:500px;">
+                <span style="position:relative;top:-5%"><img id="i1" style="width:100px;height:40px"></span>
+                <div></div>
+            </div>
+            <div id="c2" style="width:400px;height:500px;">
+                <span style="position:relative;top:-5%"><img id="i2" style="width:100px;height:40px"></span>
+            </div>
+            <div id="c3" style="width:400px;height:500px;">
+                <span style="position:relative;left:10%"><img id="i3" style="width:100px;height:40px"></span>
+                <div></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let c1 = layout.get(find_slot_by_id(&dom, "c1")).expect("c1").bounds;
+        let i1 = layout.get(find_slot_by_id(&dom, "i1")).expect("i1").bounds;
+        let c2 = layout.get(find_slot_by_id(&dom, "c2")).expect("c2").bounds;
+        let i2 = layout.get(find_slot_by_id(&dom, "i2")).expect("i2").bounds;
+        let c3 = layout.get(find_slot_by_id(&dom, "c3")).expect("c3").bounds;
+        let i3 = layout.get(find_slot_by_id(&dom, "i3")).expect("i3").bounds;
+        assert_eq!(i1.y - c1.y, -25.0);
+        assert_eq!(i2.y - c2.y, -25.0);
+        assert_eq!(i3.x - c3.x, 40.0);
+    }
+
+    #[test]
+    fn orthogonal_inline_with_border_shrink_to_fit_width() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;font-size:20px;line-height:1;">
+            <div style="display:inline-block;">
+                <span id="t" style="height:3em;writing-mode:vertical-rl;border-right:10px solid blue;">HHH</span>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let t = layout.get(find_slot_by_id(&dom, "t")).expect("t").bounds;
+        assert!(
+            t.width <= 40.2,
+            "expected vertical inline box width <= 40.2, got {}",
+            t.width
+        );
     }
 }

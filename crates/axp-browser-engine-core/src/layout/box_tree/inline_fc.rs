@@ -22,7 +22,9 @@ use super::inline_metrics::{
     should_skip_collapsible_space, transpose_fragment_for_vertical, trim_trailing_space,
 };
 use super::memo::LayoutMemo;
-use super::positioned_fc::{OutOfFlowEntry, is_abs_containing_block, place_and_record_float};
+use super::positioned_fc::{
+    OutOfFlowEntry, is_abs_containing_block, place_and_record_float, resolve_relative_offset,
+};
 use super::sizing::resolve_float_side;
 use super::tree::{BoxId, BoxKind, BoxTree};
 
@@ -197,6 +199,7 @@ enum InlineEntry<'a> {
         crate::css::TextDecoration,
         f32,
         Option<(BoxId, u32)>,
+        (f32, f32),
     ),
     Close(InlineCloseData),
 }
@@ -225,16 +228,18 @@ fn collect_inline_items(
         .children(parent_id)
         .iter()
         .rev()
-        .map(|&cid| InlineEntry::Visit(cid, inherited, root_dec, 0.0, None))
+        .map(|&cid| InlineEntry::Visit(cid, inherited, root_dec, 0.0, None, (0.0, 0.0)))
         .collect();
 
     while let Some(entry) = stack.pop() {
-        let (cid, cur_style, parent_dec, parent_shift, cb_inline) = match entry {
+        let (cid, cur_style, parent_dec, parent_shift, cb_inline, rel_offset) = match entry {
             InlineEntry::Close(data) => {
                 out.push(InlineItem::Close(data));
                 continue;
             }
-            InlineEntry::Visit(cid, cur_style, dec, shift, cb) => (cid, cur_style, dec, shift, cb),
+            InlineEntry::Visit(cid, cur_style, dec, shift, cb, rel) => {
+                (cid, cur_style, dec, shift, cb, rel)
+            }
         };
         let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
@@ -283,6 +288,7 @@ fn collect_inline_items(
             cid,
             cnode,
             cstyle,
+            inherited.overflow_x,
             styles,
             space,
             default_lh,
@@ -290,6 +296,7 @@ fn collect_inline_items(
             dec,
             parent_shift,
             cb_inline,
+            rel_offset,
             fonts,
             out_oof,
             memo,
@@ -305,6 +312,7 @@ fn emit_inline_box_item<'a>(
     cid: BoxId,
     cnode: &super::tree::LayoutBoxNode,
     cstyle: &'a ComputedStyle,
+    parent_overflow_x: crate::css::Overflow,
     styles: &StyleMap,
     space: ConstraintSpace,
     default_lh: f32,
@@ -312,6 +320,7 @@ fn emit_inline_box_item<'a>(
     dec: crate::css::TextDecoration,
     parent_shift: f32,
     cb_inline: Option<(BoxId, u32)>,
+    rel_offset: (f32, f32),
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
@@ -322,15 +331,43 @@ fn emit_inline_box_item<'a>(
         BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
             if let Some(raw) = cnode.text.as_deref() {
                 let slot = cnode.dom_slot.unwrap_or(0);
+                let start = out.len();
                 emit_text_items(slot, raw, cstyle, dec, parent_shift, fonts, out);
+                if rel_offset != (0.0, 0.0) {
+                    for item in &mut out[start..] {
+                        if let InlineItem::Text { rel_offset: ro, .. } = item {
+                            *ro = rel_offset;
+                        }
+                    }
+                }
             }
         }
         BoxKind::Inline if tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Br) => {
             out.push(make_br_item(cnode.dom_slot.unwrap_or(0), cstyle, fonts));
         }
+        BoxKind::Inline if cstyle.writing_mode.is_vertical() != is_vertical => {
+            let own_rel = resolve_relative_offset(cstyle, space);
+            let next_rel = (rel_offset.0 + own_rel.0, rel_offset.1 + own_rel.1);
+            push_atomic_inline_item(
+                tree,
+                cid,
+                cstyle,
+                styles,
+                space,
+                SizingMode::FitContent,
+                false,
+                next_rel,
+                fonts,
+                out_oof,
+                memo,
+                out,
+            );
+        }
         BoxKind::Inline => {
             let shift =
                 resolve_inline_baseline_shift(cstyle.vertical_align, default_lh, parent_shift);
+            let own_rel = resolve_relative_offset(cstyle, space);
+            let next_rel = (rel_offset.0 + own_rel.0, rel_offset.1 + own_rel.1);
             let mut next_cb = cb_inline;
             if let Some(dom_slot) = cnode.dom_slot
                 && cnode.pseudo.is_none()
@@ -338,13 +375,16 @@ fn emit_inline_box_item<'a>(
                 if is_abs_containing_block(cstyle) {
                     next_cb = Some((cid, dom_slot));
                 }
-                let (open, close) =
+                let (mut open, close) =
                     make_inline_open_close(cid, dom_slot, cstyle, space, shift, is_vertical, fonts);
+                open.rel_offset = next_rel;
                 out.push(InlineItem::Open(open));
                 stack.push(InlineEntry::Close(close));
             }
             for &grand in tree.children(cid).iter().rev() {
-                stack.push(InlineEntry::Visit(grand, cstyle, dec, shift, next_cb));
+                stack.push(InlineEntry::Visit(
+                    grand, cstyle, dec, shift, next_cb, next_rel,
+                ));
             }
         }
         kind @ (BoxKind::InlineBlock
@@ -360,8 +400,11 @@ fn emit_inline_box_item<'a>(
             } else {
                 SizingMode::FitContent
             };
+            let clamp_over =
+                kind == BoxKind::Block && parent_overflow_x == crate::css::Overflow::Visible;
             push_atomic_inline_item(
-                tree, cid, cstyle, styles, space, sizing, fonts, out_oof, memo, out,
+                tree, cid, cstyle, styles, space, sizing, clamp_over, rel_offset, fonts, out_oof,
+                memo, out,
             );
         }
         _ => {
@@ -372,6 +415,7 @@ fn emit_inline_box_item<'a>(
                     dec,
                     parent_shift,
                     cb_inline,
+                    rel_offset,
                 ));
             }
         }
@@ -411,6 +455,8 @@ fn push_atomic_inline_item(
     styles: &StyleMap,
     space: ConstraintSpace,
     sizing_mode: SizingMode,
+    clamp_overconstrained_end: bool,
+    rel_offset: (f32, f32),
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
@@ -436,14 +482,29 @@ fn push_atomic_inline_item(
         out_oof,
         memo,
     );
+    // An over-constrained block-level box in an inline flow whose containing block has
+    // visible overflow resolves its end margin negatively per CSS 2.2 §10.3.3, so the
+    // negative used end margin contributes nothing to the line's scrollable overflow.
+    let margin_right = if clamp_overconstrained_end
+        && let AvailableSize::Definite(avail_w) = space.available_width
+        && avail_w.is_finite()
+        && edges.margin[3] + frag.width + edges.margin[1] > avail_w
+    {
+        (avail_w - edges.margin[3] - frag.width)
+            .min(edges.margin[1])
+            .max(0.0)
+    } else {
+        edges.margin[1]
+    };
     out.push(InlineItem::Atomic {
         box_id: cid,
         fragment: frag,
         margin_top: edges.margin[0],
-        margin_right: edges.margin[1],
+        margin_right,
         margin_bottom: edges.margin[2],
         margin_left: edges.margin[3],
         vertical_align: cstyle.vertical_align,
+        rel_offset,
     });
 }
 
@@ -661,6 +722,7 @@ fn place_single_line(
                 line_height,
                 font_ascent,
                 baseline_shift,
+                rel_offset,
                 paint,
                 is_space,
                 ..
@@ -672,8 +734,8 @@ fn place_single_line(
                     inline_runs.push(InlineRun {
                         slot_index: dom_slot,
                         text,
-                        x,
-                        y: run_y,
+                        x: x + rel_offset.0,
+                        y: run_y + rel_offset.1,
                         width: advance,
                         height: line_height.max(strut.line_height),
                         background: paint.background,
@@ -697,6 +759,7 @@ fn place_single_line(
                 margin_bottom,
                 margin_left,
                 vertical_align,
+                rel_offset,
             } => {
                 tracker.mark_content();
                 let y = resolve_vertical_align_y(
@@ -712,8 +775,8 @@ fn place_single_line(
                 x += margin_left + fragment.width + margin_right;
                 placed_children.push(PlacedChild {
                     box_id,
-                    x: x - margin_right - fragment.width,
-                    y,
+                    x: x - margin_right - fragment.width + rel_offset.0,
+                    y: y + rel_offset.1,
                     fragment: Arc::new(fragment),
                 });
             }

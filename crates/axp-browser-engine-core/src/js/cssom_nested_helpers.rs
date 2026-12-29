@@ -5,13 +5,117 @@ use ecmar::{EcmaResult, JsValue, Vm};
 use crate::js::ecmar_rt::{arg, arg_str, js_num, js_undef, throw_dom_exception};
 
 use super::cssom_owner_sheet::sync_owner_style_element;
-use super::cssom_rules::read_ref_data;
+use super::cssom_rules::{SheetRefData, read_ref_data};
 use super::cssom_rules_fmt::{
-    css_text_for_rule, format_decl_list, format_nested_item_ctx, format_rule_css_text,
-    is_group_at_rule_selector, is_valid_nested_insert, read_decls_from_rule,
-    read_effective_nested_list, split_body_ordered, split_rule_block,
+    css_text_for_rule, decl_entries, format_decl_list, format_nested_item_ctx,
+    format_rule_css_text, is_group_at_rule_selector, is_valid_nested_insert, read_decls_from_rule,
+    read_effective_nested_list, split_body_ordered, split_rule_block, strip_leading_comments,
 };
-use super::cssom_sheet::CssStyleSheetData;
+use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules, step_css_quote};
+
+/// Serialize stylesheet rules for cascade sync, splicing inserted `CSSNestedDeclarations`.
+pub(super) fn serialize_sheet_rules(data: &CssStyleSheetData) -> String {
+    if data.inserted_nested_decls.is_empty() {
+        return data.rules.join("\n");
+    }
+    let mut out = Vec::with_capacity(data.rules.len());
+    for (ri, rule) in data.rules.iter().enumerate() {
+        let Some(extra) = data.inserted_nested_decls.get(&ri) else {
+            out.push(rule.clone());
+            continue;
+        };
+        let Some((p, body, _)) = split_rule_block(rule) else {
+            out.push(rule.clone());
+            continue;
+        };
+        let sel = p.trim_end_matches('{').trim();
+        let (decls, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+        let mut combined = extra.clone();
+        combined.append(&mut nested);
+        out.push(format_rule_css_text(sel, &decls, &combined));
+    }
+    out.join("\n")
+}
+
+/// Replace direct declarations in a rule block while preserving any nested rules.
+pub(super) fn rewrite_rule_block_decls(item: &str, cleaned: &str) -> String {
+    let Some((lp, lbody, _)) = split_rule_block(item) else {
+        return format_decl_list(cleaned);
+    };
+    let lsel = lp.trim_end_matches('{').trim();
+    let (_, lnested) = split_body_ordered(lbody, is_group_at_rule_selector(lsel));
+    let decl_list: Vec<String> = decl_entries(cleaned)
+        .map(|(k, v)| format!("{k}: {v};"))
+        .collect();
+    format_rule_css_text(lsel, &decl_list, &lnested)
+}
+
+/// Rewrite a nested `@media` rule's condition text and sync the owning `<style>` element.
+pub(super) fn rewrite_nested_media_condition(
+    vm: &mut Vm,
+    d: SheetRefData,
+    media_text: &str,
+) -> EcmaResult<()> {
+    let (owner, joined) = {
+        let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
+            return Ok(());
+        };
+        let Some(ri) = d.rule_idx else {
+            return Ok(());
+        };
+        let Some(ni) = d.nested_idx else {
+            return Ok(());
+        };
+        let offset = data.inserted_nested_decls.get(&ri).map_or(0, Vec::len);
+        let Some(adj) = ni.checked_sub(offset) else {
+            return Ok(());
+        };
+        let next_sel = if media_text.trim().is_empty() {
+            "@media".to_owned()
+        } else {
+            format!("@media {}", media_text.trim())
+        };
+        let Some(rule) = data.rules.get_mut(ri) else {
+            return Ok(());
+        };
+        let Some((p, body, _)) = split_rule_block(rule) else {
+            return Ok(());
+        };
+        let outer_sel = p.trim_end_matches('{').trim();
+        let (decls, mut nested) = split_body_ordered(body, is_group_at_rule_selector(outer_sel));
+        let Some(sub) = nested.get_mut(adj) else {
+            return Ok(());
+        };
+        let Some((sp, sbody, _)) = split_rule_block(sub) else {
+            return Ok(());
+        };
+        let ssel = sp.trim_end_matches('{').trim();
+        if let Some(si) = d.sub_nested_idx {
+            let (sdecls, mut snested) = split_body_ordered(sbody, is_group_at_rule_selector(ssel));
+            let Some(leaf) = snested.get_mut(si) else {
+                return Ok(());
+            };
+            let Some((_, lbody, _)) = split_rule_block(leaf) else {
+                return Ok(());
+            };
+            let (ldecls, lnested) = split_body_ordered(lbody, true);
+            *leaf = format_rule_css_text(&next_sel, &ldecls, &lnested);
+            *sub = format_rule_css_text(ssel, &sdecls, &snested);
+        } else {
+            let (sdecls, snested) = split_body_ordered(sbody, true);
+            *sub = format_rule_css_text(&next_sel, &sdecls, &snested);
+        }
+        *rule = format_rule_css_text(outer_sel, &decls, &nested);
+        (
+            data.owner.clone(),
+            data.owner.is_some().then(|| serialize_sheet_rules(data)),
+        )
+    };
+    if let Some(css) = joined {
+        sync_owner_style_element(vm, owner, &css)?;
+    }
+    Ok(())
+}
 
 /// Validate a top-level style rule selector and strip redundant `*::` prefixes.
 pub(super) fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String, ()> {
@@ -111,6 +215,13 @@ pub(super) fn style_rule_insert_rule(
             "invalid nested CSS rule",
         ));
     }
+    if raw_rule.starts_with('@') && !is_group_at_rule_selector(&raw_rule) {
+        return Err(throw_dom_exception(
+            vm,
+            "HierarchyRequestError",
+            "at-rule is not allowed inside a nested rule",
+        ));
+    }
     let normalized = if raw_rule.contains('{') {
         raw_rule
     } else {
@@ -140,7 +251,7 @@ pub(super) fn style_rule_insert_rule(
         (
             r,
             data.owner.clone(),
-            data.owner.is_some().then(|| data.rules.join("\n")),
+            data.owner.is_some().then(|| serialize_sheet_rules(data)),
         )
     };
     let idx = res.map_err(|(n, m)| throw_dom_exception(vm, n, m))?;
@@ -176,7 +287,7 @@ pub(super) fn style_rule_delete_rule(
         (
             r,
             data.owner.clone(),
-            data.owner.is_some().then(|| data.rules.join("\n")),
+            data.owner.is_some().then(|| serialize_sheet_rules(data)),
         )
     };
     res.map_err(|(name, msg)| throw_dom_exception(vm, name, msg))?;
@@ -464,6 +575,107 @@ pub(super) fn is_font_face_width_keyword(tok: &str) -> bool {
     )
 }
 
+/// Strip leading CSS whitespace, `<CDO-token>` (`<!--`), and `<CDC-token>` (`-->`).
+pub(super) fn strip_leading_cdo_cdc(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("-->") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("<!--") {
+            s = rest;
+        } else {
+            return s;
+        }
+    }
+}
+
+/// Return `true` when `raw` starts with a custom property declaration (`--<ident>:`).
+pub(super) fn is_custom_prop_decl_text(raw: &str) -> bool {
+    let s = strip_leading_comments(raw).trim_start();
+    let Some(rest) = s.strip_prefix("--") else {
+        return false;
+    };
+    let Some(colon_idx) = rest.find(':') else {
+        return false;
+    };
+    let name = &rest[..colon_idx];
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Return `true` when a top-level qualified rule looks like a custom property declaration.
+pub(super) fn is_ambiguous_custom_prop_rule(raw: &str) -> bool {
+    raw.contains('{') && is_custom_prop_decl_text(raw)
+}
+
+/// Split a rule block body into `(item_text, is_custom_prop_decl)` entries.
+///
+/// Inside style rules (`!is_group_rule`), a `--<ident>:` sequence encountered before `{` is
+/// consumed through the next top-level `;` or end-of-block instead of splitting at `{}`.
+pub(super) fn split_style_body_items(body: &str, is_group_rule: bool) -> Vec<(String, bool)> {
+    if is_group_rule {
+        return split_top_level_rules(body)
+            .into_iter()
+            .map(|p| (p, false))
+            .collect();
+    }
+    let mut out = Vec::new();
+    let (mut start, mut depth, mut quote, mut escaped) = (0usize, 0usize, None, false);
+    let mut chars = body.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if step_css_quote(&mut quote, &mut escaped, ch) {
+            continue;
+        }
+        match ch {
+            '{' if depth == 0 && is_custom_prop_decl_text(&body[start..idx]) => {
+                let mut end = body.len();
+                for (si, sch) in chars.by_ref() {
+                    if step_css_quote(&mut quote, &mut escaped, sch) {
+                        continue;
+                    }
+                    if sch == ';' {
+                        end = si;
+                        break;
+                    }
+                }
+                let s = body[start..end].trim();
+                if !s.is_empty() {
+                    out.push((s.to_owned(), true));
+                }
+                start = end.saturating_add(1).min(body.len());
+            }
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let s = body[start..=idx].trim();
+                    if !s.is_empty() {
+                        out.push((s.to_owned(), false));
+                    }
+                    start = idx + 1;
+                }
+            }
+            ';' if depth == 0 => {
+                let s = body[start..=idx].trim();
+                if !s.is_empty() {
+                    out.push((s.to_owned(), false));
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < body.len() {
+        let s = body[start..].trim();
+        if !s.is_empty() {
+            out.push((s.to_owned(), false));
+        }
+    }
+    out
+}
+
 pub(super) fn is_non_neg_pct(tok: &str) -> bool {
     tok.strip_suffix('%')
         .and_then(|n| n.trim().parse::<f64>().ok())
@@ -513,5 +725,61 @@ mod tests {
         );
         delete_nested_rule_in_data(&mut data, Some(0), None, 0.0).expect("delete");
         assert!(read_rule_nested_items(&data, 0, None).is_empty());
+    }
+
+    #[test]
+    fn serialize_sheet_rules_includes_inserted_nested_decls_after_direct_decls() {
+        let mut data = CssStyleSheetData::default();
+        data.rules = vec!["div { z-index: 1; & { z-index: 2; } }".to_owned()];
+        insert_nested_rule_in_data(
+            &mut data,
+            Some(0),
+            None,
+            "z-index: 3;".to_owned(),
+            Some(0.0),
+        )
+        .expect("insert");
+        assert_eq!(
+            serialize_sheet_rules(&data),
+            "div {\n  z-index: 1;\n  z-index: 3;\n  & { z-index: 2; }\n}"
+        );
+    }
+
+    #[test]
+    fn rewrite_rule_block_decls_preserves_nested_rules() {
+        let updated = rewrite_rule_block_decls(
+            "div { color: red; & .child { background: blue; } }",
+            "color: green;",
+        );
+        assert_eq!(
+            updated,
+            "div {\n  color: green;\n  & .child { background: blue; }\n}"
+        );
+    }
+
+    #[test]
+    fn strips_leading_cdo_and_cdc_tokens() {
+        assert_eq!(
+            strip_leading_cdo_cdc("-->\n\n--foo { color: blue; }"),
+            "--foo { color: blue; }"
+        );
+        assert_eq!(strip_leading_cdo_cdc("<!-- --> .a { }"), ".a { }");
+        assert_eq!(strip_leading_cdo_cdc("-->"), "");
+    }
+
+    #[test]
+    fn detects_ambiguous_custom_prop_rules_and_splits_nested_body() {
+        assert!(is_ambiguous_custom_prop_rule("--x:hover { }"));
+        assert!(is_ambiguous_custom_prop_rule("--x:hover { ] }"));
+        assert!(!is_ambiguous_custom_prop_rule(".a { }"));
+        assert!(!is_ambiguous_custom_prop_rule("--x: 1;"));
+        let items = split_style_body_items(".a { }\n    --x:hover { }\n    .b { }", false);
+        assert_eq!(
+            items,
+            vec![
+                (".a { }".to_owned(), false),
+                ("--x:hover { }\n    .b { }".to_owned(), true),
+            ]
+        );
     }
 }

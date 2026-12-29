@@ -460,6 +460,75 @@ pub(super) fn get_column_rule_shorthand(css: &str) -> String {
     }
 }
 
+fn is_animation_range_name(tok: &str) -> bool {
+    matches!(
+        tok,
+        "cover" | "contain" | "entry" | "exit" | "entry-crossing" | "exit-crossing"
+    )
+}
+
+fn format_animation_range_point(name: &str, offset: Option<&str>, default_offset: &str) -> String {
+    if name == "normal" {
+        return "normal".to_owned();
+    }
+    match offset {
+        Some(off) if off != default_offset => format!("{name} {off}"),
+        Some(_) if !name.is_empty() => name.to_owned(),
+        Some(off) => off.to_owned(),
+        None => name.to_owned(),
+    }
+}
+
+pub(super) fn canonicalize_animation_range(value: &str) -> Option<String> {
+    let items = split_top_level_char(value, ',');
+    if items.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut changed = false;
+    for item in items {
+        let lower = item.to_ascii_lowercase();
+        let toks = split_top_level_ws_items(&lower);
+        let mut points: Vec<(&str, Option<&str>)> = Vec::with_capacity(2);
+        let mut i = 0;
+        while i < toks.len() {
+            let t = toks[i];
+            if t == "normal" {
+                points.push(("normal", None));
+                i += 1;
+            } else if is_animation_range_name(t) {
+                let off = toks
+                    .get(i + 1)
+                    .copied()
+                    .filter(|next| *next != "normal" && !is_animation_range_name(next));
+                points.push((t, off));
+                i += if off.is_some() { 2 } else { 1 };
+            } else {
+                points.push(("", Some(t)));
+                i += 1;
+            }
+        }
+        let serialized = match points.as_slice() {
+            [(sn, so), (en, eo)] => {
+                let s = format_animation_range_point(sn, *so, "0%");
+                let e = format_animation_range_point(en, *eo, "100%");
+                if s == "normal" && e == "normal" {
+                    "normal".to_owned()
+                } else {
+                    format!("{s} {e}")
+                }
+            }
+            [(sn, so)] => format_animation_range_point(sn, *so, "0%"),
+            _ => return None,
+        };
+        if serialized != item {
+            changed = true;
+        }
+        out.push(serialized);
+    }
+    changed.then(|| out.join(", "))
+}
+
 pub(crate) fn camel_to_kebab(name: &str) -> std::borrow::Cow<'_, str> {
     if !name.bytes().any(|b| b.is_ascii_uppercase()) {
         return std::borrow::Cow::Borrowed(name);
@@ -561,5 +630,24 @@ mod tests {
             ])
         );
         assert_eq!(expand_text_decoration_shorthand("none underline"), None);
+    }
+
+    #[test]
+    fn canonicalizes_animation_range_endpoints() {
+        assert_eq!(
+            canonicalize_animation_range("entry 0% exit 0%").as_deref(),
+            Some("entry exit 0%")
+        );
+        assert_eq!(
+            canonicalize_animation_range("normal cover 100%").as_deref(),
+            Some("normal cover")
+        );
+        assert_eq!(
+            canonicalize_animation_range("entry 0% exit 100%").as_deref(),
+            Some("entry exit")
+        );
+        assert_eq!(canonicalize_animation_range("normal cover 0%"), None);
+        assert_eq!(canonicalize_animation_range("cover 50% exit 0%"), None);
+        assert_eq!(canonicalize_animation_range("normal exit 50%"), None);
     }
 }

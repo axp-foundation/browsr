@@ -479,6 +479,8 @@ pub struct LayoutTree {
     scroll_areas: std::collections::HashMap<u32, ScrollArea>,
     reach: (f32, f32),
     page_user_axes: (bool, bool),
+    scroll_end_margins: crate::opentype_cache::FxHashMap<u32, f32>,
+    scroll_overflow_heights: crate::opentype_cache::FxHashMap<u32, f32>,
 }
 
 impl LayoutTree {
@@ -510,6 +512,8 @@ impl LayoutTree {
             scroll_areas: std::collections::HashMap::new(),
             reach: (0.0, 0.0),
             page_user_axes: (true, true),
+            scroll_end_margins: crate::opentype_cache::FxHashMap::default(),
+            scroll_overflow_heights: crate::opentype_cache::FxHashMap::default(),
         }
     }
 
@@ -569,6 +573,32 @@ impl LayoutTree {
                 .filter(|&p| p != slot);
         }
         around
+    }
+
+    pub(super) fn with_scroll_overflow_heights(
+        mut self,
+        heights: crate::opentype_cache::FxHashMap<u32, f32>,
+    ) -> Self {
+        self.scroll_overflow_heights = heights;
+        self
+    }
+
+    pub(super) fn scroll_overflow_height(&self, slot: u32) -> f32 {
+        self.scroll_overflow_heights
+            .get(&slot)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    pub(super) fn set_scroll_end_margins(
+        &mut self,
+        margins: crate::opentype_cache::FxHashMap<u32, f32>,
+    ) {
+        self.scroll_end_margins = margins;
+    }
+
+    pub(super) fn scroll_end_margin(&self, slot: u32) -> f32 {
+        self.scroll_end_margins.get(&slot).copied().unwrap_or(0.0)
     }
 
     pub(super) fn with_inline_fragments(

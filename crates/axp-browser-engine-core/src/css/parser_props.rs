@@ -398,6 +398,9 @@ fn apply_background_image(style: &mut ComputedStyle, raw_value: &str, v: &str) {
     if v == "none" {
         style.background_gradient = None;
         style.background_layers.clear();
+        if let Some(map) = &mut style.computed_colors {
+            map.remove("background-image");
+        }
         return;
     }
     if let Some(images) = parse_background_image(raw_value) {
@@ -415,6 +418,15 @@ fn apply_background_image(style: &mut ComputedStyle, raw_value: &str, v: &str) {
             BackgroundImage::LinearGradient(g) => Some(g.clone()),
             _ => None,
         });
+    } else if let Some(img_css) =
+        super::image_set::format_computed_css_image_color(raw_value, style.color)
+    {
+        style.background_gradient = None;
+        style.background_layers.clear();
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("background-image".to_owned(), img_css);
     } else if let Some(grad) =
         parse_linear_gradient(v, |c| parse_color_with_current(c, style.color))
     {

@@ -1,11 +1,43 @@
 //! Apply generated Web IDL constructor metadata (`name`, `length`, `Symbol.toStringTag`)
 //! to exposed globals after realm installation.
 
-use ecmar::{EcmaResult, Handle, HeapKind, Vm};
+use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
 
 use crate::js::ecmar_rt::{define_ctor_meta, define_to_string_tag, get_prop};
 use crate::js::idl_core_ctors::{resolve_exposed_parent_proto, set_proto_handle};
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
+
+fn lookup_idl_parent(name: &str) -> Option<&'static str> {
+    let idx = IDL_WINDOW_INTERFACES
+        .binary_search_by_key(&name, |entry| entry.0)
+        .ok()?;
+    IDL_WINDOW_INTERFACES[idx].1
+}
+
+fn find_exposed_ctor(vm: &mut Vm, window: Handle, name: &str) -> Option<Handle> {
+    let val = vm
+        .get_global(name)
+        .filter(|v| !v.is_undefined())
+        .or_else(|| {
+            get_prop(vm, window, name)
+                .ok()
+                .filter(|v| !v.is_undefined())
+        })?;
+    val.as_handle()
+        .filter(|h| matches!(h.kind(), HeapKind::NativeFn | HeapKind::Function))
+}
+
+fn resolve_parent_ctor(vm: &mut Vm, window: Handle, name: &str) -> Option<Handle> {
+    let mut current = name;
+    for _ in 0..16 {
+        let parent = lookup_idl_parent(current)?;
+        if let Some(h) = find_exposed_ctor(vm, window, parent) {
+            return Some(h);
+        }
+        current = parent;
+    }
+    None
+}
 
 fn sym_to_string_tag_key(vm: &mut Vm) -> Option<String> {
     crate::js::live_collections::collection_sym_to_string_tag_key(vm).or_else(|| {
@@ -65,7 +97,42 @@ pub(crate) fn apply_idl_ctor_metadata(vm: &mut Vm, window: Handle) -> EcmaResult
             }
         }
     }
+    wire_idl_ctor_inheritance(vm, window);
     Ok(())
+}
+
+fn wire_idl_ctor_inheritance(vm: &mut Vm, window: Handle) {
+    let Some(obj_ctor) = vm
+        .get_global("Object")
+        .or_else(|| get_prop(vm, window, "Object").ok())
+    else {
+        return;
+    };
+    let Ok(set_proto_fn) = vm.get_property(obj_ctor, "setPrototypeOf") else {
+        return;
+    };
+    if set_proto_fn.is_undefined() {
+        return;
+    }
+    for &(name, parent, _, _) in IDL_WINDOW_INTERFACES {
+        if parent.is_none() {
+            continue;
+        }
+        let Some(ctor_h) = find_exposed_ctor(vm, window, name) else {
+            continue;
+        };
+        let Some(parent_h) = resolve_parent_ctor(vm, window, name) else {
+            continue;
+        };
+        if ctor_h == parent_h {
+            continue;
+        }
+        let _ = vm.call_value(
+            set_proto_fn,
+            obj_ctor,
+            &[JsValue::from_handle(ctor_h), JsValue::from_handle(parent_h)],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +250,8 @@ mod tests {
             check(Object.getPrototypeOf(XMLDocument.prototype) === Document.prototype, "XMLDocument->Document");
             check(Object.getPrototypeOf(CSSStyleRule.prototype) === CSSGroupingRule.prototype, "CSSStyleRule->CSSGroupingRule");
             check(Object.getPrototypeOf(CSSGroupingRule.prototype) === CSSRule.prototype, "CSSGroupingRule->CSSRule");
+            check(Object.getPrototypeOf(CSSStyleRule) === CSSGroupingRule, "CSSStyleRule-ctor->CSSGroupingRule");
+            check(Object.getPrototypeOf(CSSGroupingRule) === CSSRule, "CSSGroupingRule-ctor->CSSRule");
             check(Object.getPrototypeOf(MediaQueryList.prototype) === EventTarget.prototype, "MediaQueryList->EventTarget");
             check(Object.getPrototypeOf(VisualViewport.prototype) === EventTarget.prototype, "VisualViewport->EventTarget");
             check(Object.getPrototypeOf(Performance.prototype) === EventTarget.prototype, "Performance->EventTarget");

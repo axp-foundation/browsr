@@ -160,12 +160,14 @@ pub(super) fn compute_element_style_uncached(
     }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
-    if tag == "textarea" {
-        // A text area always scrolls its text.
+    let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+    if tag == "textarea" || scrolls(style.overflow_x) || scrolls(style.overflow_y) {
+        // A box that scrolls on one axis scrolls on both, except on an axis with `clip`. A text
+        // area always scrolls its text.
         for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
             *overflow = match *overflow {
                 Overflow::Visible => Overflow::Auto,
-                Overflow::Clip => Overflow::Hidden,
+                Overflow::Clip if tag == "textarea" => Overflow::Hidden,
                 other => other,
             };
         }

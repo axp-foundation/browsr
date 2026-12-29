@@ -735,6 +735,34 @@ pub(super) fn is_valid_rotate(lower: &str) -> bool {
     }
 }
 
+pub(super) fn is_valid_time_list(lower: &str, allow_negative: bool, allow_auto: bool) -> bool {
+    super::values::split_top_level_commas(lower)
+        .into_iter()
+        .all(|i| {
+            (allow_auto && i.trim() == "auto")
+                || parse_time_ms(i.trim()).is_some_and(|ms| allow_negative || ms >= 0.0)
+        })
+}
+
+pub(super) fn is_valid_fill_mode_list(lower: &str) -> bool {
+    super::values::split_top_level_commas(lower)
+        .into_iter()
+        .all(|item| matches!(item.trim(), "none" | "forwards" | "backwards" | "both"))
+}
+
+pub(super) fn parse_time_ms(value: &str) -> Option<f32> {
+    if let Some(ms) = value.strip_suffix("ms") {
+        let n = ms.trim().parse::<f32>().ok()?;
+        return n.is_finite().then_some(n);
+    }
+    if let Some(secs) = value.strip_suffix('s') {
+        let n = secs.trim().parse::<f32>().ok()?;
+        let ms = n * 1000.0;
+        return ms.is_finite().then_some(ms);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

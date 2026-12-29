@@ -355,11 +355,21 @@ fn replaced_meta_from_slot(
             };
             (nw, nh, ratio)
         }
-        ReplacedKind::Canvas | ReplacedKind::Video => {
+        ReplacedKind::Canvas => {
             let w = attr_width.unwrap_or(300.0);
             let h = attr_height.unwrap_or(150.0);
             let r = (h > 0.0).then_some(w / h);
             (Some(w), Some(h), r)
+        }
+        ReplacedKind::Video => {
+            let loaded = slot.natural_size.map(|(w, h)| (w as f32, h as f32));
+            let nw = attr_width.or_else(|| loaded.map(|(w, _)| w));
+            let nh = attr_height.or_else(|| loaded.map(|(_, h)| h));
+            let r = match (nw, nh) {
+                (Some(w), Some(h)) if h > 0.0 => Some(w / h),
+                _ => None,
+            };
+            (nw, nh, r)
         }
         _ => (attr_width, attr_height, None),
     };

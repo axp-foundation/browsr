@@ -349,6 +349,13 @@ fn parse_selector_token(
             }
             (0, 0, 0)
         }
+        Token::Delim('&') => {
+            if !st.flush() {
+                return SelectorStep::Invalid;
+            }
+            st.current.pseudos.push(PseudoClass::Scope);
+            (0, 1, 0)
+        }
         Token::IDHash(id) | Token::Hash(id) if !has_non_printable(id) => {
             let id = id.to_string();
             if !st.flush() {
@@ -385,22 +392,7 @@ fn parse_selector_token(
             (0, 1, 0)
         }
         Token::Colon => {
-            if st.pending_comb.is_some() {
-                if st.last_pe.is_some() {
-                    return SelectorStep::Invalid;
-                }
-                st.parts
-                    .push((st.pending_comb.take(), std::mem::take(&mut st.current)));
-                st.last_pe = None;
-            }
-            let Some(d) = parse_pseudo_selector(
-                parser,
-                &mut st.current,
-                &mut st.last_pe,
-                allow_pe,
-                depth,
-                hit_depth,
-            ) else {
+            let Some(d) = parse_colon_selector_step(parser, st, allow_pe, depth, hit_depth) else {
                 return SelectorStep::Invalid;
             };
             d
@@ -408,6 +400,31 @@ fn parse_selector_token(
         _ => return SelectorStep::Invalid,
     };
     SelectorStep::Delta(delta)
+}
+
+fn parse_colon_selector_step(
+    parser: &mut Parser<'_>,
+    st: &mut SelectorParseState,
+    allow_pe: bool,
+    depth: usize,
+    hit_depth: &mut bool,
+) -> Option<(u32, u32, u32)> {
+    if st.pending_comb.is_some() {
+        if st.last_pe.is_some() {
+            return None;
+        }
+        st.parts
+            .push((st.pending_comb.take(), std::mem::take(&mut st.current)));
+        st.last_pe = None;
+    }
+    parse_pseudo_selector(
+        parser,
+        &mut st.current,
+        &mut st.last_pe,
+        allow_pe,
+        depth,
+        hit_depth,
+    )
 }
 
 fn finalize_selector(
@@ -1319,5 +1336,20 @@ mod tests {
         }
         assert!(parse_selector_list_strict("::scroll-button(up)").is_ok());
         assert!(parse_selector_list_strict("::scroll-button(*)").is_ok());
+    }
+
+    #[test]
+    fn parses_top_level_nesting_selector_as_scope() {
+        let sel = parse_selector_list_strict("&").expect("& valid");
+        assert_eq!(sel.selectors.len(), 1);
+        assert_eq!(sel.selectors[0].specificity, (0, 1, 0));
+        assert!(matches!(
+            sel.selectors[0].subject.pseudos.as_slice(),
+            [PseudoClass::Scope]
+        ));
+        let child = parse_selector_list_strict("& > .foo").expect("& > .foo valid");
+        assert_eq!(child.selectors.len(), 1);
+        assert_eq!(child.selectors[0].links.len(), 1);
+        assert!(parse_selector_list_strict("&div").is_err());
     }
 }

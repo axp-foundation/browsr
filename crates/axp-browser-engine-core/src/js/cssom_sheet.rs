@@ -19,7 +19,8 @@ use crate::js::element::ElementHandle;
 use crate::js::iframe::{read_doc_dom, read_doc_id};
 
 use super::cssom_nested_helpers::{
-    RuleCascadeClass, classify_rule_cascade, validate_and_canonicalize_style_rule,
+    RuleCascadeClass, classify_rule_cascade, is_ambiguous_custom_prop_rule, serialize_sheet_rules,
+    strip_leading_cdo_cdc, validate_and_canonicalize_style_rule,
 };
 use super::cssom_owner_sheet::{
     doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_sheet_disabled,
@@ -156,7 +157,7 @@ pub(crate) fn active_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> Vec<St
         .iter()
         .filter_map(|&h| vm.host_data::<CssStyleSheetData>(h))
         .filter(|s| !s.disabled && !s.rules.is_empty())
-        .map(|s| s.rules.join("\n"))
+        .map(serialize_sheet_rules)
         .collect()
 }
 
@@ -185,7 +186,7 @@ pub(crate) fn active_shadow_adopted_css_for_doc(
                 && !s.disabled
                 && !s.rules.is_empty()
             {
-                out.push((key, s.rules.join("\n")));
+                out.push((key, serialize_sheet_rules(s)));
             }
         }
     }
@@ -335,8 +336,8 @@ pub(super) fn normalize_escaped_eof(val: &str) -> std::borrow::Cow<'_, str> {
 pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
     let mut rules = Vec::new();
     let mut push = |raw: &str| {
-        let s = raw.trim();
-        if !s.is_empty() && rules.len() < MAX_CSS_RULES {
+        let s = strip_leading_cdo_cdc(raw).trim();
+        if !s.is_empty() && !is_ambiguous_custom_prop_rule(s) && rules.len() < MAX_CSS_RULES {
             rules.push(s.to_owned());
         }
     };
@@ -377,7 +378,7 @@ fn sheet_replace_sync(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
         data.rules = parsed;
         data.rule_objects.clear();
         data.inserted_nested_decls.clear();
-        let joined = data.owner.is_some().then(|| data.rules.join("\n"));
+        let joined = data.owner.is_some().then(|| serialize_sheet_rules(data));
         (data.owner.clone(), joined)
     };
     if let Some(css) = joined {
@@ -478,7 +479,7 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         }
         data.rule_objects.insert(idx, None);
         let to_shift = data.rule_objects[idx + 1..].to_vec();
-        let joined = data.owner.is_some().then(|| data.rules.join("\n"));
+        let joined = data.owner.is_some().then(|| serialize_sheet_rules(data));
         (idx, data.owner.clone(), joined, to_shift)
     };
     shift_cached_rule_indices(vm, &to_shift, 1);
@@ -546,7 +547,7 @@ fn delete_rule_at(vm: &mut Vm, this: JsValue, n: f64) -> EcmaResult<JsValue> {
         } else {
             Vec::new()
         };
-        let joined = data.owner.is_some().then(|| data.rules.join("\n"));
+        let joined = data.owner.is_some().then(|| serialize_sheet_rules(data));
         (data.owner.clone(), joined, to_shift)
     };
     shift_cached_rule_indices(vm, &to_shift, -1);
@@ -1194,6 +1195,18 @@ mod tests {
         assert_eq!(
             escaped_quote,
             vec![r#"a { content: "\"}"; color: blue }"#, "b { color: red }"]
+        );
+        assert_eq!(
+            split_top_level_rules("-->\n\n--foo { color: blue; }"),
+            vec!["--foo { color: blue; }"]
+        );
+        assert_eq!(
+            split_top_level_rules(".a { }\n--x:hover { }\n.b { }"),
+            vec![".a { }", ".b { }"]
+        );
+        assert_eq!(
+            split_top_level_rules(".a { }\n--x:hover { ] }\n.b { }"),
+            vec![".a { }", ".b { }"]
         );
     }
 

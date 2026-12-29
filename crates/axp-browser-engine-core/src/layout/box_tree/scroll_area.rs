@@ -2,13 +2,16 @@
 
 use std::collections::HashMap;
 
-use crate::css::{ComputedStyle, Overflow, OverscrollBehavior, Position, StyleMap, WritingMode};
+use crate::css::{
+    ComputedStyle, Display, Overflow, OverscrollBehavior, Position, StyleMap, WritingMode,
+};
 use crate::dom::SlabDom;
 use crate::layout::entry::finite_or;
 use crate::layout::tree::{LayoutBox, Rect, ScrollArea};
 use crate::text_shaping::TextDirection;
 
 use super::fc::{Fragment, PlacedChild};
+use super::margin_collapse::{MarginCollapse, is_self_collapsing_frag};
 use super::positioned_fc::resolve_transform_translation;
 use super::tree::{BoxTree, LayoutBoxNode};
 
@@ -180,19 +183,30 @@ fn content_extent(
     };
     let is_in_flow =
         |style: &ComputedStyle| !matches!(style.position, Position::Absolute | Position::Fixed);
+    // Flex items and grid items keep their own margins.
+    let is_block_flow = !matches!(style.display, Display::Flex | Display::Grid);
+    let mut edge = port.y + style.padding.top.max(0.0);
+    let mut below = MarginCollapse::default();
     for child in &fragment.children {
         let child_style = style_of(child);
         if is_in_flow(child_style) {
-            let below = child_style
-                .margin
-                .bottom
-                .max(child.fragment.margin_collapsed_bottom);
-            extent.add(
-                both,
-                child.x,
-                child.x + child.fragment.width + child_style.margin.right.max(0.0),
-                child.y + child.fragment.height + below.max(0.0),
-            );
+            let part = &child.fragment;
+            let margin = child_style.margin;
+            let right = child.x + part.width + margin.right.max(0.0);
+            let below = if is_block_flow && is_self_collapsing_frag(part) {
+                // The margins of an empty block join the margin that is there already.
+                below.push(margin.top);
+                below.push(part.margin_collapsed_top);
+                below.push(margin.bottom);
+                below.push(part.margin_collapsed_bottom);
+                edge + below.resolve()
+            } else {
+                below = MarginCollapse::from_margin(margin.bottom);
+                below.push(part.margin_collapsed_bottom);
+                edge = child.y + part.height;
+                edge + below.resolve().max(0.0)
+            };
+            extent.add(both, child.x, right, below);
         }
     }
     // The padding after the content scrolls too.
@@ -234,6 +248,8 @@ fn content_extent(
 pub(super) struct ScrollWalk {
     pub(super) page: PageOverflow,
     pub(super) areas: HashMap<u32, ScrollArea>,
+    /// Height with all content of the boxes whose content is higher than the box.
+    pub(super) overflow_heights: crate::opentype_cache::FxHashMap<u32, f32>,
     reach: (f32, f32),
 }
 
@@ -242,6 +258,15 @@ impl ScrollWalk {
         Self {
             page,
             ..Self::default()
+        }
+    }
+
+    /// Remember the height of the content of `slot` when it is higher than the box.
+    pub(super) fn note_overflow(&mut self, slot: Option<u32>, fragment: &Fragment) {
+        if let Some(slot) = slot
+            && fragment.overflow_height > fragment.height
+        {
+            self.overflow_heights.insert(slot, fragment.overflow_height);
         }
     }
 

@@ -12,7 +12,9 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::idl_core_ctors::core_iface_proto;
 
-use super::cssom_nested_helpers::normalize_decl_value;
+use super::cssom_nested_helpers::{
+    is_custom_prop_decl_text, normalize_decl_value, split_style_body_items,
+};
 use super::cssom_rules::{SheetRefData, build_css_rule_obj, wrap_proxy};
 use super::cssom_sheet::{
     CssStyleSheetData, normalize_escaped_eof, split_top_level_rules, step_css_quote,
@@ -71,7 +73,8 @@ fn split_nth_of_clause(arg: &str) -> (&str, Option<&str>) {
 }
 
 pub(super) fn extract_selector_text(rule: &str) -> &str {
-    rule.split_once('{').map_or("", |(sel, _)| sel.trim())
+    rule.split_once('{')
+        .map_or("", |(sel, _)| strip_leading_comments(sel).trim())
 }
 
 pub(super) fn parse_array_index(key: &str) -> Option<usize> {
@@ -188,13 +191,18 @@ pub(super) fn set_decl(decls: &str, name: &str, value: &str, important: bool) ->
         .map(|(k, v)| format!("{k}: {v}"))
         .collect();
     if !val.is_empty() {
-        let k = if key.starts_with("--") {
+        let is_custom = key.starts_with("--");
+        let k = if is_custom {
             key.to_owned()
         } else {
             key.to_ascii_lowercase()
         };
+        let canon = (!is_custom)
+            .then(|| crate::js::dom_extras::canonicalize_decimal_token(key, val))
+            .flatten();
+        let stored_val = canon.as_deref().unwrap_or(val);
         let suffix = if important { " !important" } else { "" };
-        parts.push(format!("{k}: {val}{suffix}"));
+        parts.push(format!("{k}: {stored_val}{suffix}"));
     }
     Some(parts.join("; "))
 }
@@ -225,8 +233,8 @@ pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
 pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String>, Vec<String>) {
     let (mut decls, mut nested, mut pending) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen_rule = is_group_rule;
-    for part in split_top_level_rules(body) {
-        if part.contains('{') {
+    for (part, is_custom_decl) in split_style_body_items(body, is_group_rule) {
+        if !is_custom_decl && part.contains('{') {
             if !pending.is_empty() {
                 if seen_rule {
                     nested.push(format_decl_list(&pending.join(" ")));
@@ -239,6 +247,13 @@ pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String
             nested.push(part);
         } else {
             let trimmed = strip_leading_comments(&part).trim_end_matches(';').trim();
+            if is_custom_decl
+                && !trimmed
+                    .split_once(':')
+                    .is_some_and(|(k, v)| validate_property_value(k, v))
+            {
+                continue;
+            }
             if !trimmed.is_empty() && trimmed.contains(':') {
                 pending.push(format!("{trimmed};"));
             }
@@ -365,6 +380,9 @@ pub(super) fn format_nested_item_ctx(
     inside_style_rule: bool,
     inside_scope: bool,
 ) -> String {
+    if is_custom_prop_decl_text(css) {
+        return format_decl_list(css);
+    }
     let Some((prelude, body, _)) = split_rule_block(css) else {
         return format_decl_list(css);
     };
@@ -685,7 +703,7 @@ fn read_nested_list_ctx(rule: &str, nested_idx: Option<usize>, in_style: bool) -
     let (_, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
     if child_in_style {
         nested.retain(|item| {
-            if !item.contains('{') {
+            if !item.contains('{') || is_custom_prop_decl_text(item) {
                 return true;
             }
             let item_sel = strip_leading_comments(extract_selector_text(item));
@@ -758,8 +776,12 @@ pub(super) fn read_decls_from_rule(
         } else {
             sub.as_str()
         };
-        return split_rule_block(target)
-            .map_or_else(|| target.trim().to_owned(), |(_, b, _)| b.trim().to_owned());
+        return if is_custom_prop_decl_text(target) {
+            target.trim().to_owned()
+        } else {
+            split_rule_block(target)
+                .map_or_else(|| target.trim().to_owned(), |(_, b, _)| b.trim().to_owned())
+        };
     }
     match kf_idx {
         None => split_body_parts(body).0.join(" "),
@@ -904,5 +926,51 @@ mod tests {
             set_decl("--var2: blue", "--var2", "", false).as_deref(),
             Some("")
         );
+    }
+
+    #[test]
+    fn set_decl_canonicalizes_decimal_numbers_and_dimensions() {
+        assert_eq!(
+            set_decl("line-height: 0", "line-height", "1.0", false).as_deref(),
+            Some("line-height: 1")
+        );
+        assert_eq!(
+            set_decl("line-height: 0", "line-height", ".1", false).as_deref(),
+            Some("line-height: 0.1")
+        );
+        assert_eq!(set_decl("line-height: 0", "line-height", "1.", false), None);
+        assert_eq!(
+            set_decl("width: 0px", "width", "1.0px", false).as_deref(),
+            Some("width: 1px")
+        );
+        assert_eq!(
+            set_decl("width: 0px", "width", ".1px", false).as_deref(),
+            Some("width: 0.1px")
+        );
+        assert_eq!(set_decl("width: 0px", "width", "1.px", false), None);
+    }
+
+    #[test]
+    fn nested_ambiguous_custom_prop_rules_become_valid_or_dropped_decls() {
+        let (_, nested_valid) = split_body_ordered(".a { }\n    --x:hover { }\n    .b { }", false);
+        assert_eq!(nested_valid.len(), 2);
+        assert_eq!(nested_valid[0], ".a { }");
+        assert_eq!(nested_valid[1], "--x: hover { }\n    .b { };");
+        assert_eq!(
+            get_decl(
+                &read_decls_from_rule(
+                    "div { .a { }\n    --x:hover { }\n    .b { } }",
+                    None,
+                    Some(1),
+                    None
+                ),
+                "--x"
+            ),
+            "hover { }\n    .b { }"
+        );
+        let (_, nested_invalid) =
+            split_body_ordered(".a { }\n    --x:hover { ] }\n    .b { }", false);
+        assert_eq!(nested_invalid, vec![".a { }"]);
+        assert_eq!(extract_selector_text("/* c */\n  .b { }"), ".b");
     }
 }

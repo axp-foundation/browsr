@@ -8,7 +8,8 @@ use super::block_fc::{FontContext, resolve_edges};
 use super::block_fc_flow::BlockFlowState;
 use super::cache::FragmentCache;
 use super::fc::{ConstraintSpace, Fragment, PlacedChild};
-use super::sizing::{BoxEdgesResolved, advance_block_y};
+use super::margin_collapse::advance_block_y;
+use super::sizing::BoxEdgesResolved;
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
 
 #[allow(clippy::too_many_arguments)]
@@ -390,7 +391,8 @@ pub(super) fn finalize_block_fragment(
         }
     }
     let border_box_h = final_content_h + edges.v_bp();
-    let (mut overflow_w, mut overflow_h) = (border_box_w, border_box_h);
+    let (mut overflow_w, mut overflow_h) =
+        (border_box_w, border_box_h.max(subject_h + edges.v_bp()));
     for child in &out.children {
         if is_closed_details && Some(child.box_id) != first_summary_id {
             continue;

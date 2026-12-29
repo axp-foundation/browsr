@@ -438,6 +438,8 @@ pub fn fragment_to_layout_tree(
     LayoutTree::new(viewport, boxes, dom.slot_capacity())
         .with_inline_fragments(tree_inline_frags)
         .with_scrolling(scrolling.areas, reach, user_axes)
+        .with_scroll_overflow_heights(scrolling.overflow_heights)
+        .with_used_end_margins(styles)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -526,6 +528,7 @@ fn process_walk_frame<'a>(
     if top_place.is_some() {
         (frame.clip, frame.inert) = (None, false);
     }
+    scrolling.note_overflow(node.dom_slot, &placed.fragment);
     let default_style = ComputedStyle::default();
     let node_style = tree.node_style(node, styles, &default_style);
     let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) =

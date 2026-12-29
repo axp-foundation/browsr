@@ -541,7 +541,8 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "background-image"
         | "text-decoration-line"
         | "text-emphasis-style"
-        | "overlay" => Some("none"),
+        | "overlay"
+        | "appearance" => Some("none"),
         "text-decoration-style" => Some("solid"),
         "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
             Some("auto")
@@ -790,3 +791,9 @@ pub(super) fn sync_transition_computed_prop(
 pub(super) use super::anim_eval_css::{
     fmt_display, try_interp_padding_shorthand, try_interp_pair_padding,
 };
+
+pub(super) fn set_calc_size_prop(style: &mut ComputedStyle, prop: &str, value: String) {
+    let p = logical_to_physical_sizing(style, prop);
+    super::calc_size::sync_calc_size_axis_len(style, p, &value);
+    super::anim_eval::set_computed_custom_prop(style, p, value);
+}

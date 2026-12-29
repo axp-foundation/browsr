@@ -30,6 +30,7 @@ mod intrinsic_sizing_inline;
 mod intrinsic_sizing_tests;
 #[cfg(test)]
 mod layout_basics_tests;
+mod margin_collapse;
 mod memo;
 mod multicol_config;
 mod multicol_fc;

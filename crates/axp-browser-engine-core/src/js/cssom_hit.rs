@@ -34,7 +34,7 @@ pub(super) fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsVa
             match kind {
                 0 | 1 => {
                     let (left, top) = offset_position(&g, query);
-                    if kind == 0 { top } else { left }
+                    if kind == 0 { top.round() } else { left.round() }
                 }
                 2 => g.bounds.width.round(),
                 3 => g.bounds.height.round(),

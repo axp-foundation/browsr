@@ -1,7 +1,9 @@
 //! 3D transform and `preserve-3d` point mapping for `document.elementFromPoint`
 //! and `document.elementsFromPoint`.
 
-use crate::css::{StyleMap, TransformStyle, compose_affine, compose_matrix3d_with_origin};
+use crate::css::{
+    Position, StyleMap, TransformStyle, compose_affine, compose_matrix3d_with_origin,
+};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::dom_index::{FxBuildHasher, FxHashMap};
 use crate::layout::{LayoutBox, LayoutTree};
@@ -142,9 +144,15 @@ fn accumulated_matrix(
 
     let mut acc = IDENTITY;
     let mut parent_origin = (0.0f64, 0.0f64);
+    let mut anc_tx = 0.0f64;
+    let mut anc_ty = 0.0f64;
     for (idx, &id) in chain.iter().enumerate() {
         let (bx, by, w, h) = *bounds_map.get(&id)?;
         let style = styles.get(&id);
+        if style.is_some_and(|s| s.position == Position::Fixed) {
+            anc_tx = 0.0;
+            anc_ty = 0.0;
+        }
         let (tx, ty) = style
             .filter(|s| !s.transform_ops.is_empty())
             .map_or((0.0, 0.0), |s| {
@@ -154,7 +162,9 @@ fn accumulated_matrix(
                     if m[5].is_finite() { m[5] } else { 0.0 },
                 )
             });
-        let (x, y) = (bx - tx, by - ty);
+        anc_tx += tx;
+        anc_ty += ty;
+        let (x, y) = (bx - anc_tx, by - anc_ty);
         let dx = x - parent_origin.0;
         let dy = y - parent_origin.1;
         let local = style
@@ -318,6 +328,49 @@ mod tests {
         assert_eq!(hit(154.0, 61.0), Some("green"));
         assert_eq!(hit(76.0, 154.0), Some("green"));
         assert_eq!(hit(154.0, 160.0), Some("green"));
+    }
+
+    #[test]
+    fn preserve_3d_nested_children_do_not_double_count_ancestor_translation() {
+        let html = r#"<!doctype html><html><body style="margin:0;border:1px solid black;">
+            <div style="position:absolute;top:1px;left:247px;margin:20px;border:1px solid black;width:200px;height:200px;">
+              <div id="tm-gray" style="width:140px;height:140px;margin:20px;box-sizing:border-box;border:1px solid black;perspective:400px;">
+                <div id="tm-green" style="position:relative;width:100px;height:100px;padding:20px;margin:20px;box-sizing:border-box;border:1px solid black;transform-style:preserve-3d;transform:rotateY(-30deg);">
+                  <div id="tm-blue" style="width:90px;height:90px;box-sizing:border-box;border:1px solid black;"></div>
+                </div>
+              </div>
+            </div>
+            <div style="position:absolute;top:247px;left:1px;margin:20px;border:1px solid black;width:200px;height:200px;">
+              <div id="bl-gray" style="width:140px;height:140px;margin:20px;box-sizing:border-box;border:1px solid black;perspective:400px;">
+                <div id="bl-green" style="position:relative;width:100px;height:100px;padding:20px;margin:20px;box-sizing:border-box;border:1px solid black;transform-style:preserve-3d;transform:rotateY(-30deg);">
+                  <div id="bl-yellow" style="position:relative;width:100px;height:100px;padding:20px;margin:20px;box-sizing:border-box;border:1px solid black;transform-style:preserve-3d;transform:translateZ(20px) rotateY(50deg);"></div>
+                </div>
+              </div>
+            </div>
+            <div style="position:absolute;top:247px;left:493px;margin:20px;border:1px solid black;width:200px;height:200px;">
+              <div id="br-gray" style="width:140px;height:140px;margin:20px;box-sizing:border-box;border:1px solid black;perspective:400px;">
+                <div id="br-green" style="position:relative;width:100px;height:100px;padding:20px;margin:20px;box-sizing:border-box;border:1px solid black;transform-style:preserve-3d;transform:rotateY(-30deg);">
+                  <div id="br-yellow" style="position:relative;width:100px;height:100px;padding:20px;margin:20px;box-sizing:border-box;border:1px solid black;transform-style:preserve-3d;transform:translateZ(10px) rotateY(20deg);">
+                    <div id="br-rose" style="position:relative;width:100px;height:100px;padding:20px;margin:20px;box-sizing:border-box;border:1px solid black;transform-style:flat;transform:rotateX(-20deg);">
+                      <div id="br-blue" style="width:90px;height:90px;box-sizing:border-box;border:1px solid black;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+
+        let hit =
+            |x, y| element_from_point_3d(&dom, &tree, &styles, x, y).and_then(|s| id_of(&dom, s));
+        assert_eq!(hit(420.0, 174.0), Some("tm-gray"));
+        assert_eq!(hit(337.0, 86.0), Some("tm-blue"));
+        assert_eq!(hit(94.0, 351.0), Some("bl-yellow"));
+        assert_eq!(hit(588.0, 354.0), Some("br-yellow"));
+        assert_eq!(hit(632.0, 400.0), Some("br-rose"));
+        assert_eq!(hit(656.0, 422.0), Some("br-blue"));
     }
 
     #[test]

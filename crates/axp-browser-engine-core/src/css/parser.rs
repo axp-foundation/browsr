@@ -133,8 +133,27 @@ fn parse_stylesheet_inner(css: &str, ctx: &mut ParseContext<'_>, rule_ctx: &Rule
             continue;
         }
 
+        if is_ambiguous_custom_prop_prelude(prelude) {
+            continue;
+        }
+
         emit_style_rule(prelude, &block_text, ctx, rule_ctx);
     }
+}
+
+fn is_ambiguous_custom_prop_prelude(prelude: &str) -> bool {
+    let trimmed = prelude.trim();
+    let Some(rest) = trimmed.strip_prefix("--") else {
+        return false;
+    };
+    let Some(colon_idx) = rest.find(':') else {
+        return false;
+    };
+    let name_part = &rest[..colon_idx];
+    !name_part.is_empty()
+        && name_part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn handle_at_rule_statement(
@@ -795,5 +814,35 @@ mod tests {
             assert_eq!(decls.len(), 1, "{input}");
             assert_eq!(decls[0].value.as_ref(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn ignores_top_level_ambiguous_custom_property_rules() {
+        assert!(is_ambiguous_custom_prop_prelude("--x:hover"));
+        assert!(is_ambiguous_custom_prop_prelude("--foo-bar:is(.a)"));
+        assert!(!is_ambiguous_custom_prop_prelude(".a"));
+        assert!(!is_ambiguous_custom_prop_prelude("div:hover"));
+        assert!(!is_ambiguous_custom_prop_prelude("--no-colon"));
+        let mut layers = LayerRegistry::default();
+        let mut properties = PropertyRegistry::default();
+        let mut font_faces = FontFaceRegistry::default();
+        let mut imports = Vec::new();
+        let mut out = Vec::new();
+        let mut next_order = 0usize;
+        let mut ctx = ParseContext {
+            env: &MediaEnv::default(),
+            layers: &mut layers,
+            properties: &mut properties,
+            font_faces: &mut font_faces,
+            imports: &mut imports,
+            out: &mut out,
+            next_order: &mut next_order,
+            string_pool: FxHashMap::default(),
+        };
+        parse_stylesheet(
+            ".a { color: red; } --x:hover { color: blue; } .b { color: green; }",
+            &mut ctx,
+        );
+        assert_eq!(out.len(), 2);
     }
 }
