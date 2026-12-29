@@ -72,7 +72,11 @@ pub(super) fn layout_table_box(
 
     let mut parts = collect_table_parts(tree, box_id, style, styles, &default_style);
     if parts.rows.is_empty() && parts.top_captions.is_empty() && parts.bottom_captions.is_empty() {
-        let w = content_w + edges.h_bp();
+        let w = if is_auto_w {
+            edges.h_bp()
+        } else {
+            content_w + edges.h_bp()
+        };
         let h = explicit_h.unwrap_or(0.0) + edges.v_bp();
         return Fragment {
             width: w,
