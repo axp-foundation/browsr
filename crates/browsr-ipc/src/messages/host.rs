@@ -384,6 +384,15 @@ pub enum HostToRenderer {
         /// Height in CSS pixels.
         height: u32,
     },
+    /// Set the per-frame page zoom factor in thousandths (`1000` = 100%, clamped to `250..=5000`).
+    ///
+    /// The renderer replies with `ControlGenAck`.
+    SetPageZoom {
+        /// Target frame identifier.
+        frame_id: u64,
+        /// Zoom factor in thousandths (`1000` = 1.0x, `2000` = 2.0x).
+        zoom_milli: u32,
+    },
     /// Request a bounded RGBA capture of a frame for the person at the screen.
     Capture {
         /// Target frame identifier.
