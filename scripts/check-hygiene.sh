@@ -55,7 +55,6 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-present",
         "browsr-ui",
         "browsr-compositor",
-        "browsr-offscreen",
         "browsr-sync",
         "browsr-ai",
         "browsr-ext",
@@ -218,6 +217,13 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "wgpu",
         "html5ever",
         "cssparser",
+        "boa_engine",
+        "ecmar",
+        "image",
+        "vello_cpu",
+        "skrifa",
+        "browsr-shell",
+        "browsr-bin",
     },
     "browsr-shell": {
         "browsr-host",
@@ -303,6 +309,56 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "browsr-store",
         "redb",
     },
+    "browsr-sandbox": {
+        "browsr-proto",
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-store",
+        "browsr-ui",
+    },
+    "browsr-macos-events": {
+        "browsr-proto",
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-store",
+        "browsr-ui",
+    },
+    "browsr-ipc": {
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-net",
+        "browsr-sandbox",
+        "browsr-store",
+        "browsr-ui",
+    },
+    "browsr-present": {
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-net",
+        "browsr-sandbox",
+        "browsr-store",
+        "browsr-ui",
+    },
+    "browsr-bin": set(),
 }
 
 
@@ -427,6 +483,51 @@ def strip_rust_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def non_test_lines_brace_aware(cleaned_lines: list[str]) -> list[tuple[int, str]]:
+    """Return (1-based lineno, line) excluding #[cfg(test)] mod/fn/impl/struct blocks."""
+    out: list[tuple[int, str]] = []
+    i = 0
+    n = len(cleaned_lines)
+    while i < n:
+        if CFG_TEST_RE.search(cleaned_lines[i]):
+            depth = 0
+            seen_brace = False
+            j = i
+            while j < n:
+                s = cleaned_lines[j]
+                if not seen_brace:
+                    if "{" in s:
+                        seen_brace = True
+                        depth += s.count("{") - s.count("}")
+                        if depth <= 0:
+                            j += 1
+                            break
+                    elif ";" in s:
+                        j += 1
+                        break
+                else:
+                    depth += s.count("{") - s.count("}")
+                    if depth <= 0:
+                        j += 1
+                        break
+                j += 1
+            i = j
+            continue
+        out.append((i + 1, cleaned_lines[i]))
+        i += 1
+    return out
+
+
+def non_test_raw_pairs(raw_lines: list[str]) -> list[tuple[int, str]]:
+    """Return (1-based lineno, raw_line) for lines outside #[cfg(test)] blocks."""
+    cleaned = strip_rust_comments_and_strings("\n".join(raw_lines)).splitlines()
+    keep = {ln for ln, _ in non_test_lines_brace_aware(cleaned)}
+    return [(idx + 1, line) for idx, line in enumerate(raw_lines) if (idx + 1) in keep]
+
+
 # 1. Module-root wiring-only + file size caps + unsafe confinement
 ROOT_ITEM_RE = re.compile(
     r"\b(?:fn|struct|enum|trait|impl|const|static|type|union|macro_rules!)\b"
@@ -442,28 +543,11 @@ else:
         crate_name = rel.parts[1]
         raw = rs_file.read_text(encoding="utf-8")
         lines = raw.splitlines()
+        cleaned = strip_rust_comments_and_strings(raw)
 
-        # Max non-test source line cap (excludes integration tests and inline #[cfg(test)] mod ...)
-        mod_decl_re = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?mod\b")
+        # Max non-test source line cap (brace-aware across all #[cfg(test)] blocks)
         if "src" in rel.parts:
-            non_test_lines = 0
-            for idx, line in enumerate(lines):
-                stripped = line.strip()
-                if stripped.startswith("#[cfg(test)]"):
-                    rest = stripped[len("#[cfg(test)]") :].strip()
-                    next_sig = next(
-                        (
-                            l.strip()
-                            for l in lines[idx + 1 :]
-                            if l.strip()
-                            and not l.strip().startswith("#[")
-                            and not l.strip().startswith("//")
-                        ),
-                        "",
-                    )
-                    if mod_decl_re.match(rest) or (not rest and mod_decl_re.match(next_sig)):
-                        break
-                non_test_lines += 1
+            non_test_lines = len(non_test_lines_brace_aware(cleaned.splitlines()))
             if non_test_lines > MAX_NON_TEST_LINES:
                 errors.append(
                     f"{rel}: {non_test_lines} non-test lines exceeds max {MAX_NON_TEST_LINES}"
@@ -475,8 +559,6 @@ else:
                 errors.append(
                     f"{rel}: {len(lines)} lines exceeds max {MAX_MAIN_LINES}"
                 )
-
-        cleaned = strip_rust_comments_and_strings(raw)
 
         # Module-root wiring-only (src/lib.rs and src/**/mod.rs)
         if "src" in rel.parts and rs_file.name in {"lib.rs", "mod.rs"}:
@@ -522,10 +604,57 @@ else:
                         f"{rel}:{lineno}: `.cwasm` precompiled artifacts are forbidden in `browsr-ext`"
                     )
 
-# 2. Crate layer boundaries + consolidated tests/all.rs check
+# 2. Crate layer boundaries + lockstep AGENTS.md/Cargo.toml sync + consolidated tests/all.rs check
 workspace_crates = {
     p.name for p in CRATES_DIR.iterdir() if p.is_dir() and (p / "Cargo.toml").is_file()
 }
+
+# Lockstep sync across AGENTS.md, Cargo.toml, ALLOWED_WORKSPACE_DEPS, and FORBIDDEN_DEPS
+agents_path = ROOT / "AGENTS.md"
+if agents_path.is_file():
+    agents_text = agents_path.read_text(encoding="utf-8")
+    agents_dag: dict[str, str] = {}
+    for match in re.finditer(
+        r"^\| `(browsr-[a-z0-9-]+)` \| ([^|]+) \|", agents_text, re.MULTILINE
+    ):
+        agents_dag[match.group(1)] = match.group(2).strip()
+    if set(agents_dag) != workspace_crates:
+        missing_in_agents = sorted(workspace_crates - set(agents_dag))
+        extra_in_agents = sorted(set(agents_dag) - workspace_crates)
+        errors.append(
+            f"AGENTS.md crate DAG table out of sync with crates/ "
+            f"(missing: {missing_in_agents}, extra: {extra_in_agents})"
+        )
+    for cname in sorted(workspace_crates & set(agents_dag)):
+        raw_cell = agents_dag[cname]
+        if raw_cell == "Any library crate" or raw_cell == "None":
+            agents_deps: set[str] | None = set() if raw_cell == "None" else None
+        else:
+            agents_deps = set(re.findall(r"`(browsr-[a-z0-9-]+)`", raw_cell))
+        if agents_deps is not None and agents_deps != ALLOWED_WORKSPACE_DEPS.get(cname, set()):
+            errors.append(
+                f"AGENTS.md allowed deps for `{cname}` ({sorted(agents_deps)}) differ from "
+                f"ALLOWED_WORKSPACE_DEPS ({sorted(ALLOWED_WORKSPACE_DEPS.get(cname, set()))})"
+            )
+
+root_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+ws_dep_names = set(root_manifest.get("workspace", {}).get("dependencies", {}))
+for cname in sorted(workspace_crates - {"browsr-bin", "browsr-client"}):
+    if cname not in ws_dep_names:
+        errors.append(f"Cargo.toml: missing `[workspace.dependencies]` entry for `{cname}`")
+
+if set(ALLOWED_WORKSPACE_DEPS) != workspace_crates:
+    errors.append(
+        f"scripts/check-hygiene.sh ALLOWED_WORKSPACE_DEPS out of sync with crates/ "
+        f"(missing: {sorted(workspace_crates - set(ALLOWED_WORKSPACE_DEPS))}, "
+        f"extra: {sorted(set(ALLOWED_WORKSPACE_DEPS) - workspace_crates)})"
+    )
+if set(FORBIDDEN_DEPS) != workspace_crates:
+    errors.append(
+        f"scripts/check-hygiene.sh FORBIDDEN_DEPS out of sync with crates/ "
+        f"(missing: {sorted(workspace_crates - set(FORBIDDEN_DEPS))}, "
+        f"extra: {sorted(set(FORBIDDEN_DEPS) - workspace_crates)})"
+    )
 
 for crate_dir in sorted(CRATES_DIR.iterdir()):
     manifest_path = crate_dir / "Cargo.toml"
@@ -536,10 +665,24 @@ for crate_dir in sorted(CRATES_DIR.iterdir()):
     rel_manifest = manifest_path.relative_to(ROOT)
     manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
 
-    # Check crate does not weaken unsafe_code lint
+    # Check crate does not weaken unsafe_code or clippy lints
     lints_rust = manifest.get("lints", {}).get("rust", {})
     if isinstance(lints_rust, dict) and lints_rust.get("unsafe_code") == "allow":
         errors.append(f"{rel_manifest}: crate must not set lints.rust.unsafe_code = allow")
+    lints_clippy = manifest.get("lints", {}).get("clippy", {})
+    if isinstance(lints_clippy, dict):
+        for denied_lint in (
+            "unwrap_used",
+            "expect_used",
+            "panic",
+            "todo",
+            "unimplemented",
+            "unreachable",
+        ):
+            if lints_clippy.get(denied_lint) == "allow":
+                errors.append(
+                    f"{rel_manifest}: crate must not weaken lints.clippy.{denied_lint} = allow"
+                )
 
     # Collect dependencies (normal, dev, build + target-specific variants)
     dep_keys = ("dependencies", "dev-dependencies", "build-dependencies")
@@ -594,29 +737,7 @@ for crate_dir in sorted(CRATES_DIR.iterdir()):
                 f"found {top_rs}"
             )
 
-# 2b. Structural anti-cheat hygiene gates (non-test code only)
-def non_test_prefix(lines: list[str]) -> list[str]:
-    """Return lines before the first inline `#[cfg(test)] mod ...` section."""
-    mod_decl_re = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?mod\b")
-    out: list[str] = []
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("#[cfg(test)]"):
-            rest = stripped[len("#[cfg(test)]") :].strip()
-            next_sig = next(
-                (
-                    l.strip()
-                    for l in lines[idx + 1 :]
-                    if l.strip()
-                    and not l.strip().startswith("#[")
-                    and not l.strip().startswith("//")
-                ),
-                "",
-            )
-            if mod_decl_re.match(rest) or (not rest and mod_decl_re.match(next_sig)):
-                break
-        out.append(line)
-    return out
+# 2b. Structural anti-cheat hygiene gates (non-test code only, brace-aware)
 
 
 # (a) Synthetic artifact ban outside browsr-media and browsr-present
@@ -633,7 +754,7 @@ if CRATES_DIR.is_dir():
         if crate_name in SYNTHETIC_ARTIFACT_ALLOWED_CRATES:
             continue
         raw_lines = rs_file.read_text(encoding="utf-8").splitlines()
-        for lineno, line in enumerate(non_test_prefix(raw_lines), start=1):
+        for lineno, line in non_test_raw_pairs(raw_lines):
             if line.strip().startswith("//"):
                 continue
             for token in ("MINIMAL_PNG", "%PDF-1."):
@@ -657,7 +778,7 @@ if PROVIDER_DIR.is_dir():
         if "tests" in rel.parts:
             continue
         raw_lines = rs_file.read_text(encoding="utf-8").splitlines()
-        for lineno, line in enumerate(non_test_prefix(raw_lines), start=1):
+        for lineno, line in non_test_raw_pairs(raw_lines):
             if line.strip().startswith("//"):
                 continue
             for token in ('"image_base64"', '"pdf_base64"'):
@@ -688,17 +809,16 @@ for src_dir in SPLIT_BRAIN_SRC_DIRS:
         if "tests" in rel.parts:
             continue
         raw = rs_file.read_text(encoding="utf-8")
-        cleaned_lines = non_test_prefix(strip_rust_comments_and_strings(raw).splitlines())
-        is_desktop_control = rel == pathlib.Path("crates/browsr-bin/src/desktop_control.rs")
-        for lineno, line in enumerate(cleaned_lines, start=1):
+        cleaned_pairs = non_test_lines_brace_aware(strip_rust_comments_and_strings(raw).splitlines())
+        for lineno, line in cleaned_pairs:
             match = DESKTOP_SPLIT_BRAIN_RE.search(line)
             if match:
                 errors.append(
                     f"{rel}:{lineno}: desktop/shell split-brain symbol `{match.group(0)}` is forbidden"
                 )
-            if is_desktop_control and DIRECT_SEND_INPUT_RE.search(line):
+            if DIRECT_SEND_INPUT_RE.search(line):
                 errors.append(
-                    f"{rel}:{lineno}: direct `.adapter().send_input(` call is forbidden in desktop_control.rs"
+                    f"{rel}:{lineno}: direct `.adapter().send_input(` call is forbidden in {rel}"
                 )
 
 if PROVIDER_DIR.is_dir():
@@ -716,7 +836,7 @@ if PROVIDER_DIR.is_dir():
         if "tests" in rel.parts:
             continue
         raw_lines = rs_file.read_text(encoding="utf-8").splitlines()
-        for lineno, line in enumerate(non_test_prefix(raw_lines), start=1):
+        for lineno, line in non_test_raw_pairs(raw_lines):
             if line.strip().startswith("//"):
                 continue
             for token in ("browsr_store::", "daily_store(", "persistent_store("):
@@ -771,6 +891,273 @@ for rs_file in sorted(CRATES_DIR.glob("*/src/**/*.rs")):
             errors.append(
                 f"{rel}:{lineno}: cross-crate `include_bytes!(\"../../` is forbidden"
             )
+
+# (g) Shrink-only ratchet baselines from scripts/hygiene-baselines.toml
+BASELINES_PATH = ROOT / "scripts" / "hygiene-baselines.toml"
+if not BASELINES_PATH.is_file():
+    errors.append("Missing scripts/hygiene-baselines.toml")
+else:
+    baselines = tomllib.loads(BASELINES_PATH.read_text(encoding="utf-8"))
+    caps = baselines.get("caps", {})
+    max_total_lines = int(caps.get("max_total_file_lines", 1500))
+    bin_loc_cap = int(caps.get("browsr_bin_non_test_loc", 0))
+    clippy_allow_cap = int(caps.get("clippy_allow_non_test_total", 0))
+
+    # (g1) Total file line cap (including inline #[cfg(test)] blocks)
+    legacy_total_lines: dict[str, int] = baselines.get("total_file_lines_legacy", {})
+    seen_over_cap: set[str] = set()
+    for rs_file in sorted(CRATES_DIR.rglob("*.rs")):
+        rel_path = rs_file.relative_to(ROOT)
+        if "src" not in rel_path.parts:
+            continue
+        rel_str = str(rel_path)
+        total_lines = len(rs_file.read_text(encoding="utf-8").splitlines())
+        if total_lines > max_total_lines:
+            seen_over_cap.add(rel_str)
+            allowed_max = legacy_total_lines.get(rel_str)
+            if allowed_max is None:
+                errors.append(
+                    f"{rel_str}: {total_lines} total lines exceeds max {max_total_lines}"
+                )
+            elif total_lines > allowed_max:
+                errors.append(
+                    f"{rel_str}: {total_lines} total lines grew above baseline {allowed_max}"
+                )
+    for stale_path in sorted(set(legacy_total_lines) - seen_over_cap):
+        errors.append(
+            f"scripts/hygiene-baselines.toml: stale total_file_lines_legacy entry `{stale_path}` "
+            f"(now <= {max_total_lines}; remove it)"
+        )
+
+    # (g2) browsr-bin/src total non-test LOC ceiling
+    bin_nt_loc = 0
+    for rs_file in sorted((CRATES_DIR / "browsr-bin" / "src").rglob("*.rs")):
+        cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+        bin_nt_loc += len(non_test_lines_brace_aware(cl))
+    if bin_nt_loc > bin_loc_cap:
+        errors.append(
+            f"crates/browsr-bin/src: {bin_nt_loc} non-test lines exceeds ratchet ceiling {bin_loc_cap}"
+        )
+
+    # (g3) Durable persistence ban in shell/ui/bin (non-test)
+    pers_allowed = set(baselines.get("persistence_allowed", {}).keys())
+    pers_legacy: dict[str, int] = baselines.get("persistence_legacy", {})
+    pers_re = re.compile(
+        r"\b(?:fs::write|fs::rename|File::create|OpenOptions::new|redb::|browsr_store::)\b"
+    )
+    pers_seen: dict[str, int] = {}
+    for cr in ("browsr-shell", "browsr-ui", "browsr-bin"):
+        for rs_file in sorted((CRATES_DIR / cr / "src").rglob("*.rs")):
+            rel_str = str(rs_file.relative_to(ROOT))
+            if rel_str in pers_allowed:
+                continue
+            cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+            cnt = sum(1 for _, line in non_test_lines_brace_aware(cl) if pers_re.search(line))
+            if cnt > 0:
+                pers_seen[rel_str] = cnt
+                if rel_str not in pers_legacy:
+                    errors.append(
+                        f"{rel_str}: {cnt} forbidden persistence write call(s) in `{cr}`"
+                    )
+                elif cnt > pers_legacy[rel_str]:
+                    errors.append(
+                        f"{rel_str}: persistence write count grew from {pers_legacy[rel_str]} to {cnt}"
+                    )
+    for stale_path in sorted(set(pers_legacy) - set(pers_seen)):
+        errors.append(
+            f"scripts/hygiene-baselines.toml: stale persistence_legacy entry `{stale_path}` (remove it)"
+        )
+
+    # (g4) Zoom/settings direct mutation ban in shell/ui/bin (non-test)
+    mut_legacy: dict[str, int] = baselines.get("mutation_legacy", {})
+    mut_re = re.compile(
+        r"(?:\.extra_settings\.[a-z0-9_]+\s*=|\.settings\.[a-z0-9_]+\s*=|"
+        r"\.tab_zoom_milli\.(?:insert|remove|clear)\s*\(|"
+        r"\b(?:persist_shell_settings_async|enqueue_settings_write|write_settings_atomic|save_extra_settings)\s*\()"
+    )
+    mut_seen: dict[str, int] = {}
+    for cr in ("browsr-shell", "browsr-ui", "browsr-bin"):
+        for rs_file in sorted((CRATES_DIR / cr / "src").rglob("*.rs")):
+            rel_str = str(rs_file.relative_to(ROOT))
+            cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+            cnt = sum(1 for _, line in non_test_lines_brace_aware(cl) if mut_re.search(line))
+            if cnt > 0:
+                mut_seen[rel_str] = cnt
+                if rel_str not in mut_legacy:
+                    errors.append(
+                        f"{rel_str}: {cnt} forbidden zoom/settings mutation site(s) in `{cr}`"
+                    )
+                elif cnt > mut_legacy[rel_str]:
+                    errors.append(
+                        f"{rel_str}: mutation count grew from {mut_legacy[rel_str]} to {cnt}"
+                    )
+    for stale_path in sorted(set(mut_legacy) - set(mut_seen)):
+        errors.append(
+            f"scripts/hygiene-baselines.toml: stale mutation_legacy entry `{stale_path}` (remove it)"
+        )
+
+    # (g5) Signed *zoom_milli field ban (must shrink to empty)
+    zoom_legacy: dict[str, int] = baselines.get("signed_zoom_legacy", {})
+    zoom_i_re = re.compile(
+        r"[a-z0-9_]*zoom_milli\s*:\s*(?:(?:HashMap|BTreeMap)<[^,>]+,\s*i(?:32|64)>|i(?:32|64)\b)"
+    )
+    zoom_seen: dict[str, int] = {}
+    for rs_file in sorted(CRATES_DIR.rglob("*.rs")):
+        rel_path = rs_file.relative_to(ROOT)
+        if "src" not in rel_path.parts:
+            continue
+        rel_str = str(rel_path)
+        cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+        cnt = sum(1 for _, line in non_test_lines_brace_aware(cl) if zoom_i_re.search(line))
+        if cnt > 0:
+            zoom_seen[rel_str] = cnt
+            if rel_str not in zoom_legacy or cnt > zoom_legacy[rel_str]:
+                errors.append(
+                    f"{rel_str}: signed `*zoom_milli` field forbidden (use `u32`)"
+                )
+    for stale_path in sorted(set(zoom_legacy) - set(zoom_seen)):
+        errors.append(
+            f"scripts/hygiene-baselines.toml: stale signed_zoom_legacy entry `{stale_path}` (remove it)"
+        )
+
+    # (g6) Expanded browsr_store:: / persistent_store() access ban in browsr-host/src
+    host_store_legacy: dict[str, int] = baselines.get("host_store_legacy", {})
+    host_store_re = re.compile(r"\b(?:browsr_store::|daily_store\(|persistent_store\()")
+    host_store_seen: dict[str, int] = {}
+    host_src = CRATES_DIR / "browsr-host" / "src"
+    if host_src.is_dir():
+        for rs_file in sorted(host_src.rglob("*.rs")):
+            rel_str = str(rs_file.relative_to(ROOT))
+            if (
+                "/commands/" in rel_str
+                or rel_str.endswith("server/persistent_store.rs")
+                or rel_str.endswith("/src/lib.rs")
+            ):
+                continue
+            cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+            cnt = sum(
+                1 for _, line in non_test_lines_brace_aware(cl) if host_store_re.search(line)
+            )
+            if cnt > 0:
+                host_store_seen[rel_str] = cnt
+                if rel_str not in host_store_legacy:
+                    errors.append(
+                        f"{rel_str}: {cnt} direct store access(es) outside host commands/"
+                    )
+                elif cnt > host_store_legacy[rel_str]:
+                    errors.append(
+                        f"{rel_str}: direct store access grew from "
+                        f"{host_store_legacy[rel_str]} to {cnt}"
+                    )
+    for stale_path in sorted(set(host_store_legacy) - set(host_store_seen)):
+        errors.append(
+            f"scripts/hygiene-baselines.toml: stale host_store_legacy entry `{stale_path}` (remove it)"
+        )
+
+    # (g7) Non-test #[allow(clippy::...)] count ratchet
+    allow_clippy_re = re.compile(r"#!?\s*\[\s*allow\s*\([^]]*clippy::")
+    allow_clippy_total = 0
+    for rs_file in sorted(CRATES_DIR.rglob("*.rs")):
+        if "src" not in rs_file.relative_to(ROOT).parts:
+            continue
+        cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+        allow_clippy_total += sum(
+            1 for _, line in non_test_lines_brace_aware(cl) if allow_clippy_re.search(line)
+        )
+    if allow_clippy_total > clippy_allow_cap:
+        errors.append(
+            f"Non-test #[allow(clippy::...)] count {allow_clippy_total} exceeds ratchet ceiling "
+            f"{clippy_allow_cap}"
+        )
+
+    # (g8) Bypass-flag ban across tests/, .github/workflows/, scripts/, assess/
+    bypass_legacy: dict[str, int] = baselines.get("bypass_flag_legacy", {})
+    bypass_re = re.compile(
+        r"(?:--unsafe-disable-grants|\bunsafe_disable_grants\b|--allow-degraded-sandbox)"
+    )
+    bypass_seen: dict[str, int] = {}
+    scan_paths: list[pathlib.Path] = []
+    for p in sorted(CRATES_DIR.glob("*/tests/**/*.rs")):
+        scan_paths.append(p)
+    for sub in (ROOT / ".github" / "workflows", ROOT / "scripts", ROOT / "assess"):
+        if sub.is_dir():
+            for p in sorted(sub.rglob("*")):
+                if not p.is_file():
+                    continue
+                if p.name in {"check-hygiene.sh", "hygiene-baselines.toml", "engine-core-cycles.toml"}:
+                    continue
+                scan_paths.append(p)
+    for p in scan_paths:
+        rel_str = str(p.relative_to(ROOT))
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        cnt = len(bypass_re.findall(text))
+        if cnt > 0:
+            bypass_seen[rel_str] = cnt
+            if rel_str not in bypass_legacy:
+                errors.append(
+                    f"{rel_str}: {cnt} forbidden bypass flag occurrence(s)"
+                )
+            elif cnt > bypass_legacy[rel_str]:
+                errors.append(
+                    f"{rel_str}: bypass flag count grew from {bypass_legacy[rel_str]} to {cnt}"
+                )
+    for stale_path in sorted(set(bypass_legacy) - set(bypass_seen)):
+        errors.append(
+            f"scripts/hygiene-baselines.toml: stale bypass_flag_legacy entry `{stale_path}` (remove it)"
+        )
+
+    # (g9) Mock* ban in graphical_parity / acceptance tests
+    mock_parity_re = re.compile(r"\b(?:Mock[A-Z]\w*|spawn_\w*_mock|handle_mock_connection)\b")
+    for rs_file in sorted(CRATES_DIR.rglob("*.rs")):
+        rel_str = str(rs_file.relative_to(ROOT))
+        if "/tests/graphical_parity/" not in rel_str and "/tests/acceptance/" not in rel_str:
+            continue
+        cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+        for lineno, line in enumerate(cl, start=1):
+            m = mock_parity_re.search(line)
+            if m:
+                errors.append(
+                    f"{rel_str}:{lineno}: mock symbol `{m.group(0)}` forbidden in parity/acceptance tests"
+                )
+
+# (h) browsr-engine-core internal module cycle ratchet
+CYCLES_PATH = ROOT / "scripts" / "engine-core-cycles.toml"
+CORE_SRC_DIR = CRATES_DIR / "browsr-engine-core" / "src"
+if not CYCLES_PATH.is_file():
+    errors.append("Missing scripts/engine-core-cycles.toml")
+elif CORE_SRC_DIR.is_dir():
+    cycles_cfg = tomllib.loads(CYCLES_PATH.read_text(encoding="utf-8"))
+    allowed_dir_cycles = set(cycles_cfg.get("top_level_dir_cycles", []))
+    top_dirs = {p.name for p in CORE_SRC_DIR.iterdir() if p.is_dir()}
+    use_mod_re = re.compile(r"\bcrate::([a-z_][a-z0-9_]*)\b")
+    mod_edges: dict[str, set[str]] = {d: set() for d in top_dirs}
+    for rs_file in sorted(CORE_SRC_DIR.rglob("*.rs")):
+        rel_core = rs_file.relative_to(CORE_SRC_DIR)
+        if len(rel_core.parts) < 2:
+            continue
+        src_mod = rel_core.parts[0]
+        if src_mod not in top_dirs:
+            continue
+        cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+        for _, line in non_test_lines_brace_aware(cl):
+            for match in use_mod_re.finditer(line):
+                dst_mod = match.group(1)
+                if dst_mod != src_mod and dst_mod in top_dirs:
+                    mod_edges[src_mod].add(dst_mod)
+    found_dir_cycles = {
+        f"{a}<->{b}"
+        for a in mod_edges
+        for b in mod_edges[a]
+        if a < b and a in mod_edges[b]
+    }
+    for new_cyc in sorted(found_dir_cycles - allowed_dir_cycles):
+        errors.append(
+            f"crates/browsr-engine-core/src: new internal module cycle `{new_cyc}`"
+        )
+    for stale_cyc in sorted(allowed_dir_cycles - found_dir_cycles):
+        errors.append(
+            f"scripts/engine-core-cycles.toml: resolved cycle `{stale_cyc}` must be removed"
+        )
 
 # 3. Public-doc hygiene
 PUBLIC_DOCS = [

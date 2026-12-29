@@ -10,12 +10,12 @@ Workspace rules for `browsr` — standalone, multi-process Rust browser serving 
 
 ## File & Function Size Caps
 
-- Keep every non-test `.rs` source module under `crates/` at `<= 800` lines (excluding inline `#[cfg(test)]` blocks). Split growing modules into directory modules (`foo/mod.rs`) early.
+- Keep every non-test `.rs` source module under `crates/` at `<= 800` lines and every `.rs` file at `<= 1,500` total lines (excluding grandfathered shrink-only entries in `scripts/hygiene-baselines.toml`). Move large test suites into `tests/all.rs` subdirectories (`tests/<group>/mod.rs`).
 - Keep every function at `<= 100` lines and cognitive complexity `<= 25` (enforced via `clippy.toml` and workspace lints).
 
 ## Crate Dependency DAG
 
-Enforced automatically by `scripts/check-hygiene.sh`. Never break these layer boundaries:
+Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.toml` and `crates/`. Never break these layer boundaries:
 
 | Crate | Allowed workspace deps | Hard prohibitions |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Enforced automatically by `scripts/check-hygiene.sh`. Never break these layer bo
 | `browsr-ext` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-net` | Zero host, engine, shell, present, projection, AI, sync, client, or GUI deps |
 | `browsr-media` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox` | Zero host, engine, net, shell, present, projection, AI, sync, ext, or GUI deps |
 | `browsr-shell` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero host, engine, net, sandbox, IPC, projection, HTML/CSS parser, or JS engine deps |
-| `browsr-host` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-store`, `browsr-net`, `browsr-projection`, `browsr-present`, `browsr-ui`, `browsr-compositor`, `browsr-offscreen`, `browsr-sync`, `browsr-ai`, `browsr-ext` | Never parse untrusted HTML, CSS, JS, or image bytes in the host process |
+| `browsr-host` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-store`, `browsr-net`, `browsr-projection`, `browsr-present`, `browsr-ui`, `browsr-compositor`, `browsr-sync`, `browsr-ai`, `browsr-ext` | Sole crate depending on `browsr-store` and writing durable state; never parse untrusted HTML, CSS, JS, or image bytes in the host process |
 | `browsr-client` | `browsr-proto` | Leaf SDK crate; zero engine, host, net, sandbox, IPC, projection, or present deps |
 | `browsr-bin` | Any library crate | Leaf binary only; no library crate may depend on it |
 
@@ -45,7 +45,9 @@ Enforced automatically by `scripts/check-hygiene.sh`. Never break these layer bo
 - Follow [ANAS Draft 0.3.0](https://github.com/axp-foundation/axp-native/blob/main/spec/anas/ANAS.md#163-mandatory-instructions-for-developers-and-coding-agents) (§16.3 mandatory instructions) and enforce [§16.2 Pull Request Checklist](https://github.com/axp-foundation/axp-native/blob/main/spec/anas/ANAS.md#162-pull-request-checklist-mandatory) in reviews and CI.
 - Trace every user action to one authoritative owner, its state consumers, and an independent verification consumer before editing; never report success from a shadow store (`ANAS-04.01`, `ANAS-04.03`, `ANAS-05.04`, `ANAS-16.05`).
 - **AXP-first common flow (GUI ≡ AXP):** NEVER add a visual page, control, or GUI mutation without first owning the capability in AXP; every GUI action MUST execute through the same authoritative host/AXP command path and re-render from authoritative host state (zero parallel UI-only logic or shadow stores).
-- Run acceptance against the compiled release binary with production grants and isolation active (never mock adapters, synthetic artifacts, or `--unsafe-disable-grants`); fault-injection tests must inject defective components into the real execution path (`ANAS-19.08`..`19.10`).
+- **Single durable state writer:** Only `browsr-host` (via `browsr-store`) may write durable browser state (settings, zoom, bookmarks, history, sessions, workspaces, tabs, permissions, downloads). `browsr-shell`, `browsr-ui`, and `browsr-bin` hold zero durable persistence writers and zero optimistic shadow-state mutations.
+- Run acceptance, parity, and CI conformance against the compiled **release** binary with production grants and OS isolation active (never mock backends, synthetic artifacts, `--unsafe-disable-grants`, or `--allow-degraded-sandbox`); fault-injection tests must inject defective components into the real execution path (`ANAS-19.08`..`19.10`).
+- Read engine inspection stages strictly through typed zero-raster `InspectRequest` / `InspectResponse` without triggering rasterization or mutating transitions.
 - Keep root `axp.toml`, compact `coverage/*.toml`, and a real side-effect-free conformance tool (`ANAS-21.01`, `ANAS-21.02`, `ANAS-21.05`); give self-audit booleans zero credit and keep missing proof unverified (`ANAS-20.02`, `ANAS-20.04`).
 
 ## Safety & Error Discipline

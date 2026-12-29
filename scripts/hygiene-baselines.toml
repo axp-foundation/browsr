@@ -1,0 +1,81 @@
+# Shrink-only hygiene baselines measured at HEAD 8d6f4363.
+# Never raise a ceiling or add a new legacy entry.
+# Remove an entry immediately when the underlying file shrinks to compliant state.
+
+[caps]
+max_total_file_lines = 1500
+browsr_bin_non_test_loc = 13912
+clippy_allow_non_test_total = 588
+
+# Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).
+# Each value is the maximum allowed total line count.
+[total_file_lines_legacy]
+"crates/browsr-bin/src/desktop.rs" = 5962
+"crates/browsr-bin/src/desktop_control.rs" = 1589
+"crates/browsr-engine-core/src/css/anim_eval.rs" = 2046
+"crates/browsr-engine-core/src/css/cascade.rs" = 1529
+"crates/browsr-engine-core/src/css/cascade_decl.rs" = 1741
+"crates/browsr-engine-core/src/engine/renderer.rs" = 2863
+"crates/browsr-engine-core/src/engine/subresource_ingest.rs" = 2871
+"crates/browsr-host/src/socket_adapter/adapter.rs" = 1781
+"crates/browsr-host/src/socket_adapter/net_bridge.rs" = 2589
+"crates/browsr-net/src/cookies/jar.rs" = 1643
+
+# Permanently allowed non-durable / CLI export / OS lockfile writes in shell/ui/bin.
+[persistence_allowed]
+"crates/browsr-bin/src/bench_url_diag.rs" = "explicit CLI --output diagnostic PNG export"
+"crates/browsr-bin/src/extract.rs" = "explicit CLI --output extraction export"
+"crates/browsr-bin/src/media_cli.rs" = "explicit CLI --output media export"
+"crates/browsr-bin/src/oopif_setup.rs" = "child binary layout helper"
+"crates/browsr-bin/src/panic_hook.rs" = "crash report dump"
+"crates/browsr-bin/src/profile_storage.rs" = "profile directory bootstrap and lockfile"
+"crates/browsr-bin/src/screenshot.rs" = "explicit CLI --output PNG export"
+"crates/browsr-bin/src/serve.rs" = "socket directory creation and stale socket cleanup"
+"crates/browsr-bin/src/single_instance.rs" = "OS single-instance lockfile"
+"crates/browsr-bin/src/viewer.rs" = "explicit CLI --output PPM export"
+"crates/browsr-shell/src/file_dialog.rs" = "native file picker helper"
+
+# Legacy durable persistence writers in shell/bin scheduled for removal (shrink-only counts).
+[persistence_legacy]
+"crates/browsr-bin/src/desktop_settings.rs" = 2
+"crates/browsr-shell/src/session_journal.rs" = 2
+"crates/browsr-shell/src/settings_writer.rs" = 2
+
+# Legacy zoom/settings mutation sites in shell/ui/bin scheduled for removal (shrink-only counts).
+[mutation_legacy]
+"crates/browsr-bin/src/desktop_settings.rs" = 22
+"crates/browsr-bin/src/shell_chrome_renderer.rs" = 2
+"crates/browsr-shell/src/app/file_dialogs.rs" = 2
+"crates/browsr-shell/src/app/handler.rs" = 1
+"crates/browsr-shell/src/app_events.rs" = 2
+"crates/browsr-shell/src/app_input/shortcuts.rs" = 2
+"crates/browsr-shell/src/app_windows.rs" = 2
+"crates/browsr-shell/src/internal_pages/actions.rs" = 3
+"crates/browsr-shell/src/internal_pages/actions_control.rs" = 11
+"crates/browsr-shell/src/internal_pages/onboarding.rs" = 2
+"crates/browsr-shell/src/internal_pages/pending.rs" = 1
+"crates/browsr-shell/src/internal_pages/settings_specs.rs" = 22
+"crates/browsr-shell/src/model_sync.rs" = 4
+"crates/browsr-shell/src/screenshots/scenes.rs" = 6
+"crates/browsr-shell/src/screenshots/scenes_devtools.rs" = 3
+"crates/browsr-shell/src/screenshots/scenes_extended.rs" = 5
+"crates/browsr-shell/src/screenshots/scenes_surfaces.rs" = 3
+"crates/browsr-shell/src/settings_writer.rs" = 2
+"crates/browsr-shell/src/shell/control_hit/actions.rs" = 1
+"crates/browsr-shell/src/shell/layout.rs" = 1
+
+# Legacy signed zoom_milli field declarations (must shrink to empty).
+[signed_zoom_legacy]
+"crates/browsr-shell/src/model.rs" = 1
+
+# Legacy browsr_store:: / persistent_store() access outside host/src/commands/ & server/persistent_store.rs.
+[host_store_legacy]
+"crates/browsr-host/src/server/domain_revs.rs" = 1
+"crates/browsr-host/src/server/options.rs" = 1
+"crates/browsr-host/src/server/state.rs" = 2
+"crates/browsr-host/src/server/state_provider.rs" = 1
+"crates/browsr-host/src/server/state_tabs.rs" = 3
+
+# Legacy bypass-flag sites in tests/CI/scripts/assess (must shrink to empty).
+[bypass_flag_legacy]
+"crates/browsr-bin/tests/all.rs" = 2
