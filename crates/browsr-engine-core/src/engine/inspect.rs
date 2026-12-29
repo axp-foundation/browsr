@@ -25,7 +25,7 @@ const MAX_PREVIEW_CHARS: usize = 80;
 impl CoreRenderer {
     /// Inspect one typed zero-raster pipeline stage for `req.frame_id`.
     ///
-    /// Enters [`crate::css::ReadOnlyTransitionsGuard`] and never allocates a raster buffer
+    /// Enters `ReadOnlyTransitionsGuard` and never allocates a raster buffer
     /// or bumps `mutation_seq`.
     pub fn inspect(&mut self, req: &InspectRequest) -> Result<InspectResponse, CoreEngineError> {
         let frame_id = req.frame_id;
