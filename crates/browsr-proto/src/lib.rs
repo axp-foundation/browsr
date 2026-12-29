@@ -20,6 +20,7 @@ mod download_dir;
 mod error;
 mod ext;
 mod host_event;
+mod inspect;
 mod lifecycle;
 mod load_error;
 mod opaque_ref;
@@ -290,6 +291,13 @@ pub use load_error::LoadErrorKind;
 pub use host_event::{
     CursorKind, DownloadProgressEvent, DownloadState, HostEvent, MAX_HOST_EVENT_BYTES,
     state_snapshot_bounded,
+};
+pub use inspect::{
+    DEFAULT_INSPECT_MAX_ENTRIES, HARD_INSPECT_MAX_ENTRIES, InspectA11yNode, InspectCascadeDecl,
+    InspectCascadeRule, InspectComputedProp, InspectDomEntry, InspectFontFace, InspectFontsData,
+    InspectFragmentEntry, InspectInvalidationEntry, InspectLayerEntry, InspectLayoutBox,
+    InspectNodeStyle, InspectPaintOp, InspectPayload, InspectPerformanceData, InspectRect,
+    InspectRequest, InspectResponse, InspectStage, MAX_INSPECT_JSON_BYTES,
 };
 pub use lifecycle::{DiscardBlocker, DiscardBlockers, TabLifecycleState};
 pub use opaque_ref::{OPAQUE_REF_BYTES, OpaqueRef, OpaqueRefPayload, SessionKey};
