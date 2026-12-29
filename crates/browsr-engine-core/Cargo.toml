@@ -21,6 +21,7 @@ site-replay = ["browsr-ipc/site-replay"]
 [dependencies]
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
+rastr = { workspace = true, default-features = false, features = ["cpu"] }
 shapr = { workspace = true, features = ["bundled-fonts"] }
 brotli = { workspace = true }
 cssparser = { workspace = true }

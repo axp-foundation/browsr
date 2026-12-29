@@ -25,20 +25,21 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-store` | None | Zero host, bin, engine, shell, present, projection, net, IPC, sandbox, or GUI deps |
 | `browsr-ui` | `browsr-proto` | Zero `winit`, `wgpu`, `rendr`, `vello_cpu`, `skrifa`, `tokio`, `redb`, shell, host, or engine deps |
 | `browsr-app` | `browsr-proto`, `browsr-ui` | Command DTOs, `AppDispatcher`, `PersistencePort` trait, and pure app policies only; zero `browsr-store`, `redb`, `browsr-host`, `browsr-shell`, `browsr-bin`, `winit`, `wgpu`, or `fs::write` deps |
-| `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
+| `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui`, `rastr` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-offscreen` | `browsr-proto`, `browsr-present`, `browsr-ui`, `browsr-compositor` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-ipc` | `browsr-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
-| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `shapr`, `ecmar-wasm` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
+| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `shapr`, `ecmar-wasm`, `rastr` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
 | `shapr` | None | Zero `browsr-*` deps; standalone typography, BiDi, line-break, WOFF1/2 decode, and OpenType shaping library |
 | `ecmar-wasm` | None | Zero `browsr-*` deps; standalone ECMAScript WebAssembly API bindings over `ecmar` and `wasmtime` |
+| `rastr` | None | Zero `browsr-*` deps; standalone 2D `DisplayList` IR, `OutlinePen`, and CPU/PDF rasterization backends |
 | `browsr-net` | `browsr-proto` | Zero engine, projection, present, or host deps; never parse HTML/CSS/JS/images |
 | `browsr-projection` | `browsr-proto` | Zero JS, paint, Skia, WebRender, net, IPC, sandbox, or host deps |
-| `browsr-present` | `browsr-proto`, `browsr-ipc` | Zero engine, host, or net deps |
+| `browsr-present` | `browsr-proto`, `browsr-ipc`, `rastr` | Zero engine, host, or net deps |
 | `browsr-sync` | `browsr-proto` | Zero host, engine, IPC, net, sandbox, present, projection, or GUI deps |
 | `browsr-ai` | `browsr-proto`, `browsr-net` | Zero host, engine, shell, present, projection, sandbox, IPC, sync, client, or GUI deps |
 | `browsr-ext` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-net` | Zero host, engine, shell, present, projection, AI, sync, client, or GUI deps |
 | `browsr-media` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox` | Zero host, engine, net, shell, present, projection, AI, sync, ext, or GUI deps |
-| `browsr-shell` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero host, engine, net, sandbox, IPC, projection, HTML/CSS parser, or JS engine deps |
+| `browsr-shell` | `browsr-proto`, `browsr-present`, `browsr-ui`, `rastr` | Zero host, engine, net, sandbox, IPC, projection, HTML/CSS parser, or JS engine deps |
 | `browsr-host` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-store`, `browsr-net`, `browsr-projection`, `browsr-present`, `browsr-ui`, `browsr-app`, `browsr-compositor`, `browsr-sync`, `browsr-ai`, `browsr-ext` | Sole crate depending on `browsr-store` and writing durable state; never parse untrusted HTML, CSS, JS, or image bytes in the host process |
 | `browsr-client` | `browsr-proto` | Leaf SDK crate; zero engine, host, net, sandbox, IPC, projection, or present deps |
 | `browsr-bin` | Any library crate | Leaf binary only; no library crate may depend on it |

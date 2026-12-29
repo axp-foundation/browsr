@@ -1,0 +1,26 @@
+[package]
+name = "rastr"
+description = "Standalone 2D DisplayList IR, unified OutlinePen, and CPU/PDF rasterization backends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["graphics", "2d", "rasterizer", "display-list", "pdf"]
+categories = ["graphics", "rendering"]
+
+[features]
+default = ["cpu", "pdf"]
+cpu = ["dep:vello_cpu", "dep:skrifa"]
+pdf = ["dep:flate2"]
+
+[dependencies]
+flate2 = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
+thiserror = { workspace = true }
+vello_cpu = { workspace = true, optional = true }
+
+[lints]
+workspace = true

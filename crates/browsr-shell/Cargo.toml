@@ -15,6 +15,7 @@ categories.workspace = true
 browsr-present = { workspace = true }
 browsr-proto = { workspace = true }
 browsr-ui = { workspace = true }
+rastr = { workspace = true, default-features = false, features = ["cpu"] }
 accesskit = { workspace = true }
 accesskit_winit = { workspace = true }
 arboard = { workspace = true }

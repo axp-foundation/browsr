@@ -18,6 +18,7 @@ webrtc = ["dep:rtcr"]
 [dependencies]
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
+rastr = { workspace = true, default-features = false, features = ["pdf"] }
 flate2 = { workspace = true }
 rtcr = { workspace = true, optional = true }
 serde = { workspace = true }

@@ -4,8 +4,9 @@
 use std::cell::RefCell;
 use std::sync::LazyLock;
 
+use rastr::OffsetFlipPen;
 use skrifa::instance::{Location, LocationRef, Size};
-use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
+use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions};
 use skrifa::{FontRef, MetadataProvider};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::BezPath;
@@ -586,43 +587,6 @@ fn draw_fallback_glyph(
                 }
             }
         }
-    }
-}
-
-struct OffsetFlipPen<'a> {
-    path: &'a mut BezPath,
-    ox: f64,
-    oy: f64,
-}
-
-impl OutlinePen for OffsetFlipPen<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.path
-            .move_to((self.ox + f64::from(x), self.oy - f64::from(y)));
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.path
-            .line_to((self.ox + f64::from(x), self.oy - f64::from(y)));
-    }
-
-    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        self.path.quad_to(
-            (self.ox + f64::from(cx0), self.oy - f64::from(cy0)),
-            (self.ox + f64::from(x), self.oy - f64::from(y)),
-        );
-    }
-
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.path.curve_to(
-            (self.ox + f64::from(cx0), self.oy - f64::from(cy0)),
-            (self.ox + f64::from(cx1), self.oy - f64::from(cy1)),
-            (self.ox + f64::from(x), self.oy - f64::from(y)),
-        );
-    }
-
-    fn close(&mut self) {
-        self.path.close_path();
     }
 }
 

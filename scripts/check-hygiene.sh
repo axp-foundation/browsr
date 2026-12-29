@@ -34,6 +34,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-proto",
         "browsr-present",
         "browsr-ui",
+        "rastr",
     },
     "browsr-offscreen": {
         "browsr-proto",
@@ -42,12 +43,13 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-compositor",
     },
     "browsr-ipc": {"browsr-proto"},
-    "browsr-engine-core": {"browsr-proto", "browsr-ipc", "shapr", "ecmar-wasm"},
+    "browsr-engine-core": {"browsr-proto", "browsr-ipc", "shapr", "ecmar-wasm", "rastr"},
     "shapr": set(),
     "ecmar-wasm": set(),
+    "rastr": set(),
     "browsr-net": {"browsr-proto"},
     "browsr-projection": {"browsr-proto"},
-    "browsr-present": {"browsr-proto", "browsr-ipc"},
+    "browsr-present": {"browsr-proto", "browsr-ipc", "rastr"},
     "browsr-host": {
         "browsr-proto",
         "browsr-ipc",
@@ -72,7 +74,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-sandbox",
         "browsr-net",
     },
-    "browsr-shell": {"browsr-proto", "browsr-present", "browsr-ui"},
+    "browsr-shell": {"browsr-proto", "browsr-present", "browsr-ui", "rastr"},
     "browsr-media": {"browsr-proto", "browsr-ipc", "browsr-sandbox"},
     "browsr-bin": {
         "browsr-proto",
@@ -409,6 +411,20 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "skrifa",
         "redb",
         "tokio",
+    },
+    "rastr": {
+        "browsr-proto",
+        "browsr-ipc",
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-bin",
+        "browsr-net",
+        "ecmar",
+        "wasmtime",
+        "redb",
+        "tokio",
+        "winit",
     },
 }
 
@@ -801,8 +817,8 @@ for crate_dir in sorted(CRATES_DIR.iterdir()):
 # 2b. Structural anti-cheat hygiene gates (non-test code only, brace-aware)
 
 
-# (a) Synthetic artifact ban outside browsr-media and browsr-present
-SYNTHETIC_ARTIFACT_ALLOWED_CRATES = {"browsr-media", "browsr-present"}
+# (a) Synthetic artifact ban outside browsr-media, browsr-present, and rastr
+SYNTHETIC_ARTIFACT_ALLOWED_CRATES = {"browsr-media", "browsr-present", "rastr"}
 RAW_PNG_MAGIC_RE = re.compile(
     r"\b(?:0x89\s*,\s*0x50\s*,\s*0x4[Ee]\s*,\s*0x47|137\s*,\s*80\s*,\s*78\s*,\s*71)\b"
 )
@@ -1279,6 +1295,19 @@ for inspect_file in sorted((CRATES_DIR / "browsr-engine-core" / "src" / "engine"
         if match:
             errors.append(
                 f"{rel_i}:{lineno}: `{match.group(0)}` forbidden in zero-raster inspect module"
+            )
+
+# (l) W11 Slice 3 single OffsetFlipPen ownership (must live only in crates/rastr/src/)
+OFFSET_FLIP_PEN_RE = re.compile(r"\bstruct\s+OffsetFlipPen\b")
+for rs_file in sorted(CRATES_DIR.rglob("*.rs")):
+    rel_o = rs_file.relative_to(ROOT)
+    if "src" not in rel_o.parts or rel_o.parts[1] == "rastr":
+        continue
+    cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
+    for lineno, line in non_test_lines_brace_aware(cl):
+        if OFFSET_FLIP_PEN_RE.search(line):
+            errors.append(
+                f"{rel_o}:{lineno}: duplicate `struct OffsetFlipPen` forbidden outside `crates/rastr/src/`"
             )
 
 # 3. Public-doc hygiene
