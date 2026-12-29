@@ -313,6 +313,7 @@ fn auto_repeat_track_size(track: GridTrack, avail: f32) -> f32 {
     let eval = |b: GridTrackBound| match b {
         GridTrackBound::Px(px) => Some(px.max(0.0)),
         GridTrackBound::Percent(p) => Some((avail * p / 100.0).max(0.0)),
+        GridTrackBound::Calc { px, pct } => Some((avail * pct / 100.0 + px).max(0.0)),
         GridTrackBound::Auto | GridTrackBound::Fr(_) => None,
     };
     match track {
@@ -612,15 +613,16 @@ pub fn resolve_named_grid_placement(
 
 fn hash_track<H: Hasher>(t: GridTrack, h: &mut H) {
     let bk = |b: GridTrackBound| match b {
-        GridTrackBound::Auto => (0u8, 0u32),
-        GridTrackBound::Px(v) => (1u8, v.to_bits()),
-        GridTrackBound::Percent(v) => (2u8, v.to_bits()),
-        GridTrackBound::Fr(v) => (3u8, v.to_bits()),
+        GridTrackBound::Auto => (0u8, 0u32, 0u32),
+        GridTrackBound::Px(v) => (1u8, v.to_bits(), 0u32),
+        GridTrackBound::Percent(v) => (2u8, v.to_bits(), 0u32),
+        GridTrackBound::Fr(v) => (3u8, v.to_bits(), 0u32),
+        GridTrackBound::Calc { px, pct } => (4u8, px.to_bits(), pct.to_bits()),
     };
     match t {
-        GridTrack::Auto => (0u8, (0u8, 0u32), (0u8, 0u32)).hash(h),
-        GridTrack::Px(v) => (1u8, (1u8, v.to_bits()), (0u8, 0u32)).hash(h),
-        GridTrack::Fr(v) => (2u8, (3u8, v.to_bits()), (0u8, 0u32)).hash(h),
+        GridTrack::Auto => (0u8, (0u8, 0u32, 0u32), (0u8, 0u32, 0u32)).hash(h),
+        GridTrack::Px(v) => (1u8, (1u8, v.to_bits(), 0u32), (0u8, 0u32, 0u32)).hash(h),
+        GridTrack::Fr(v) => (2u8, (3u8, v.to_bits(), 0u32), (0u8, 0u32, 0u32)).hash(h),
         GridTrack::MinMax { min, max } => (3u8, bk(min), bk(max)).hash(h),
     }
 }
@@ -652,6 +654,10 @@ fn bound_eq_bits(a: GridTrackBound, b: GridTrackBound) -> bool {
         (GridTrackBound::Px(ax), GridTrackBound::Px(bx))
         | (GridTrackBound::Percent(ax), GridTrackBound::Percent(bx))
         | (GridTrackBound::Fr(ax), GridTrackBound::Fr(bx)) => ax.to_bits() == bx.to_bits(),
+        (
+            GridTrackBound::Calc { px: apx, pct: apct },
+            GridTrackBound::Calc { px: bpx, pct: bpct },
+        ) => apx.to_bits() == bpx.to_bits() && apct.to_bits() == bpct.to_bits(),
         _ => false,
     }
 }
@@ -697,6 +703,7 @@ pub(super) fn format_grid_track_css(track: GridTrack) -> String {
         GridTrackBound::Px(v) => format!("{}px", fmt_num(v)),
         GridTrackBound::Percent(v) => format!("{}%", fmt_num(v)),
         GridTrackBound::Fr(v) => format!("{}fr", fmt_num(v)),
+        GridTrackBound::Calc { px, pct } => format!("calc({}% + {}px)", fmt_num(pct), fmt_num(px)),
     };
     match track {
         GridTrack::Auto => "auto".to_owned(),
@@ -706,17 +713,18 @@ pub(super) fn format_grid_track_css(track: GridTrack) -> String {
     }
 }
 
-pub(super) fn track_sort_key(t: GridTrack) -> (u8, (u8, u32), (u8, u32)) {
+pub(super) fn track_sort_key(t: GridTrack) -> (u8, (u8, u32, u32), (u8, u32, u32)) {
     let bk = |b: GridTrackBound| match b {
-        GridTrackBound::Auto => (0, 0),
-        GridTrackBound::Px(v) => (1, v.to_bits()),
-        GridTrackBound::Percent(v) => (2, v.to_bits()),
-        GridTrackBound::Fr(v) => (3, v.to_bits()),
+        GridTrackBound::Auto => (0, 0, 0),
+        GridTrackBound::Px(v) => (1, v.to_bits(), 0),
+        GridTrackBound::Percent(v) => (2, v.to_bits(), 0),
+        GridTrackBound::Fr(v) => (3, v.to_bits(), 0),
+        GridTrackBound::Calc { px, pct } => (4, px.to_bits(), pct.to_bits()),
     };
     match t {
-        GridTrack::Auto => (0, (0, 0), (0, 0)),
-        GridTrack::Px(v) => (1, (1, v.to_bits()), (0, 0)),
-        GridTrack::Fr(v) => (2, (3, v.to_bits()), (0, 0)),
+        GridTrack::Auto => (0, (0, 0, 0), (0, 0, 0)),
+        GridTrack::Px(v) => (1, (1, v.to_bits(), 0), (0, 0, 0)),
+        GridTrack::Fr(v) => (2, (3, v.to_bits(), 0), (0, 0, 0)),
         GridTrack::MinMax { min, max } => (3, bk(min), bk(max)),
     }
 }

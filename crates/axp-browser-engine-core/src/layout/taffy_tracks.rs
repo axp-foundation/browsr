@@ -15,33 +15,44 @@ use crate::css::{
     resolve_named_grid_placement,
 };
 
+use super::layout_arena::CalcTable;
+
 pub(super) fn translate_tracks_with_repeat(
     tracks: &[GridTrack],
     auto_repeat: Option<&(usize, crate::css::GridAutoRepeat)>,
+    calc: &mut CalcTable,
 ) -> Vec<GridTemplateComponent<String>> {
     let mut out = Vec::with_capacity(tracks.len() + usize::from(auto_repeat.is_some()));
     for (idx, track) in tracks.iter().enumerate() {
         if let Some((insert_idx, repeat)) = auto_repeat
             && idx == *insert_idx
         {
-            out.push(translate_auto_repeat(repeat));
+            out.push(translate_auto_repeat(repeat, calc));
         }
-        out.push(GridTemplateComponent::Single(translate_track(*track)));
+        out.push(GridTemplateComponent::Single(translate_track(*track, calc)));
     }
     if let Some((insert_idx, repeat)) = auto_repeat
         && *insert_idx >= tracks.len()
     {
-        out.push(translate_auto_repeat(repeat));
+        out.push(translate_auto_repeat(repeat, calc));
     }
     out
 }
 
-fn translate_auto_repeat(repeat: &crate::css::GridAutoRepeat) -> GridTemplateComponent<String> {
+fn translate_auto_repeat(
+    repeat: &crate::css::GridAutoRepeat,
+    calc: &mut CalcTable,
+) -> GridTemplateComponent<String> {
     let count = match repeat.kind {
         GridAutoRepeatKind::AutoFill => RepetitionCount::AutoFill,
         GridAutoRepeatKind::AutoFit => RepetitionCount::AutoFit,
     };
-    let tracks = repeat.tracks.iter().copied().map(translate_track).collect();
+    let tracks = repeat
+        .tracks
+        .iter()
+        .copied()
+        .map(|t| translate_track(t, calc))
+        .collect();
     GridTemplateComponent::Repeat(GridTemplateRepetition {
         count,
         tracks,
@@ -92,6 +103,7 @@ pub(super) fn resolve_box_grid_container_and_children(
     root_style: &mut taffy::Style,
     child_cstyles: &[&ComputedStyle],
     child_styles: &mut [taffy::Style],
+    calc: &mut CalcTable,
 ) {
     use super::taffy_style::map_grid_placement;
 
@@ -176,23 +188,27 @@ pub(super) fn resolve_box_grid_container_and_children(
         }
     });
     root_style.grid_template_columns = match col_tpl.filter(|t| t.auto_repeat.is_some()) {
-        Some(tpl) => translate_template(tpl),
-        None => translate_tracks_with_kinds(&cols.tracks, &cols.kinds),
+        Some(tpl) => translate_template(tpl, calc),
+        None => translate_tracks_with_kinds(&cols.tracks, &cols.kinds, calc),
     };
     root_style.grid_template_rows = match row_tpl.filter(|t| t.auto_repeat.is_some()) {
-        Some(tpl) => translate_template(tpl),
-        None => translate_tracks_with_kinds(&rows.tracks, &rows.kinds),
+        Some(tpl) => translate_template(tpl, calc),
+        None => translate_tracks_with_kinds(&rows.tracks, &rows.kinds, calc),
     };
 }
 
-fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<String>> {
+fn translate_template(
+    tpl: &GridTrackTemplate,
+    calc: &mut CalcTable,
+) -> Vec<GridTemplateComponent<String>> {
     let Some(rep) = tpl.auto_repeat.as_ref() else {
-        return translate_tracks_with_kinds(&tpl.tracks, &tpl.kinds);
+        return translate_tracks_with_kinds(&tpl.tracks, &tpl.kinds, calc);
     };
     let insert_at = rep.insert_at.min(tpl.tracks.len());
     let mut out = translate_tracks_with_kinds(
         &tpl.tracks[..insert_at],
         &tpl.kinds[..tpl.kinds.len().min(insert_at)],
+        calc,
     );
     out.push(GridTemplateComponent::Repeat(GridTemplateRepetition {
         count: if rep.is_auto_fit {
@@ -205,7 +221,7 @@ fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<Stri
             .iter()
             .copied()
             .enumerate()
-            .map(|(i, t)| translate_track_with_kind(t, kind_at(&rep.kinds, i)))
+            .map(|(i, t)| translate_track_with_kind(t, kind_at(&rep.kinds, i), calc))
             .collect(),
         line_names: Vec::new(),
     }));
@@ -213,6 +229,7 @@ fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<Stri
     out.extend(translate_tracks_with_kinds(
         &tpl.tracks[insert_at..],
         tail_kinds,
+        calc,
     ));
     out
 }
@@ -228,44 +245,56 @@ pub(super) fn is_shrink_to_fit_grid(style: &ComputedStyle) -> bool {
 }
 
 #[allow(dead_code)]
-pub(super) fn translate_tracks(tracks: &[GridTrack]) -> Vec<GridTemplateComponent<String>> {
-    translate_tracks_with_kinds(tracks, &[])
+pub(super) fn translate_tracks(
+    tracks: &[GridTrack],
+    calc: &mut CalcTable,
+) -> Vec<GridTemplateComponent<String>> {
+    translate_tracks_with_kinds(tracks, &[], calc)
 }
 
 pub(super) fn translate_tracks_with_kinds(
     tracks: &[GridTrack],
     kinds: &[GridTrackKind],
+    calc: &mut CalcTable,
 ) -> Vec<GridTemplateComponent<String>> {
     tracks
         .iter()
         .copied()
         .enumerate()
         .map(|(i, track)| {
-            GridTemplateComponent::Single(translate_track_with_kind(track, kind_at(kinds, i)))
+            GridTemplateComponent::Single(translate_track_with_kind(track, kind_at(kinds, i), calc))
         })
         .collect()
 }
 
-pub(super) fn translate_track(track: GridTrack) -> TrackSizingFunction {
-    translate_auto_track(track, false)
+pub(super) fn translate_track(track: GridTrack, calc: &mut CalcTable) -> TrackSizingFunction {
+    translate_auto_track(track, false, calc)
 }
 
 /// Translate a `grid-auto-*` track, treating percentages on an indefinite axis as `auto`.
-pub(super) fn translate_auto_track(track: GridTrack, indefinite: bool) -> TrackSizingFunction {
+pub(super) fn translate_auto_track(
+    track: GridTrack,
+    indefinite: bool,
+    calc: &mut CalcTable,
+) -> TrackSizingFunction {
     match track {
         GridTrack::Px(px) => taffy_length(px.max(0.0)),
         GridTrack::Fr(fr) => taffy_fr(fr.max(0.0)),
         GridTrack::Auto => taffy_auto(),
         GridTrack::MinMax { min, max } => taffy_minmax(
-            translate_min_bound_opt(min, indefinite),
-            translate_max_bound_opt(max, indefinite),
+            translate_min_bound_opt(min, indefinite, calc),
+            translate_max_bound_opt(max, indefinite, calc),
         ),
     }
 }
 
-fn translate_track_with_kind(track: GridTrack, kind: GridTrackKind) -> TrackSizingFunction {
+fn translate_track_with_kind(
+    track: GridTrack,
+    kind: GridTrackKind,
+    calc: &mut CalcTable,
+) -> TrackSizingFunction {
     match kind {
-        GridTrackKind::Standard => translate_track(track),
+        GridTrackKind::Standard => translate_track(track, calc),
         GridTrackKind::MinContent => taffy_minmax(
             MinTrackSizingFunction::min_content(),
             MaxTrackSizingFunction::min_content(),
@@ -290,41 +319,57 @@ fn translate_track_with_kind(track: GridTrack, kind: GridTrackKind) -> TrackSizi
                 match min {
                     Some(GridBoundKeyword::MinContent) => MinTrackSizingFunction::min_content(),
                     Some(GridBoundKeyword::MaxContent) => MinTrackSizingFunction::max_content(),
-                    None => translate_min_bound(min_b),
+                    None => translate_min_bound(min_b, calc),
                 },
                 match max {
                     Some(GridBoundKeyword::MinContent) => MaxTrackSizingFunction::min_content(),
                     Some(GridBoundKeyword::MaxContent) => MaxTrackSizingFunction::max_content(),
-                    None => translate_max_bound(max_b),
+                    None => translate_max_bound(max_b, calc),
                 },
             ),
-            other => translate_track(other),
+            other => translate_track(other, calc),
         },
     }
 }
 
-fn translate_min_bound(min: GridTrackBound) -> MinTrackSizingFunction {
-    translate_min_bound_opt(min, false)
+fn translate_min_bound(min: GridTrackBound, calc: &mut CalcTable) -> MinTrackSizingFunction {
+    translate_min_bound_opt(min, false, calc)
 }
 
-fn translate_min_bound_opt(min: GridTrackBound, indefinite: bool) -> MinTrackSizingFunction {
+fn translate_min_bound_opt(
+    min: GridTrackBound,
+    indefinite: bool,
+    calc: &mut CalcTable,
+) -> MinTrackSizingFunction {
     match min {
         GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
         GridTrackBound::Percent(_) if indefinite => MinTrackSizingFunction::auto(),
         GridTrackBound::Percent(p) => MinTrackSizingFunction::percent((p / 100.0).max(0.0)),
+        GridTrackBound::Calc { .. } if indefinite => MinTrackSizingFunction::auto(),
+        GridTrackBound::Calc { px, pct } => {
+            MinTrackSizingFunction::calc(calc.insert(px, pct, true))
+        }
         GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
     }
 }
 
-fn translate_max_bound(max: GridTrackBound) -> MaxTrackSizingFunction {
-    translate_max_bound_opt(max, false)
+fn translate_max_bound(max: GridTrackBound, calc: &mut CalcTable) -> MaxTrackSizingFunction {
+    translate_max_bound_opt(max, false, calc)
 }
 
-fn translate_max_bound_opt(max: GridTrackBound, indefinite: bool) -> MaxTrackSizingFunction {
+fn translate_max_bound_opt(
+    max: GridTrackBound,
+    indefinite: bool,
+    calc: &mut CalcTable,
+) -> MaxTrackSizingFunction {
     match max {
         GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
         GridTrackBound::Percent(_) if indefinite => MaxTrackSizingFunction::auto(),
         GridTrackBound::Percent(p) => MaxTrackSizingFunction::percent((p / 100.0).max(0.0)),
+        GridTrackBound::Calc { .. } if indefinite => MaxTrackSizingFunction::auto(),
+        GridTrackBound::Calc { px, pct } => {
+            MaxTrackSizingFunction::calc(calc.insert(px, pct, true))
+        }
         GridTrackBound::Fr(fr) => MaxTrackSizingFunction::fr(fr.max(0.0)),
         GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
     }
@@ -356,6 +401,7 @@ pub(super) fn apply_grid_tracks_and_flow(
     out: &mut taffy::Style,
     style: &ComputedStyle,
     vertical_grid: bool,
+    calc: &mut CalcTable,
 ) {
     use super::entry::finite_or;
     let (col_gap, row_gap) = if vertical_grid {
@@ -372,8 +418,8 @@ pub(super) fn apply_grid_tracks_and_flow(
     } else {
         (style.grid_template_columns(), style.grid_template_rows())
     };
-    out.grid_template_columns = translate_tracks(tpl_cols);
-    out.grid_template_rows = translate_tracks(tpl_rows);
+    out.grid_template_columns = translate_tracks(tpl_cols, calc);
+    out.grid_template_rows = translate_tracks(tpl_rows, calc);
     let w_indef = matches!(
         style.width,
         Length::MinContent | Length::MaxContent | Length::FitContent(_)
@@ -402,12 +448,12 @@ pub(super) fn apply_grid_tracks_and_flow(
     out.grid_auto_columns = auto_cols
         .iter()
         .copied()
-        .map(|t| translate_auto_track(t, col_indef))
+        .map(|t| translate_auto_track(t, col_indef, calc))
         .collect();
     out.grid_auto_rows = auto_rows
         .iter()
         .copied()
-        .map(|t| translate_auto_track(t, row_indef))
+        .map(|t| translate_auto_track(t, row_indef, calc))
         .collect();
     let col_flow = style.grid_auto_flow.column ^ vertical_grid;
     out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
@@ -770,7 +816,8 @@ mod tests {
                 trailing_line_names: Vec::new(),
             }),
         };
-        let translated = translate_template(&tpl);
+        let mut calc = CalcTable::default();
+        let translated = translate_template(&tpl, &mut calc);
         assert_eq!(translated.len(), 3);
         assert!(matches!(translated[0], GridTemplateComponent::Single(_)));
         assert!(matches!(
@@ -802,7 +849,8 @@ mod tests {
                 max: None,
             },
         ];
-        let out = translate_tracks_with_kinds(&tracks, &kinds);
+        let mut calc = CalcTable::default();
+        let out = translate_tracks_with_kinds(&tracks, &kinds, &mut calc);
         assert_eq!(out.len(), 5);
         assert_eq!(
             out[0],
@@ -910,15 +958,16 @@ mod tests {
             min: GridTrackBound::Percent(25.0),
             max: GridTrackBound::Percent(50.0),
         };
+        let mut calc = CalcTable::default();
         assert_eq!(
-            translate_auto_track(track, true),
+            translate_auto_track(track, true, &mut calc),
             taffy_minmax(
                 MinTrackSizingFunction::auto(),
                 MaxTrackSizingFunction::auto()
             )
         );
         assert_eq!(
-            translate_auto_track(track, false),
+            translate_auto_track(track, false, &mut calc),
             taffy_minmax(
                 MinTrackSizingFunction::percent(0.25),
                 MaxTrackSizingFunction::percent(0.5),

@@ -776,6 +776,9 @@ fn format_grid_track_bound(bound: GridTrackBound) -> String {
         GridTrackBound::Px(px) => format_px(px),
         GridTrackBound::Percent(pct) => format!("{}%", format_num(pct)),
         GridTrackBound::Fr(fr) => format!("{}fr", format_num(fr)),
+        GridTrackBound::Calc { px, pct } => {
+            format!("calc({}% + {}px)", format_num(pct), format_num(px))
+        }
         GridTrackBound::Auto => "auto".to_owned(),
     }
 }

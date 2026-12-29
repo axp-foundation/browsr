@@ -398,6 +398,13 @@ pub enum GridTrackBound {
     Percent(f32),
     /// Flexible fraction bound (valid in the `max` slot of `minmax()`).
     Fr(f32),
+    /// Linear `calc(pct% + px)` track bound.
+    Calc {
+        /// Constant pixel offset.
+        px: f32,
+        /// Percentage term.
+        pct: f32,
+    },
     /// Content-based automatic track bound.
     Auto,
 }

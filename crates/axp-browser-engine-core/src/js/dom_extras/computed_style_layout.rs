@@ -520,6 +520,7 @@ fn resolve_track_slice(tracks: &[GridTrack], avail: f32, first_auto_size: f32) -
     let eval_bound = |b: GridTrackBound| match b {
         GridTrackBound::Px(px) => Some(px.max(0.0)),
         GridTrackBound::Percent(p) => Some((avail * p / 100.0).max(0.0)),
+        GridTrackBound::Calc { px, pct } => Some((avail * pct / 100.0 + px).max(0.0)),
         GridTrackBound::Auto | GridTrackBound::Fr(_) => None,
     };
     let mut sizes = vec![0.0_f32; tracks.len()];

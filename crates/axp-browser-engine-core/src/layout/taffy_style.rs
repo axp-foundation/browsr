@@ -428,10 +428,15 @@ pub(super) fn apply_flex_grid_style(
         ),
     };
 
-    apply_grid_tracks(out, style, vertical_grid);
+    apply_grid_tracks(out, style, vertical_grid, calc);
 }
 
-fn apply_grid_tracks(out: &mut taffy::Style, style: &ComputedStyle, vertical_grid: bool) {
+fn apply_grid_tracks(
+    out: &mut taffy::Style,
+    style: &ComputedStyle,
+    vertical_grid: bool,
+    calc: &mut CalcTable,
+) {
     let (col_gap, row_gap) = if vertical_grid {
         (style.row_gap, style.column_gap)
     } else {
@@ -458,8 +463,9 @@ fn apply_grid_tracks(out: &mut taffy::Style, style: &ComputedStyle, vertical_gri
         )
     };
     out.grid_template_columns =
-        super::taffy_tracks::translate_tracks_with_repeat(tpl_cols, col_rep);
-    out.grid_template_rows = super::taffy_tracks::translate_tracks_with_repeat(tpl_rows, row_rep);
+        super::taffy_tracks::translate_tracks_with_repeat(tpl_cols, col_rep, calc);
+    out.grid_template_rows =
+        super::taffy_tracks::translate_tracks_with_repeat(tpl_rows, row_rep, calc);
     let w_indef = matches!(
         style.width,
         Length::MinContent | Length::MaxContent | Length::FitContent(_)
@@ -485,8 +491,8 @@ fn apply_grid_tracks(out: &mut taffy::Style, style: &ComputedStyle, vertical_gri
             h_indef,
         )
     };
-    out.grid_auto_columns = translate_auto_tracks(auto_cols, col_indef);
-    out.grid_auto_rows = translate_auto_tracks(auto_rows, row_indef);
+    out.grid_auto_columns = translate_auto_tracks(auto_cols, col_indef, calc);
+    out.grid_auto_rows = translate_auto_tracks(auto_rows, row_indef, calc);
     let col_flow = style.grid_auto_flow.column ^ vertical_grid;
     out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
         (false, false) => taffy::GridAutoFlow::Row,
@@ -499,11 +505,12 @@ fn apply_grid_tracks(out: &mut taffy::Style, style: &ComputedStyle, vertical_gri
 fn translate_auto_tracks(
     tracks: &[GridTrack],
     indefinite: bool,
+    calc: &mut CalcTable,
 ) -> Vec<taffy::style::TrackSizingFunction> {
     tracks
         .iter()
         .copied()
-        .map(|t| super::taffy_tracks::translate_auto_track(t, indefinite))
+        .map(|t| super::taffy_tracks::translate_auto_track(t, indefinite, calc))
         .collect()
 }
 
