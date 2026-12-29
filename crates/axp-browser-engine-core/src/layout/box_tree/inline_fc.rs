@@ -355,6 +355,7 @@ fn emit_inline_box_item<'a>(
                 space,
                 SizingMode::FitContent,
                 false,
+                is_vertical,
                 next_rel,
                 fonts,
                 out_oof,
@@ -402,8 +403,8 @@ fn emit_inline_box_item<'a>(
             let clamp_over =
                 kind == BoxKind::Block && parent_overflow_x == crate::css::Overflow::Visible;
             push_atomic_inline_item(
-                tree, cid, cstyle, styles, space, sizing, clamp_over, rel_offset, fonts, out_oof,
-                memo, out,
+                tree, cid, cstyle, styles, space, sizing, clamp_over, is_vertical, rel_offset,
+                fonts, out_oof, memo, out,
             );
         }
         _ => {
@@ -455,6 +456,7 @@ fn push_atomic_inline_item(
     space: ConstraintSpace,
     sizing_mode: SizingMode,
     clamp_overconstrained_end: bool,
+    is_vertical: bool,
     rel_offset: (f32, f32),
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
@@ -495,7 +497,8 @@ fn push_atomic_inline_item(
     } else {
         edges.margin[1]
     };
-    let resolved_baseline = resolve_atomic_baseline(tree.get(cid).map(|n| n.kind), cstyle, &frag);
+    let resolved_baseline = resolve_atomic_baseline(tree.get(cid).map(|n| n.kind), cstyle, &frag)
+        .or_else(|| is_vertical.then_some(frag.width * 0.5));
     out.push(InlineItem::Atomic {
         box_id: cid,
         fragment: frag,

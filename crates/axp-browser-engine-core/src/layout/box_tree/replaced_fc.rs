@@ -754,4 +754,35 @@ two</textarea>
             "expected baseline-source:last textarea shifted 20px above first, got first_y={first_y} last_y={last_y}"
         );
     }
+
+    #[test]
+    fn textarea_baseline_source_vertical_rl_aligns_central_baseline() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div style="inline-size:200px;padding:10px;border:solid 3px;position:relative;line-height:0;font-size:20px;writing-mode:vertical-rl">
+                <span id="s1" style="display:inline-block;width:1em;height:1em"></span>
+                <textarea style="border:solid 5px;padding:10px;baseline-source:first;font-size:30px;width:60px;height:60px;line-height:1;margin:0"></textarea>
+            </div>
+            <div style="inline-size:200px;padding:10px;border:solid 3px;position:relative;line-height:0;font-size:20px;writing-mode:vertical-rl">
+                <span id="s2" style="display:inline-block;width:1em;height:1em"></span>
+                <textarea style="border:solid 5px;padding:10px;baseline-source:first;font-size:100px;width:60px;height:60px;line-height:1;margin:0"></textarea>
+            </div>
+            <div style="inline-size:200px;padding:10px;border:solid 3px;position:relative;line-height:0;font-size:20px;writing-mode:vertical-rl">
+                <span id="s3" style="display:inline-block;width:1em;height:1em"></span>
+                <textarea style="border:solid 5px;padding:10px;baseline-source:last;font-size:30px;width:60px;height:60px;line-height:1;margin:0"></textarea>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        for (id, expected_x) in [("s1", 60.0f32), ("s2", 25.0f32), ("s3", 45.0f32)] {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("span slot");
+            let x = layout.get(slot).expect("span box").bounds.x - 3.0;
+            assert!(
+                (x - expected_x).abs() < 0.5,
+                "{id}: expected offsetLeft {expected_x}, got {x}"
+            );
+        }
+    }
 }

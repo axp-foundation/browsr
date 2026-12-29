@@ -128,9 +128,19 @@ pub(super) fn build_textarea_inline_runs(
                 line_count += 1;
             }
         }
-        let lines = line_count.max(1);
-        first_baseline = Some(pad_y + above_baseline);
-        last_baseline = Some(pad_y + (lines - 1) as f32 * lh + above_baseline);
+        if style.writing_mode.is_vertical() {
+            let block_rtl = style.writing_mode.is_block_rtl();
+            first_baseline = Some(if block_rtl {
+                pad_x + content_w - lh * 0.5
+            } else {
+                pad_x + lh * 0.5
+            });
+            last_baseline = Some(pad_x + content_w * 0.5);
+        } else {
+            let lines = line_count.max(1);
+            first_baseline = Some(pad_y + above_baseline);
+            last_baseline = Some(pad_y + (lines - 1) as f32 * lh + above_baseline);
+        }
     });
     (runs, first_baseline, last_baseline)
 }
