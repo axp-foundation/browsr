@@ -21,6 +21,7 @@ site-replay = ["browsr-net/site-replay", "browsr-ipc/site-replay"]
 
 [dependencies]
 browsr-ai = { workspace = true, optional = true }
+browsr-app = { workspace = true }
 browsr-compositor = { workspace = true }
 browsr-ext = { workspace = true, optional = true }
 browsr-ipc = { workspace = true }

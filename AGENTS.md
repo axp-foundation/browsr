@@ -24,6 +24,7 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-macos-events` | None | Zero workspace deps; minimal macOS `NSAppleEventManager` shim wired only from `browsr-bin` |
 | `browsr-store` | None | Zero host, bin, engine, shell, present, projection, net, IPC, sandbox, or GUI deps |
 | `browsr-ui` | `browsr-proto` | Zero `winit`, `wgpu`, `rendr`, `vello_cpu`, `skrifa`, `tokio`, `redb`, shell, host, or engine deps |
+| `browsr-app` | `browsr-proto`, `browsr-ui` | Command DTOs, `AppDispatcher`, `PersistencePort` trait, and pure app policies only; zero `browsr-store`, `redb`, `browsr-host`, `browsr-shell`, `browsr-bin`, `winit`, `wgpu`, or `fs::write` deps |
 | `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-offscreen` | `browsr-proto`, `browsr-present`, `browsr-ui`, `browsr-compositor` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-ipc` | `browsr-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
@@ -36,7 +37,7 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-ext` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-net` | Zero host, engine, shell, present, projection, AI, sync, client, or GUI deps |
 | `browsr-media` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox` | Zero host, engine, net, shell, present, projection, AI, sync, ext, or GUI deps |
 | `browsr-shell` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero host, engine, net, sandbox, IPC, projection, HTML/CSS parser, or JS engine deps |
-| `browsr-host` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-store`, `browsr-net`, `browsr-projection`, `browsr-present`, `browsr-ui`, `browsr-compositor`, `browsr-sync`, `browsr-ai`, `browsr-ext` | Sole crate depending on `browsr-store` and writing durable state; never parse untrusted HTML, CSS, JS, or image bytes in the host process |
+| `browsr-host` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-store`, `browsr-net`, `browsr-projection`, `browsr-present`, `browsr-ui`, `browsr-app`, `browsr-compositor`, `browsr-sync`, `browsr-ai`, `browsr-ext` | Sole crate depending on `browsr-store` and writing durable state; never parse untrusted HTML, CSS, JS, or image bytes in the host process |
 | `browsr-client` | `browsr-proto` | Leaf SDK crate; zero engine, host, net, sandbox, IPC, projection, or present deps |
 | `browsr-bin` | Any library crate | Leaf binary only; no library crate may depend on it |
 

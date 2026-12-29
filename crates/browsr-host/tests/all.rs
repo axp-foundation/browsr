@@ -12,6 +12,7 @@ use browsr_present::PresentationMode;
 use browsr_proto::ControlOwner;
 
 mod advanced_domains;
+mod app_dispatch;
 mod command_layer;
 mod containment;
 mod fault_injection;

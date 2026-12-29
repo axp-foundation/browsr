@@ -3,6 +3,8 @@
 
 mod activation;
 mod adapter;
+mod app_dispatcher;
+mod app_dispatcher_handlers;
 mod backend_router;
 mod batch;
 mod cache;
@@ -76,6 +78,7 @@ pub use adapter::{
     ActRequest, ActionResult, CaptureResult, EngineAdapter, FrameTickResult, InputResult,
     NavigatedState, SettledState, WatermarkState,
 };
+pub use app_dispatcher::HostAppDispatcher;
 pub use backend_router::{
     BackendUsageMetrics, CompatOptInResult, EngineBackendRouter, MAX_CAPABILITY_LOG_ENTRIES,
 };
