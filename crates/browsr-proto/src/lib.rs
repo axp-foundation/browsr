@@ -30,6 +30,7 @@ mod referrer;
 mod settings;
 mod shell_control;
 mod svg;
+mod zoom;
 
 pub use ai::{AiCapabilityKind, AiMode, AiProviderKind};
 pub use atomic_fs::{check_path_not_symlink, unique_temp_path, write_and_sync_temp};
@@ -311,4 +312,8 @@ pub use svg::{
     SvgClipRect, SvgDisplayList, SvgDrawCmd, SvgFillRule, SvgGradientStop, SvgLineCap, SvgLineJoin,
     SvgLinearGradient, SvgPaint, SvgPathSegment, SvgRadialGradient, SvgStyle, SvgTransform,
     SvgViewBox, sample_gradient_stops,
+};
+pub use zoom::{
+    DEFAULT_PAGE_ZOOM_MILLI, MAX_PAGE_ZOOM_MILLI, MIN_PAGE_ZOOM_MILLI, ZoomMilli,
+    clamp_page_zoom_milli,
 };
