@@ -27,7 +27,7 @@ pub(crate) enum CrossAgentMessage {
     /// Request to load a new document in another frame.
     Navigate {
         target_frame_id: u64,
-        navigation: browsr_ipc::WireNavigation,
+        navigation: browsr_proto::WireNavigation,
         source_frame_id: u64,
     },
     /// Cross-agent `window.focus()` request.
@@ -44,5 +44,5 @@ pub(crate) enum CrossAgentMessage {
         generation: u32,
     },
     /// Request about a window in another tab.
-    Window(browsr_ipc::WireWindowMessage),
+    Window(browsr_proto::WireWindowMessage),
 }

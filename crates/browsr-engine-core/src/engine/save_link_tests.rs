@@ -2,7 +2,7 @@
 
 use browsr_ipc::{
     HostToRenderer, MAX_PAGE_FILE_PART_BYTES, RendererToHost, WireInputEvent, WireModifiers,
-    WirePageFilePart, WireWindowMessage,
+    WirePageFilePart,
 };
 
 use super::agent_pool::CrossAgentMessage;
@@ -31,7 +31,10 @@ impl Page {
         std::mem::take(&mut frame.queued_agent_messages)
             .into_iter()
             .filter_map(|message| match message {
-                CrossAgentMessage::Window(WireWindowMessage::Download { navigation, name }) => {
+                CrossAgentMessage::Window(browsr_proto::WireWindowMessage::Download {
+                    navigation,
+                    name,
+                }) => {
                     assert_eq!(
                         navigation.source_origin.as_deref(),
                         Some("https://a.example")

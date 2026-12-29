@@ -9,11 +9,11 @@ use ecmar::Vm;
 use crate::css::{parse_selector_list_strict, selector_list_matches};
 use crate::dom::SlabDom;
 use crate::dom_readiness::DocumentReadiness;
-use crate::error::CoreEngineError;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair, WatchdogTimer};
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, with_bridge};
 use crate::js::dom_constructors::{advance_readiness, begin_document_load, fire_pending_lifecycle};
+use crate::js::error::WebApiError;
 use crate::js::iframe::{dispatch_iframe_lifecycle_and_load, eval_child_script_in_context};
 use crate::js::iframe_lifecycle::eval_child_module_in_context;
 use crate::js::modules::evaluate_module_source_with_loader;
@@ -37,18 +37,18 @@ fn settle_requests(vm: &mut Vm) -> ecmar::EcmaResult<()> {
 }
 
 /// Tell scripts what the user sees of the page, and about a new viewport size and scroll position.
-fn run_viewport_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
+fn run_viewport_steps(vm: &mut Vm) -> Result<(), WebApiError> {
     crate::js::focus_forms::run_attention_steps(vm)
         .and_then(|()| crate::js::viewport_events::run_resize_steps(vm))
         .and_then(|()| crate::js::page_scroll::run_scroll_steps(vm))
-        .map_err(|err| CoreEngineError::Script(err.to_string()))
+        .map_err(|err| WebApiError::Script(err.to_string()))
 }
 
 /// Tell scripts which observed elements have a new size, came into view, or left it.
-fn run_observer_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
+fn run_observer_steps(vm: &mut Vm) -> Result<(), WebApiError> {
     crate::js::resize_observer::run_resize_observer_steps(vm)
         .and_then(|()| crate::js::focus_forms::run_intersection_steps(vm))
-        .map_err(|err| CoreEngineError::Script(err.to_string()))
+        .map_err(|err| WebApiError::Script(err.to_string()))
 }
 
 /// Return when the page needs its next tick.
@@ -60,9 +60,9 @@ fn next_work_due_ms(vm: &mut Vm) -> Option<u64> {
         .min()
 }
 
-fn run_media(vm: &mut Vm) -> Result<(), CoreEngineError> {
+fn run_media(vm: &mut Vm) -> Result<(), WebApiError> {
     crate::js::media_playback::run_media_turn(vm)
-        .map_err(|err| CoreEngineError::Script(err.to_string()))
+        .map_err(|err| WebApiError::Script(err.to_string()))
 }
 
 /// Outcome of a single [`FrameJsRealm::tick_frame`] event-loop turn.
@@ -89,7 +89,7 @@ impl FrameJsRealm {
         crate::js::observer::remove_doc_observers(vm, doc_id);
     }
 
-    pub(super) fn apply_pending_idb_seed(vm: &mut Vm, seeds: &[browsr_ipc::WireIdbDbSeed]) {
+    pub(super) fn apply_pending_idb_seed(vm: &mut Vm, seeds: &[browsr_proto::WireIdbDbSeed]) {
         let origin =
             with_bridge(vm, |s| s.active_document_origin()).unwrap_or_else(|_| "null".to_owned());
         crate::js::indexed_db::seed_idb_from_wire(vm, &origin, seeds);
@@ -98,17 +98,17 @@ impl FrameJsRealm {
     pub(super) fn drain_realm_ipc_outputs(
         vm: &mut Vm,
     ) -> (
-        Vec<browsr_ipc::WireIdbOp>,
-        Vec<browsr_ipc::WireRealtimeCommand>,
+        Vec<browsr_proto::WireIdbOp>,
+        Vec<browsr_proto::WireRealtimeCommand>,
         crate::js::MediaTurnOutput,
     ) {
         let ops = crate::js::indexed_db::take_pending_idb_ops(vm);
         let mut cmds: Vec<_> = crate::js::realtime::take_realtime_commands(vm)
             .into_iter()
             .filter_map(crate::js::realtime::realtime_command_to_wire)
-            .take(browsr_ipc::MAX_REALTIME_COMMANDS_PER_TICK)
+            .take(browsr_proto::MAX_REALTIME_COMMANDS_PER_TICK)
             .collect();
-        let free = browsr_ipc::MAX_REALTIME_COMMANDS_PER_TICK - cmds.len();
+        let free = browsr_proto::MAX_REALTIME_COMMANDS_PER_TICK - cmds.len();
         let (media, media_cmds) = crate::js::media_playback::take_media_output(vm, free);
         cmds.extend(media_cmds);
         (ops, cmds, media)
@@ -124,7 +124,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (TickOutcome, Option<CoreEngineError>) {
+    ) -> (TickOutcome, Option<WebApiError>) {
         self.tick_frame_with_raf(
             dom,
             advance_ms,
@@ -148,7 +148,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (TickOutcome, Option<CoreEngineError>) {
+    ) -> (TickOutcome, Option<WebApiError>) {
         let needs_realm = || {
             crate::js::media_playback::has_media_element(dom)
                 || self
@@ -175,7 +175,7 @@ impl FrameJsRealm {
             self.restore_dom_and_storage(dom, &mut storage);
             return (
                 TickOutcome::default(),
-                Some(CoreEngineError::Script(
+                Some(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -183,18 +183,18 @@ impl FrameJsRealm {
         let realtime_events = std::mem::take(&mut self.pending_realtime_events);
         let (turn_res, pending_timers, pending_raf, next_due_ms) =
             with_turn_stop(realm.vm_mut(), limits, |vm| {
-                let res = (|| -> Result<(), CoreEngineError> {
+                let res = (|| -> Result<(), WebApiError> {
                     if !realtime_events.is_empty() {
                         crate::js::realtime::deliver_realtime_events(vm, realtime_events)
-                            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                            .map_err(|e| WebApiError::Script(e.to_string()))?;
                     }
-                    settle_requests(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    settle_requests(vm).map_err(|e| WebApiError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     let _ = with_bridge(vm, |state| {
                         state.advance_virtual_ms(advance_ms as f64);
                     });
                     drain_due_timers(vm, advance_ms, Some(&watchdog))?;
-                    settle_requests(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    settle_requests(vm).map_err(|e| WebApiError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     drain_mutation_observers(vm, Some(&watchdog))?;
                     run_viewport_steps(vm)?;
@@ -204,7 +204,7 @@ impl FrameJsRealm {
                     if run_raf {
                         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(0.0);
                         crate::js::animations::run_animation_steps(vm, ts_ms)
-                            .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+                            .map_err(|err| WebApiError::Script(err.to_string()))?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                         drain_one_raf_wave(vm, ts_ms, Some(&watchdog))?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -217,7 +217,7 @@ impl FrameJsRealm {
                     run_observer_steps(vm)?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if let Some(reason) = vm.take_unhandled_rejections().into_iter().next() {
-                        return Err(CoreEngineError::Script(format!(
+                        return Err(WebApiError::Script(format!(
                             "UnhandledPromiseRejection: {reason}"
                         )));
                     }
@@ -263,12 +263,12 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, bool, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, bool, Option<WebApiError>) {
         let Ok(list) = parse_selector_list_strict(selector) else {
             return (
                 JsRunOutcome::default(),
                 false,
-                Some(CoreEngineError::Script(format!(
+                Some(WebApiError::Script(format!(
                     "invalid CSS selector: `{selector}`"
                 ))),
             );
@@ -298,7 +298,7 @@ impl FrameJsRealm {
             return (
                 JsRunOutcome::default(),
                 true,
-                Some(CoreEngineError::Script(
+                Some(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -326,7 +326,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let watchdog = WatchdogTimer::new(limits);
         if let Err(err) = watchdog.check() {
             return (JsRunOutcome::default(), Some(err));
@@ -347,7 +347,7 @@ impl FrameJsRealm {
             self.restore_dom_and_storage(dom, &mut storage);
             return (
                 JsRunOutcome::default(),
-                Some(CoreEngineError::Script(
+                Some(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -355,7 +355,7 @@ impl FrameJsRealm {
         loader.register_sources_from_map(&self.module_sources);
         let res = with_turn_stop(realm.vm_mut(), limits, |vm| {
             advance_readiness(vm, None, DocumentReadiness::Interactive)
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                .map_err(|e| WebApiError::Script(e.to_string()))?;
             evaluate_module_source_with_loader(
                 source,
                 Some(entry_url),
@@ -382,7 +382,7 @@ impl FrameJsRealm {
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
         frames_settled: bool,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         if self.realm.is_none() {
             return (JsRunOutcome::default(), None);
         }
@@ -397,7 +397,7 @@ impl FrameJsRealm {
             self.restore_dom_and_storage(dom, &mut storage);
             return (
                 JsRunOutcome::default(),
-                Some(CoreEngineError::Script(
+                Some(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -408,7 +408,7 @@ impl FrameJsRealm {
             drain_mutation_observers(vm, Some(&watchdog))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             if let Some(reason) = vm.take_unhandled_rejections().into_iter().next() {
-                return Err(CoreEngineError::Script(format!(
+                return Err(WebApiError::Script(format!(
                     "UnhandledPromiseRejection: {reason}"
                 )));
             }
@@ -434,7 +434,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let watchdog = WatchdogTimer::new(limits);
         if let Err(err) = watchdog.check() {
             return (JsRunOutcome::default(), Some(err));
@@ -451,7 +451,7 @@ impl FrameJsRealm {
             self.restore_dom_and_storage(dom, &mut storage);
             return (
                 JsRunOutcome::default(),
-                Some(CoreEngineError::Script(
+                Some(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -465,18 +465,18 @@ impl FrameJsRealm {
         let mut scripts_executed = 0usize;
         let res = with_turn_stop(realm.vm_mut(), limits, |vm| {
             begin_document_load(vm, Some(iframe_slot))
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                .map_err(|e| WebApiError::Script(e.to_string()))?;
             for src in classic_scripts {
                 watchdog.check()?;
                 let result = eval_child_script_in_context(vm, iframe_slot, generation, src);
                 or_report(vm, Some(iframe_slot), result)
-                    .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    .map_err(|e| WebApiError::Script(e.to_string()))?;
                 scripts_executed = scripts_executed.saturating_add(1);
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             }
             if !module_entries.is_empty() {
                 advance_readiness(vm, Some(iframe_slot), DocumentReadiness::Interactive)
-                    .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    .map_err(|e| WebApiError::Script(e.to_string()))?;
             }
             for (entry_url, src) in module_entries {
                 watchdog.check()?;
@@ -496,12 +496,12 @@ impl FrameJsRealm {
             }
             watchdog.check()?;
             dispatch_iframe_lifecycle_and_load(vm, iframe_slot, generation)
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                .map_err(|e| WebApiError::Script(e.to_string()))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             drain_mutation_observers(vm, Some(&watchdog))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             if let Some(reason) = vm.take_unhandled_rejections().into_iter().next() {
-                return Err(CoreEngineError::Script(format!(
+                return Err(WebApiError::Script(format!(
                     "UnhandledPromiseRejection: {reason}"
                 )));
             }
@@ -529,7 +529,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let watchdog = WatchdogTimer::new(limits);
         let init_res = if self.realm.is_none() {
             self.init_context(dom, limits, base_url, &mut storage, fetch_cache)
@@ -555,7 +555,7 @@ impl FrameJsRealm {
                 port_ids,
                 port_peers,
             )
-            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+            .map_err(|e| WebApiError::Script(e.to_string()))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             drain_mutation_observers(vm, Some(&watchdog))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -580,7 +580,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let watchdog = WatchdogTimer::new(limits);
         let init_res = if self.realm.is_none() {
             self.init_context(dom, limits, base_url, &mut storage, fetch_cache)
@@ -603,7 +603,7 @@ impl FrameJsRealm {
                 transferred_port_ids,
                 transferred_port_peers,
             )
-            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+            .map_err(|e| WebApiError::Script(e.to_string()))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             drain_mutation_observers(vm, Some(&watchdog))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -626,7 +626,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let watchdog = WatchdogTimer::new(limits);
         let init_res = if self.realm.is_none() {
             self.init_context(dom, limits, base_url, &mut storage, fetch_cache)
@@ -655,7 +655,7 @@ impl FrameJsRealm {
                 None,
                 iframe_slot,
             ) {
-                let core_err = CoreEngineError::Script(js_err.to_string());
+                let core_err = WebApiError::Script(js_err.to_string());
                 if is_timeout_error(&core_err) {
                     return Err(core_err);
                 }
@@ -714,7 +714,7 @@ pub(crate) fn percent_decode_utf8(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn record_turn_error(slot: &mut Option<CoreEngineError>, err: CoreEngineError) -> bool {
+fn record_turn_error(slot: &mut Option<WebApiError>, err: WebApiError) -> bool {
     let timed_out = is_timeout_error(&err);
     if slot.is_none() || timed_out {
         *slot = Some(err);
@@ -727,13 +727,13 @@ fn run_click_turn(
     shared: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,
     watchdog: &WatchdogTimer,
-) -> (bool, Option<CoreEngineError>) {
+) -> (bool, Option<WebApiError>) {
     let mut error = None;
     let prevented =
         match crate::js::activation::deliver(vm, handle, &UserEvent::Click { x: 0.0, y: 0.0 }) {
             Ok(p) => p,
             Err(err) => {
-                if record_turn_error(&mut error, CoreEngineError::Script(err.to_string())) {
+                if record_turn_error(&mut error, WebApiError::Script(err.to_string())) {
                     return (false, error);
                 }
                 false

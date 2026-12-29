@@ -45,7 +45,7 @@ pub(super) fn cross_agent_to_wire(msg: &CrossAgentMessage) -> WireCrossProcessMe
             source_frame_id,
         } => WireCrossProcessMessage::Navigate {
             target_frame_id: *target_frame_id,
-            navigation: navigation.clone(),
+            navigation: navigation.clone().into(),
             source_frame_id: *source_frame_id,
         },
         CrossAgentMessage::Focus { target_frame_id } => WireCrossProcessMessage::Focus {
@@ -67,7 +67,9 @@ pub(super) fn cross_agent_to_wire(msg: &CrossAgentMessage) -> WireCrossProcessMe
             child_frame_id: *child_frame_id,
             iframe_slot: *iframe_slot,
         },
-        CrossAgentMessage::Window(message) => WireCrossProcessMessage::Window(message.clone()),
+        CrossAgentMessage::Window(message) => {
+            WireCrossProcessMessage::Window(message.clone().into())
+        }
     }
 }
 
@@ -100,7 +102,9 @@ pub(super) fn maybe_queue_remote_cross_agent_msg(
                 && frame.port_table.owner_of(resolved_peer).is_none()
         }
         CrossAgentMessage::Window(message) => {
-            frame.frame_tree.apply_window_request(message);
+            frame
+                .frame_tree
+                .apply_window_request(&message.clone().into());
             true
         }
     };

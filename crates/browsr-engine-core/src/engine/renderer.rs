@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use browsr_ipc::{RendererToHost, WireCredentialsMode, WireGeolocationResult};
+use browsr_ipc::{RendererToHost, WireGeolocationResult};
 use browsr_proto::PermissionDecision;
 
 use crate::css::StyleMap;
@@ -144,7 +144,7 @@ impl CoreRenderer {
                 &req_origin,
                 &method,
                 &url,
-                WireCredentialsMode::SameOrigin.as_header_str(),
+                browsr_proto::WireCredentialsMode::SameOrigin.as_header_str(),
                 crate::js::FetchCacheMode::Default,
                 Vec::new(),
                 &[],
@@ -763,6 +763,7 @@ fn primary_document_font_family(dom: &SlabDom) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use browsr_ipc::WireCredentialsMode;
 
     #[test]
     fn active_font_for_family_falls_back_to_bundled_web_and_font_bytes() {
@@ -1572,7 +1573,7 @@ mod tests {
         assert_eq!(after_nav.pending_fetches[0].method, "GET");
         assert_eq!(
             after_nav.pending_fetches[0].credentials,
-            WireCredentialsMode::SameOrigin
+            browsr_proto::WireCredentialsMode::SameOrigin
         );
     }
 

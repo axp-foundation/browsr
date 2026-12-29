@@ -1,6 +1,6 @@
 //! Default actions of a click and of the Enter and Space keys.
 
-use browsr_ipc::WireModifiers;
+use browsr_proto::WireModifiers;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::frame_nav::{

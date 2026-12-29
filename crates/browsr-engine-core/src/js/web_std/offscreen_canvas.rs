@@ -235,7 +235,7 @@ fn offscreen_convert_to_blob(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
     let (mime, quality) = parse_convert_options(vm, args);
     let encoded = with_surface_mut(vm, key, |surface| {
         if !surface.is_origin_clean() {
-            return Err(crate::error::CoreEngineError::ActionRejected(
+            return Err(crate::js::error::WebApiError::ActionRejected(
                 "canvas is tainted by cross-origin data".to_owned(),
             ));
         }

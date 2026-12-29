@@ -130,7 +130,7 @@ pub(crate) fn pending_geo_requests(vm: &mut Vm) -> Vec<u64> {
 pub(crate) fn resolve_geo_response(
     vm: &mut Vm,
     request_id: u64,
-    result: &browsr_ipc::WireGeolocationResult,
+    result: &browsr_proto::WireGeolocationResult,
 ) {
     if let Some(state) = get_vm_data_mut::<GeolocationState>(vm) {
         state.pending_requests.remove(&request_id);
@@ -139,7 +139,7 @@ pub(crate) fn resolve_geo_response(
         return;
     };
     match result {
-        browsr_ipc::WireGeolocationResult::Position {
+        browsr_proto::WireGeolocationResult::Position {
             latitude,
             longitude,
             accuracy_m,
@@ -168,7 +168,7 @@ pub(crate) fn resolve_geo_response(
                 &[JsValue::from_handle(pos_obj)],
             );
         }
-        browsr_ipc::WireGeolocationResult::Error { code, message } => {
+        browsr_proto::WireGeolocationResult::Error { code, message } => {
             let _ = invoke_geo_error(vm, doc_id, error_cb, f64::from(*code), message);
         }
     }
@@ -576,7 +576,7 @@ mod tests {
         resolve_geo_response(
             realm.vm_mut(),
             1,
-            &browsr_ipc::WireGeolocationResult::Position {
+            &browsr_proto::WireGeolocationResult::Position {
                 latitude: 3.139,
                 longitude: 101.6869,
                 accuracy_m: 12.5,
@@ -586,7 +586,7 @@ mod tests {
         resolve_geo_response(
             realm.vm_mut(),
             2,
-            &browsr_ipc::WireGeolocationResult::Error {
+            &browsr_proto::WireGeolocationResult::Error {
                 code: 1,
                 message: "denied".to_owned(),
             },

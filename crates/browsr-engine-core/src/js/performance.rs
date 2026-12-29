@@ -46,13 +46,28 @@ struct PerformanceStore {
     start_cpu_ns: Option<u64>,
 }
 
+#[cfg(feature = "bench-cpu-clock")]
+static CPU_CLOCK_HOOK: std::sync::OnceLock<fn() -> Option<u64>> = std::sync::OnceLock::new();
+
+/// Install the host-provided thread CPU clock hook used when `bench-cpu-clock` is active.
+#[cfg(feature = "bench-cpu-clock")]
+pub fn register_cpu_clock_hook(hook: fn() -> Option<u64>) {
+    let _ = CPU_CLOCK_HOOK.set(hook);
+}
+
+#[cfg(feature = "bench-cpu-clock")]
+fn current_thread_cpu_time_ns() -> Option<u64> {
+    let hook = CPU_CLOCK_HOOK.get()?;
+    hook()
+}
+
 /// Register `performance` on `window` and global scope.
 pub(crate) fn install_performance_api(vm: &mut Vm, window_obj: Handle) -> EcmaResult<()> {
     let store = PerformanceStore {
         entries: Vec::new(),
         #[cfg(feature = "bench-cpu-clock")]
         start_cpu_ns: if is_cpu_clock_enabled() {
-            browsr_ipc::current_thread_cpu_time_ns()
+            current_thread_cpu_time_ns()
         } else {
             None
         },
@@ -141,7 +156,7 @@ fn perf_get_time_origin(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaR
 #[cfg(feature = "bench-cpu-clock")]
 fn performance_now_ms(vm: &mut Vm) -> EcmaResult<f64> {
     if is_cpu_clock_enabled()
-        && let Some(now) = browsr_ipc::current_thread_cpu_time_ns()
+        && let Some(now) = current_thread_cpu_time_ns()
     {
         let store = crate::js::internal_roots::get_realm_state_mut::<PerformanceStore>(vm)
             .ok_or_else(|| type_error("performance store not initialized"))?;

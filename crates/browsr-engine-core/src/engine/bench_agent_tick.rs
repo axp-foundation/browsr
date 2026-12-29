@@ -46,7 +46,7 @@ pub(super) fn run_top_agent_tick(
     if !rt_events.is_empty()
         && let Some(actor) = frame.js_actor.as_mut()
     {
-        actor.queue_realtime_events(rt_events);
+        actor.queue_realtime_events(rt_events.into_iter().map(Into::into).collect());
     }
     let (returned, tick, err) = match frame.js_actor.as_mut() {
         Some(actor) => actor.tick_frame(

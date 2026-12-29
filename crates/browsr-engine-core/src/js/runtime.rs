@@ -7,12 +7,12 @@ use std::rc::Rc;
 use ecmar::{Realm, Vm};
 
 use crate::dom::{NodeKind, SlabDom};
-use crate::error::CoreEngineError;
 pub use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair};
 use crate::js::backend::{WatchdogTimer, configure_realm_limits};
 use crate::js::data_url::decode_data_url_script;
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, install_dom_globals};
 use crate::js::ecmar_rt::make_vm_config;
+use crate::js::error::WebApiError;
 use crate::js::modules::{
     ImportMapModuleLoader, ModuleFetchResponse, ModuleFetcher, ScriptItem,
     evaluate_module_source_with_loader,
@@ -31,7 +31,7 @@ const MAX_TRAVERSAL_NODES: usize = 65_536;
 pub fn execute_document_scripts(
     dom: &mut SlabDom,
     limits: JsLimits,
-) -> Result<JsRunOutcome, CoreEngineError> {
+) -> Result<JsRunOutcome, WebApiError> {
     let (outcome, err) = execute_document_scripts_with_partial(dom, None, None, limits, None, None);
     strict_outcome(outcome, err)
 }
@@ -39,9 +39,9 @@ pub fn execute_document_scripts(
 /// Return an exception that no script caught as an error.
 fn strict_outcome(
     outcome: JsRunOutcome,
-    err: Option<CoreEngineError>,
-) -> Result<JsRunOutcome, CoreEngineError> {
-    match err.or_else(|| outcome.uncaught_error.clone().map(CoreEngineError::Script)) {
+    err: Option<WebApiError>,
+) -> Result<JsRunOutcome, WebApiError> {
+    match err.or_else(|| outcome.uncaught_error.clone().map(WebApiError::Script)) {
         Some(error) => Err(error),
         None => Ok(outcome),
     }
@@ -54,7 +54,7 @@ pub fn execute_document_scripts_with_modules(
     base_url: Option<&str>,
     limits: JsLimits,
     fetcher: Rc<dyn ModuleFetcher>,
-) -> Result<JsRunOutcome, CoreEngineError> {
+) -> Result<JsRunOutcome, WebApiError> {
     let items = collect_script_items(dom);
     if items.is_empty() && !needs_script_realm(dom) {
         return Ok(JsRunOutcome::default());
@@ -80,7 +80,7 @@ pub(crate) fn execute_document_scripts_with_partial(
     limits: JsLimits,
     max_timer_delay_ms: Option<u64>,
     storage: Option<StoragePair<'_>>,
-) -> (JsRunOutcome, Option<CoreEngineError>) {
+) -> (JsRunOutcome, Option<WebApiError>) {
     execute_document_scripts_with_modules_partial(
         dom,
         base_url,
@@ -101,7 +101,7 @@ pub(crate) fn execute_document_scripts_with_modules_partial(
     limits: JsLimits,
     max_timer_delay_ms: Option<u64>,
     storage: Option<StoragePair<'_>>,
-) -> (JsRunOutcome, Option<CoreEngineError>) {
+) -> (JsRunOutcome, Option<WebApiError>) {
     let items = collect_script_items(dom);
     if items.is_empty() && !needs_script_realm(dom) {
         return (JsRunOutcome::default(), None);
@@ -127,7 +127,7 @@ pub(crate) fn eval_script_on_dom_with_fetch(
     limits: JsLimits,
     fetch_cache: &FetchCacheMap,
     storage: Option<StoragePair<'_>>,
-) -> (JsRunOutcome, Option<CoreEngineError>) {
+) -> (JsRunOutcome, Option<WebApiError>) {
     let item = ScriptItem::Classic(source.to_owned());
     run_script_items_with_partial(
         dom,
@@ -146,12 +146,12 @@ pub(crate) fn drain_all_microtasks_watched(
     _state: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     if let Some(wd) = watchdog {
         wd.check()?;
     }
     vm.drain_microtasks()
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+        .map_err(|e| WebApiError::Script(e.to_string()))?;
     crate::js::iframe_lifecycle::drain_unhandled_rejections(vm, None);
     Ok(())
 }
@@ -161,7 +161,7 @@ fn build_module_realm(
     limits: JsLimits,
     module_sources: Option<&HashMap<String, ModuleFetchResponse>>,
     fetcher: Option<Rc<dyn ModuleFetcher>>,
-) -> Result<(Realm, Rc<ImportMapModuleLoader>), CoreEngineError> {
+) -> Result<(Realm, Rc<ImportMapModuleLoader>), WebApiError> {
     let mut loader = ImportMapModuleLoader::new(base_url.map(str::to_owned));
     if let Some(sources) = module_sources {
         for (url, resp) in sources {
@@ -177,7 +177,7 @@ fn build_module_realm(
     }
     let loader = Rc::new(loader);
     let mut realm = Realm::with_config(make_vm_config(limits))
-        .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+        .map_err(|js_err| WebApiError::Script(js_err.to_string()))?;
     if !limits.allow_jit {
         realm.set_jit_enabled(false);
     }
@@ -185,21 +185,21 @@ fn build_module_realm(
     Ok((realm, loader))
 }
 
-fn mark_document_interactive(vm: &mut Vm) -> Result<(), CoreEngineError> {
+fn mark_document_interactive(vm: &mut Vm) -> Result<(), WebApiError> {
     crate::js::dom_constructors::advance_readiness(
         vm,
         None,
         crate::dom_readiness::DocumentReadiness::Interactive,
     )
-    .map_err(|e| CoreEngineError::Script(e.to_string()))
+    .map_err(|e| WebApiError::Script(e.to_string()))
 }
 
 /// Run a classic script of the page. An exception is reported and the next script still runs.
-pub(crate) fn run_page_script(vm: &mut Vm, source: &str) -> Result<(), CoreEngineError> {
+pub(crate) fn run_page_script(vm: &mut Vm, source: &str) -> Result<(), WebApiError> {
     let result = vm.eval_source(source.strip_prefix('\u{FEFF}').unwrap_or(source));
     crate::js::uncaught::or_report(vm, None, result)
         .map(|_| ())
-        .map_err(|err| CoreEngineError::Script(err.to_string()))
+        .map_err(|err| WebApiError::Script(err.to_string()))
 }
 
 /// Load and run a module script. A module that does not load is an error in the console.
@@ -210,7 +210,7 @@ fn run_external_module(
     base_url: Option<&str>,
     shared: &Rc<RefCell<DomBridgeState>>,
     watchdog: &WatchdogTimer,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let loaded = loader
         .resolve_specifier(src, base_url)
         .and_then(|url| Ok((loader.fetch_module_source(&url)?, url)));
@@ -234,7 +234,7 @@ fn run_external_module(
 }
 
 /// Drop the error of a module that was reported already, unless it ends the turn.
-pub(crate) fn unless_turn_ends(result: Result<(), CoreEngineError>) -> Result<(), CoreEngineError> {
+pub(crate) fn unless_turn_ends(result: Result<(), WebApiError>) -> Result<(), WebApiError> {
     match result {
         Err(err) if is_timeout_error(&err) => Err(err),
         _ => Ok(()),
@@ -249,18 +249,18 @@ pub(crate) fn execute_script_items(
     vm: &mut Vm,
     watchdog: &WatchdogTimer,
     scripts_executed: &mut usize,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     for item in items {
         if let ScriptItem::ImportMap(source) = item {
             let import_map = loader.import_map();
             let mut map = import_map
                 .try_borrow_mut()
-                .map_err(|_| CoreEngineError::Script("import map re-entrancy error".to_owned()))?;
+                .map_err(|_| WebApiError::Script("import map re-entrancy error".to_owned()))?;
             let merged = map.merge_json_with_base(source, base_url);
             drop(map);
             if let Err(err) = merged {
                 crate::js::uncaught::report_uncaught(vm, None, &err.to_string(), None)
-                    .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+                    .map_err(|err| WebApiError::Script(err.to_string()))?;
             }
         }
     }
@@ -346,7 +346,7 @@ fn run_script_items_with_partial(
     mut storage: Option<StoragePair<'_>>,
     module_sources: Option<&HashMap<String, ModuleFetchResponse>>,
     fetcher: Option<Rc<dyn ModuleFetcher>>,
-) -> (JsRunOutcome, Option<CoreEngineError>) {
+) -> (JsRunOutcome, Option<WebApiError>) {
     let watchdog = WatchdogTimer::new(limits);
     if let Err(err) = watchdog.check() {
         return (JsRunOutcome::default(), Some(err));
@@ -379,7 +379,7 @@ fn run_script_items_with_partial(
     let mut scripts_executed = 0usize;
     let eval_res = install_dom_globals(realm.vm_mut(), Rc::clone(&shared))
         .map(|_| ())
-        .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))
+        .map_err(|js_err| WebApiError::Script(js_err.to_string()))
         .and_then(|()| {
             crate::js::stop_timer::with_turn_stop(realm.vm_mut(), limits, |vm| {
                 set_top_ready_state(&shared, "loading");
@@ -397,12 +397,12 @@ fn run_script_items_with_partial(
                         watchdog.check()?;
                         set_top_ready_state(&shared, "interactive");
                         crate::js::dom_constructors::dispatch_dom_content_loaded(vm, None)
-                            .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                            .map_err(|js_err| WebApiError::Script(js_err.to_string()))?;
                         drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
                         watchdog.check()?;
                         set_top_ready_state(&shared, "complete");
                         dispatch_document_load_event(vm)
-                            .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                            .map_err(|js_err| WebApiError::Script(js_err.to_string()))?;
                         drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
                     } else {
                         set_top_ready_state(&shared, "complete");
@@ -464,13 +464,13 @@ fn extract_script_outcome(
     storage: Option<StoragePair<'_>>,
     shared: &Rc<RefCell<DomBridgeState>>,
     scripts_executed: usize,
-    eval_res: Result<(), CoreEngineError>,
+    eval_res: Result<(), WebApiError>,
     watchdog: &WatchdogTimer,
     canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
-    dialogs: Vec<browsr_ipc::WireDialogEvent>,
-    pending_navigation: Option<browsr_ipc::WireNavigation>,
+    dialogs: Vec<browsr_proto::WireDialogEvent>,
+    pending_navigation: Option<browsr_proto::WireNavigation>,
     missing_module_urls: Vec<String>,
-) -> (JsRunOutcome, Option<CoreEngineError>) {
+) -> (JsRunOutcome, Option<WebApiError>) {
     match shared.try_borrow_mut() {
         Ok(mut guard) => {
             crate::js::iframe::swap_active_doc(&mut guard, None);
@@ -517,7 +517,7 @@ fn extract_script_outcome(
                 scripts_executed,
                 ..JsRunOutcome::default()
             },
-            Some(CoreEngineError::Script(
+            Some(WebApiError::Script(
                 "DOM bridge remained borrowed after script realm dropped".to_owned(),
             )),
         ),

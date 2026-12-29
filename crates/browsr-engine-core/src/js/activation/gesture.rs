@@ -1,6 +1,6 @@
 //! Input events from the user or an agent, with the standard event order.
 
-use browsr_ipc::WireModifiers;
+use browsr_proto::WireModifiers;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::click::{dispatch_user_event, has_default_action, has_key_action};

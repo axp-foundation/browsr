@@ -179,7 +179,7 @@ impl InputContext<'_> {
         phase: KeyPhase,
         key: &str,
     ) -> Dispatched {
-        let modifiers = self.frame.keys.modifiers;
+        let modifiers = self.frame.keys.modifiers.into();
         self.send(
             target,
             UserEvent::Key {
@@ -245,7 +245,7 @@ impl InputContext<'_> {
                 record_child_outcome(frame, &origin, &outcome, self.fetch_meta, &mut outbound);
                 frame
                     .pending_dialogs
-                    .extend(outcome.dialogs.iter().cloned());
+                    .extend(outcome.dialogs.iter().cloned().map(Into::into));
                 dispatched = Dispatched {
                     prevented: outcome.default_prevented,
                     focus_moved: apply_agent_focus_change(frame, key, &outcome.focus_change),

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use browsr_ipc::{WireHistoryContext, WireHistoryStep, WireWindowMessage};
+use browsr_proto::{WireHistoryContext, WireHistoryStep, WireWindowMessage};
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use url::Url;
 
@@ -199,10 +199,11 @@ fn ensure_seeded(vm: &mut Vm) -> EcmaResult<Option<u32>> {
                 .document_base_url_for(state.active_doc)
                 .unwrap_or("/")
                 .to_owned(),
-            is_page.then(|| state.frame_tree.history_context()),
+            is_page
+                .then(|| WireHistoryContext::from((*state.frame_tree.history_context()).clone())),
         )
     })?;
-    let doc = DocHistory::seeded(url, context.as_deref());
+    let doc = DocHistory::seeded(url, context.as_ref());
     store_mut(vm)?.by_doc.insert(doc_id, doc);
     Ok(doc_id)
 }

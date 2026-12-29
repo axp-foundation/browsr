@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom_changes::{ChangeKind, DomChange, NodeId, Watch};
-use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
@@ -15,6 +14,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_prop, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
+use crate::js::error::WebApiError;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::observer::is_callable;
@@ -541,8 +541,8 @@ fn deliver_records(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult
 pub(crate) fn drain_mutation_observers(
     vm: &mut Vm,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
-    let script_error = |err: ecmar::EcmaError| CoreEngineError::Script(err.to_string());
+) -> Result<(), WebApiError> {
+    let script_error = |err: ecmar::EcmaError| WebApiError::Script(err.to_string());
     let max_drains =
         with_bridge(vm, |state| state.limits.max_observer_drains).map_err(script_error)?;
     for _ in 0..max_drains {

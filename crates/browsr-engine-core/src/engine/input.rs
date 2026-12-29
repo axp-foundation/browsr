@@ -141,7 +141,7 @@ impl InputContext<'_> {
             at,
             held: frame.buttons.held(),
             button: None,
-            modifiers: frame.keys.modifiers,
+            modifiers: frame.keys.modifiers.into(),
             clicks: frame.selecting.clicks,
         }
     }

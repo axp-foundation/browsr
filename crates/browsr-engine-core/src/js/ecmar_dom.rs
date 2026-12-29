@@ -6,7 +6,7 @@ use std::rc::Rc;
 use ecmar::{EcmaError, EcmaResult, JsValue, Realm, Vm, VmConfig, VmStats};
 
 use crate::dom::{NodeKind, SlabDom};
-use crate::error::CoreEngineError;
+use crate::js::error::WebApiError;
 
 /// Maximum number of DOM mutations permitted in a single `ecmar` DOM evaluation.
 pub const MAX_DOM_MUTATIONS: u32 = 4_096;
@@ -299,14 +299,14 @@ pub fn execute_dom_script_with_ecmar(
     script: &str,
     max_heap_bytes: usize,
     fuel: u64,
-) -> Result<EcmarDomOutcome, CoreEngineError> {
+) -> Result<EcmarDomOutcome, WebApiError> {
     if max_heap_bytes == 0 {
-        return Err(CoreEngineError::Script(
+        return Err(WebApiError::Script(
             "ecmar max_heap_bytes must be greater than 0".to_owned(),
         ));
     }
     if fuel == 0 {
-        return Err(CoreEngineError::Script(
+        return Err(WebApiError::Script(
             "ecmar fuel must be greater than 0".to_owned(),
         ));
     }
@@ -316,7 +316,7 @@ pub fn execute_dom_script_with_ecmar(
         ..VmConfig::default()
     };
     let mut realm = Realm::with_config(config)
-        .map_err(|err| CoreEngineError::Script(format!("ecmar realm init failed: {err}")))?;
+        .map_err(|err| WebApiError::Script(format!("ecmar realm init failed: {err}")))?;
     let state = Rc::new(RefCell::new(BridgeState {
         dom: std::mem::take(dom),
         mutations: 0,
@@ -332,8 +332,8 @@ pub fn execute_dom_script_with_ecmar(
     *dom = std::mem::take(&mut state.borrow_mut().dom);
     let dom_mutations = state.borrow().mutations;
 
-    let val = bridge_res
-        .map_err(|err| CoreEngineError::Script(format!("ecmar dom eval failed: {err}")))?;
+    let val =
+        bridge_res.map_err(|err| WebApiError::Script(format!("ecmar dom eval failed: {err}")))?;
     let value = realm.format_value(val);
     let console_output = realm.console_output();
     let start = console_output.len().saturating_sub(MAX_CONSOLE_LOGS);

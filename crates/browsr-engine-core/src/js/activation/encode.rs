@@ -1,6 +1,6 @@
 //! Encodings of a form entry list for a navigation request.
 
-use browsr_ipc::WireFormPost;
+use browsr_proto::WireFormPost;
 use url::Url;
 
 /// Largest encoded form body that a page can send.

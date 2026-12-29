@@ -327,7 +327,7 @@ impl CoreRenderer {
                                 remaining.clone()
                             };
                             if let Some(msg) = msg {
-                                actor.resolve_geolocation(request_id, msg);
+                                actor.resolve_geolocation(request_id, msg.into());
                             }
                         }
                     }

@@ -42,7 +42,7 @@ pub(crate) fn install_dom_globals(
     vm: &mut Vm,
     state: Rc<RefCell<DomBridgeState>>,
 ) -> EcmaResult<Handle> {
-    crate::js::window_named_index::ensure_dom_hooks();
+    crate::js::window_named_index::run_dom_hooks_init();
     set_vm_data(vm, BridgeData::new(state));
     crate::js::ecmar_rt::init_vm_data(vm, ListenerStore::default());
     let _ = crate::js::iframe::ensure_child_window_store_root(vm);

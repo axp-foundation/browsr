@@ -1,6 +1,6 @@
 //! Tests of link and form default actions.
 
-use browsr_ipc::WireNavigation;
+use browsr_proto::WireNavigation;
 
 use crate::js::{FetchCacheMap, FrameJsRealm, JsLimits};
 use crate::{SlabDom, parse_html_chunked};

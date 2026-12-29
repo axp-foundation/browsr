@@ -101,7 +101,7 @@ pub(crate) enum RealtimeEvent {
         message: String,
     },
     /// Answer of the host for a media player.
-    Media(browsr_ipc::WireRealtimeEvent),
+    Media(browsr_proto::WireRealtimeEvent),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -211,26 +211,26 @@ pub(crate) fn take_realtime_commands(vm: &mut Vm) -> Vec<RealtimeCommand> {
 /// Convert an internal [`RealtimeCommand`] to its IPC wire representation, if host-bound.
 pub(crate) fn realtime_command_to_wire(
     cmd: RealtimeCommand,
-) -> Option<browsr_ipc::WireRealtimeCommand> {
+) -> Option<browsr_proto::WireRealtimeCommand> {
     match cmd {
         RealtimeCommand::WsOpen { id, url, protocols } => {
-            Some(browsr_ipc::WireRealtimeCommand::WsOpen {
+            Some(browsr_proto::WireRealtimeCommand::WsOpen {
                 ws_id: id,
                 url,
                 protocols,
             })
         }
         RealtimeCommand::WsSendText { id, data } => {
-            Some(browsr_ipc::WireRealtimeCommand::WsSendText {
+            Some(browsr_proto::WireRealtimeCommand::WsSendText {
                 ws_id: id,
                 text: data,
             })
         }
         RealtimeCommand::WsSendBinary { id, data } => {
-            Some(browsr_ipc::WireRealtimeCommand::WsSendBinary { ws_id: id, data })
+            Some(browsr_proto::WireRealtimeCommand::WsSendBinary { ws_id: id, data })
         }
         RealtimeCommand::WsClose { id, code, reason } => {
-            Some(browsr_ipc::WireRealtimeCommand::WsClose {
+            Some(browsr_proto::WireRealtimeCommand::WsClose {
                 ws_id: id,
                 code: (code != 0).then_some(code),
                 reason,
@@ -240,23 +240,23 @@ pub(crate) fn realtime_command_to_wire(
     }
 }
 
-/// Convert an inbound IPC [`browsr_ipc::WireRealtimeEvent`] into a VM [`RealtimeEvent`].
-pub(crate) fn wire_to_realtime_event(event: browsr_ipc::WireRealtimeEvent) -> RealtimeEvent {
+/// Convert an inbound IPC [`browsr_proto::WireRealtimeEvent`] into a VM [`RealtimeEvent`].
+pub(crate) fn wire_to_realtime_event(event: browsr_proto::WireRealtimeEvent) -> RealtimeEvent {
     match event {
-        browsr_ipc::WireRealtimeEvent::WsOpened { ws_id, protocol } => RealtimeEvent::WsOpened {
+        browsr_proto::WireRealtimeEvent::WsOpened { ws_id, protocol } => RealtimeEvent::WsOpened {
             id: ws_id,
             protocol,
         },
-        browsr_ipc::WireRealtimeEvent::WsMessageText { ws_id, text } => {
+        browsr_proto::WireRealtimeEvent::WsMessageText { ws_id, text } => {
             RealtimeEvent::WsMessageText {
                 id: ws_id,
                 data: text,
             }
         }
-        browsr_ipc::WireRealtimeEvent::WsMessageBinary { ws_id, data } => {
+        browsr_proto::WireRealtimeEvent::WsMessageBinary { ws_id, data } => {
             RealtimeEvent::WsMessageBinary { id: ws_id, data }
         }
-        browsr_ipc::WireRealtimeEvent::WsClosed {
+        browsr_proto::WireRealtimeEvent::WsClosed {
             ws_id,
             code,
             reason,
@@ -267,12 +267,12 @@ pub(crate) fn wire_to_realtime_event(event: browsr_ipc::WireRealtimeEvent) -> Re
             reason,
             was_clean,
         },
-        browsr_ipc::WireRealtimeEvent::WsError { ws_id, message } => {
+        browsr_proto::WireRealtimeEvent::WsError { ws_id, message } => {
             RealtimeEvent::WsError { id: ws_id, message }
         }
-        media @ (browsr_ipc::WireRealtimeEvent::MediaOpened { .. }
-        | browsr_ipc::WireRealtimeEvent::MediaPicture { .. }
-        | browsr_ipc::WireRealtimeEvent::MediaFailed { .. }) => RealtimeEvent::Media(media),
+        media @ (browsr_proto::WireRealtimeEvent::MediaOpened { .. }
+        | browsr_proto::WireRealtimeEvent::MediaPicture { .. }
+        | browsr_proto::WireRealtimeEvent::MediaFailed { .. }) => RealtimeEvent::Media(media),
     }
 }
 

@@ -75,7 +75,7 @@ pub(super) fn drain_agent_messages(
                 } => super::frame_navigation::navigate_frame(
                     frame,
                     target_frame_id,
-                    navigation,
+                    navigation.into(),
                     source_frame_id,
                 ),
                 CrossAgentMessage::FrameLoaded {

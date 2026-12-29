@@ -4,7 +4,6 @@ use std::any::Any;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::error::CoreEngineError;
 use crate::js::backend::{RafMode, WatchdogTimer};
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
@@ -13,6 +12,7 @@ use crate::js::ecmar_rt::{
     js_undef, make_dom_exception_obj, pin_internal_gc_root, range_error, set_prop, set_vm_data,
     type_error,
 };
+use crate::js::error::WebApiError;
 use crate::js::gc_roots::{push_gc_root, push_gc_roots, restore_gc_roots, save_gc_roots};
 use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::observer::drain_mutation_observers;
@@ -237,18 +237,18 @@ pub(super) fn install_abort_and_sched(vm: &mut Vm, window: Handle) -> EcmaResult
 pub(crate) fn drain_animation_frames(
     vm: &mut Vm,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let raf_mode = with_bridge(vm, |state| state.limits.raf_mode).unwrap_or_default();
     drain_animation_frames_with_mode(vm, raf_mode, watchdog)
 }
 
 /// Run the microtasks that wait, unless the time of the turn is over.
-fn drain_microtasks(vm: &mut Vm, watchdog: Option<&WatchdogTimer>) -> Result<(), CoreEngineError> {
+fn drain_microtasks(vm: &mut Vm, watchdog: Option<&WatchdogTimer>) -> Result<(), WebApiError> {
     if let Some(wd) = watchdog {
         wd.check()?;
     }
     vm.drain_microtasks()
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+        .map_err(|e| WebApiError::Script(e.to_string()))?;
     Ok(())
 }
 
@@ -272,9 +272,9 @@ pub(crate) fn pending_raf_count(vm: &Vm) -> u32 {
     dom_raf.saturating_add(crate::js::web_xr::pending_xr_raf_count(vm))
 }
 
-fn invoke_raf_callback(vm: &mut Vm, entry: &RafEntry, ts: JsValue) -> Result<(), CoreEngineError> {
+fn invoke_raf_callback(vm: &mut Vm, entry: &RafEntry, ts: JsValue) -> Result<(), WebApiError> {
     call_listener(vm, entry.doc_id, entry.callback, js_undef(), &[ts])
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+        .map_err(|e| WebApiError::Script(e.to_string()))?;
     Ok(())
 }
 
@@ -283,12 +283,12 @@ fn drain_raf_batch(
     batch: Vec<RafEntry>,
     ts: JsValue,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let mark = save_gc_roots(vm);
     for entry in &batch {
         push_gc_root(vm, entry.callback);
     }
-    let res = (|| -> Result<(), CoreEngineError> {
+    let res = (|| -> Result<(), WebApiError> {
         for entry in batch {
             if let Some(wd) = watchdog {
                 wd.check()?;
@@ -311,7 +311,7 @@ pub(crate) fn drain_one_raf_wave(
     vm: &mut Vm,
     ts_ms: f64,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     if let Some(wd) = watchdog {
         wd.check()?;
     }
@@ -333,7 +333,7 @@ pub(crate) fn drain_animation_frames_with_mode(
     vm: &mut Vm,
     mode: RafMode,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let max_batches = match mode {
         RafMode::Suspended => return Ok(()),
         RafMode::Efficient => 1,

@@ -1,8 +1,6 @@
 //! Tests of copying, cutting, and pasting in a page.
 
-use browsr_ipc::{
-    RendererToHost, WireInputEvent, WireInputOutcome, WireModifiers, WireWindowMessage,
-};
+use browsr_ipc::{RendererToHost, WireInputEvent, WireInputOutcome, WireModifiers};
 
 use super::agent_pool::CrossAgentMessage;
 use crate::engine::CoreRenderer;
@@ -55,7 +53,7 @@ fn sent_text(renderer: &mut CoreRenderer, page: u64) -> Option<String> {
     let frame = renderer.frames.get_mut(&page).expect("page");
     let messages = std::mem::take(&mut frame.queued_agent_messages);
     messages.into_iter().find_map(|message| match message {
-        CrossAgentMessage::Window(WireWindowMessage::CopyText { text }) => Some(text),
+        CrossAgentMessage::Window(browsr_proto::WireWindowMessage::CopyText { text }) => Some(text),
         _ => None,
     })
 }

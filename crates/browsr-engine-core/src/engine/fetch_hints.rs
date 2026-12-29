@@ -21,14 +21,14 @@ pub(super) fn append_pending_fetch_hints(
             method: Some(pf.method.clone()),
             headers: pf.headers.clone(),
             body: pf.body.clone(),
-            credentials: pf.credentials,
+            credentials: pf.credentials.into(),
             timeout_ms: pf.timeout_ms,
             request_id: Some(pf.request_id),
             revalidation_etag: pf.revalidation_etag.clone(),
             request_origin: pf.request_origin.clone(),
             iframe_slot: None,
             iframe_size: None,
-            referrer: pf.referrer.clone(),
+            referrer: pf.referrer.clone().map(Into::into),
             blocks_files: false,
         });
     }

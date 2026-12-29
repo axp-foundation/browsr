@@ -19,7 +19,7 @@ use crate::js::{
     ChildFrameDoc, FarblingSeed, ImportMap, JsLimits, JsPendingFetch, JsRealmActor, JsRunOutcome,
     ModuleFetchResponse, RafMode, TurnState, collect_script_items, needs_script_realm,
 };
-use crate::layout::{LayoutTree, Viewport, compute_layout, compute_layout_with_fonts};
+use crate::layout::{LayoutTree, Viewport, compute_layout_with_fonts};
 
 pub(super) type FetchCacheMap = crate::js::FetchCacheMap;
 
@@ -403,7 +403,7 @@ pub(super) fn build_document_state(
     }
     let (outcome, last_script_error, mut child_frames, mut frame_tree, js_actor) = if has_scripts {
         let mut actor = JsRealmActor::new(document_epoch);
-        actor.set_idb_seed(pending_idb_seed);
+        actor.set_idb_seed(pending_idb_seed.into_iter().map(Into::into).collect());
         let turn_state = TurnState {
             dom: std::mem::take(&mut dom),
             local_storage: std::mem::take(local_storage),
@@ -442,7 +442,10 @@ pub(super) fn build_document_state(
             None,
             HashMap::new(),
             initial_tree,
-            JsRealmActor::with_idb_seed(document_epoch, pending_idb_seed),
+            JsRealmActor::with_idb_seed(
+                document_epoch,
+                pending_idb_seed.into_iter().map(Into::into).collect(),
+            ),
         )
     };
     let script_us = if has_scripts {
@@ -450,22 +453,16 @@ pub(super) fn build_document_state(
     } else {
         0
     };
-    if let Some((x, y)) = outcome.scroll_to {
-        viewport.scroll_x = x.max(0.0);
-        viewport.scroll_y = y.max(0.0);
-    }
-    super::iframe_paint::populate_static_srcdoc_children(
-        &dom,
+    let (styles, layout, layout_us) = super::frame_state_scripts::compute_initial_layout(
+        &mut dom,
         url,
+        &mut viewport,
+        outcome.scroll_to,
         &mut child_frames,
         &mut frame_tree,
     );
-    let styles = super::viewport::first_page_styles(&dom, viewport);
-    // The layout that scripts keep still needs its own list of changes.
-    let _ = dom.take_style_dirty();
-    let layout_start = std::time::Instant::now();
-    let layout = compute_layout(&dom, &styles, viewport);
-    let layout_us = elapsed_us(layout_start);
+    let (pending_navigation, pending_idb_ops, pending_realtime_commands) =
+        super::frame_state_scripts::convert_outcome_wire_fields(&outcome);
     BuiltDocumentState {
         dom,
         viewport,
@@ -480,15 +477,15 @@ pub(super) fn build_document_state(
         pending_fetches: outcome.pending_fetches,
         missing_module_urls: outcome.missing_module_urls,
         canvas_frames: outcome.canvas_frames,
-        pending_navigation: outcome.pending_navigation,
+        pending_navigation,
         queued_agent_messages: outcome.outbound_agent_messages,
         focus_change: outcome.focus_change,
         child_frames,
         frame_tree,
         js_actor,
         pending_cookie_writes: outcome.cookie_writes,
-        pending_idb_ops: outcome.idb_ops,
-        pending_realtime_commands: outcome.realtime_commands,
+        pending_idb_ops,
+        pending_realtime_commands,
     }
 }
 

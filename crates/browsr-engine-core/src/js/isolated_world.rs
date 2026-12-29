@@ -10,13 +10,13 @@ use std::rc::Rc;
 use ecmar::{EcmaError, EcmaResult, JsValue, Realm, Vm};
 
 use crate::dom::SlabDom;
-use crate::error::CoreEngineError;
 use crate::js::backend::{JsLimits, WatchdogTimer};
 use crate::js::dom_bridge::{DomBridgeState, install_dom_globals};
 use crate::js::ecmar_rt::{
     alloc_object, arg, define_method, get_prop, get_vm_data, make_vm_config, range_error, set_prop,
     set_vm_data,
 };
+use crate::js::error::WebApiError;
 use crate::js::runtime::drain_all_microtasks_watched;
 
 const MAX_OUTBOX_MESSAGES: usize = 64;
@@ -115,7 +115,7 @@ pub fn execute_isolated_content_scripts(
     scripts: &[String],
     limits: JsLimits,
     base_url: Option<&str>,
-) -> Result<IsolatedWorldOutcome, CoreEngineError> {
+) -> Result<IsolatedWorldOutcome, WebApiError> {
     if scripts.is_empty() {
         return Ok(IsolatedWorldOutcome::default());
     }
@@ -123,7 +123,7 @@ pub fn execute_isolated_content_scripts(
     watchdog.check()?;
 
     let mut realm = Realm::with_config(make_vm_config(limits))
-        .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+        .map_err(|err| WebApiError::Script(err.to_string()))?;
     if !limits.allow_jit {
         realm.set_jit_enabled(false);
     }
@@ -146,11 +146,11 @@ pub fn execute_isolated_content_scripts(
             crate::js::iframe::swap_active_doc(&mut guard, None);
             *dom = std::mem::take(&mut guard.dom);
         }
-        return Err(CoreEngineError::Script(err.to_string()));
+        return Err(WebApiError::Script(err.to_string()));
     }
 
     let mut scripts_executed = 0usize;
-    let mut exec_err: Option<CoreEngineError> = None;
+    let mut exec_err: Option<WebApiError> = None;
     for script in scripts {
         if let Err(err) = watchdog.check() {
             exec_err = Some(err);
@@ -158,7 +158,7 @@ pub fn execute_isolated_content_scripts(
         }
         let step_res = crate::js::stop_timer::with_turn_stop(realm.vm_mut(), limits, |vm| {
             vm.eval_source(script)
-                .map_err(|err| CoreEngineError::Script(err.to_string()))
+                .map_err(|err| WebApiError::Script(err.to_string()))
                 .and_then(|_| drain_all_microtasks_watched(&shared, vm, Some(&watchdog)))
         });
         match step_res {

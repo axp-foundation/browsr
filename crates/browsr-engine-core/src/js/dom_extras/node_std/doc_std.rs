@@ -390,7 +390,8 @@ fn doc_get_content_type(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRe
 fn is_doc_hidden(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<bool> {
     with_bridge(vm, |state| {
         doc_id.is_some_and(|id| id >= SYNTHETIC_DOC_ID_BASE)
-            || state.frame_tree.attention() == browsr_ipc::WirePageAttention::Hidden
+            || browsr_proto::WirePageAttention::from(state.frame_tree.attention())
+                == browsr_proto::WirePageAttention::Hidden
     })
 }
 

@@ -8,7 +8,7 @@ impl JsRealmActor {
     /// Those scripts still need the stored databases once they start.
     pub(crate) fn with_idb_seed(
         document_epoch: u64,
-        seeds: Vec<browsr_ipc::WireIdbDbSeed>,
+        seeds: Vec<browsr_proto::WireIdbDbSeed>,
     ) -> Option<Self> {
         (!seeds.is_empty()).then(|| {
             let mut actor = Self::new(document_epoch);
@@ -18,7 +18,7 @@ impl JsRealmActor {
     }
 
     /// Stage an IndexedDB wire seed snapshot to hydrate before the next script turn.
-    pub(crate) fn set_idb_seed(&mut self, seeds: Vec<browsr_ipc::WireIdbDbSeed>) {
+    pub(crate) fn set_idb_seed(&mut self, seeds: Vec<browsr_proto::WireIdbDbSeed>) {
         if !seeds.is_empty() {
             let _ = self.send_or_run(RealmCommand::SetIdbSeed { seeds });
         }
@@ -34,7 +34,7 @@ impl JsRealmActor {
     }
 
     /// Enqueue inbound WebSocket/realtime events for delivery on the next frame tick.
-    pub(crate) fn queue_realtime_events(&mut self, events: Vec<browsr_ipc::WireRealtimeEvent>) {
+    pub(crate) fn queue_realtime_events(&mut self, events: Vec<browsr_proto::WireRealtimeEvent>) {
         if !events.is_empty() && self.has_realm() {
             let _ = self.send_or_run(RealmCommand::QueueRealtimeEvents { events });
         }

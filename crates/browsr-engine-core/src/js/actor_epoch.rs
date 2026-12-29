@@ -46,7 +46,7 @@ impl JsRealmActor {
     pub(crate) fn resolve_geolocation(
         &mut self,
         request_id: u64,
-        result: browsr_ipc::WireGeolocationResult,
+        result: browsr_proto::WireGeolocationResult,
     ) {
         if !self.has_realm() {
             return;

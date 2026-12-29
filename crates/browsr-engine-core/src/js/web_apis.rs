@@ -10,7 +10,6 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::css::{SelectorList, parse_selector_list_strict, selector_list_matches};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
-use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 pub(crate) use crate::js::class_list::element_get_class_list;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
@@ -20,6 +19,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_vm_data, throw_dom_exception, to_dom_string, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
+use crate::js::error::WebApiError;
 use crate::js::fetch_api::global_fetch;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::history::install_history_api;
@@ -582,12 +582,11 @@ pub(crate) fn next_timer_due_ms(vm: &Vm) -> Option<u64> {
         .min()
 }
 
-fn max_timer_drains(vm: &mut Vm) -> Result<usize, CoreEngineError> {
-    with_bridge(vm, |s| s.limits.max_timer_drains)
-        .map_err(|e| CoreEngineError::Script(e.to_string()))
+fn max_timer_drains(vm: &mut Vm) -> Result<usize, WebApiError> {
+    with_bridge(vm, |s| s.limits.max_timer_drains).map_err(|e| WebApiError::Script(e.to_string()))
 }
 
-fn check_watchdog(wd: Option<&WatchdogTimer>) -> Result<(), CoreEngineError> {
+fn check_watchdog(wd: Option<&WatchdogTimer>) -> Result<(), WebApiError> {
     wd.map_or(Ok(()), WatchdogTimer::check)
 }
 
@@ -595,7 +594,7 @@ fn invoke_timer_callback(
     vm: &mut Vm,
     entry: &TimerEntry,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let mark = save_gc_roots(vm);
     push_gc_root(vm, entry.callback);
     let source = timer_store_mut(vm).ok().and_then(|s| {
@@ -620,7 +619,7 @@ fn invoke_timer_callback(
     }
     if let Err(err) = res {
         restore_gc_roots(vm, mark);
-        return Err(CoreEngineError::Script(err.to_string()));
+        return Err(WebApiError::Script(err.to_string()));
     }
     drain_unhandled_rejections(vm, entry.doc_id);
     let _ = vm.drain_microtasks();
@@ -636,7 +635,7 @@ pub(crate) fn drain_due_timers(
     vm: &mut Vm,
     advance_ms: u64,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let max_drains = max_timer_drains(vm)?;
     let mut fired_ids = HashSet::new();
     let mut ready = Vec::new();
@@ -663,7 +662,7 @@ pub(crate) fn drain_due_timers(
         push_gc_root(vm, entry.callback);
     }
     let mut drains = 0usize;
-    let ready_res = (|| -> Result<(), CoreEngineError> {
+    let ready_res = (|| -> Result<(), WebApiError> {
         for entry in ready {
             if drains >= max_drains {
                 return Ok(());
@@ -688,7 +687,7 @@ fn drain_zero_delay_timers(
     drains: &mut usize,
     max_drains: usize,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     while *drains < max_drains {
         check_watchdog(watchdog)?;
         let entry = {
@@ -726,7 +725,7 @@ pub(crate) fn drain_timers(
     vm: &mut Vm,
     max_delay_ms: Option<u64>,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let max_drains = max_timer_drains(vm)?;
     for _ in 0..max_drains {
         check_watchdog(watchdog)?;

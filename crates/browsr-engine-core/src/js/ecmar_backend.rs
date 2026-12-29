@@ -2,7 +2,7 @@
 
 use ecmar::{Realm, VmConfig, VmStats};
 
-use crate::error::CoreEngineError;
+use crate::js::error::WebApiError;
 
 /// Selectable JavaScript execution engine for core renderer evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -28,14 +28,14 @@ pub fn eval_with_ecmar(
     script: &str,
     max_heap_bytes: usize,
     fuel: u64,
-) -> Result<EcmarEvalReport, CoreEngineError> {
+) -> Result<EcmarEvalReport, WebApiError> {
     if max_heap_bytes == 0 {
-        return Err(CoreEngineError::Script(
+        return Err(WebApiError::Script(
             "ecmar max_heap_bytes must be greater than 0".to_owned(),
         ));
     }
     if fuel == 0 {
-        return Err(CoreEngineError::Script(
+        return Err(WebApiError::Script(
             "ecmar fuel must be greater than 0".to_owned(),
         ));
     }
@@ -45,13 +45,13 @@ pub fn eval_with_ecmar(
         ..VmConfig::default()
     };
     let mut realm = Realm::with_config(config)
-        .map_err(|err| CoreEngineError::Script(format!("ecmar realm init failed: {err}")))?;
+        .map_err(|err| WebApiError::Script(format!("ecmar realm init failed: {err}")))?;
     let val = realm
         .eval(script)
-        .map_err(|err| CoreEngineError::Script(format!("ecmar eval failed: {err}")))?;
+        .map_err(|err| WebApiError::Script(format!("ecmar eval failed: {err}")))?;
     realm
         .drain_microtasks()
-        .map_err(|err| CoreEngineError::Script(format!("ecmar microtask error: {err}")))?;
+        .map_err(|err| WebApiError::Script(format!("ecmar microtask error: {err}")))?;
     let value = realm.format_value(val);
     let stats = realm.stats();
     Ok(EcmarEvalReport { value, stats })

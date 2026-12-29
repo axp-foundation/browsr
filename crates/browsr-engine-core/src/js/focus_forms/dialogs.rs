@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use browsr_ipc::{WireDialogEvent, WireDialogKind};
+use browsr_proto::{WireDialogEvent, WireDialogKind};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::ecmar_rt::{

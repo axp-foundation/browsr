@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 
 use crate::js::backend::JsFetchResponse;
 
@@ -41,7 +41,7 @@ pub struct JsPendingFetch {
     /// Requesting document origin (e.g. `http://127.0.0.1:8841`) for cache partitioning and CORS.
     pub request_origin: Option<String>,
     /// Referrer that the script asked for. `None` means the document and its policy.
-    pub referrer: Option<browsr_ipc::WireReferrer>,
+    pub referrer: Option<browsr_proto::WireReferrer>,
 }
 
 static NEXT_FETCH_REQUEST_ID: AtomicU64 = AtomicU64::new(1);

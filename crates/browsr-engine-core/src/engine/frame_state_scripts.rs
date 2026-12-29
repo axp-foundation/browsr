@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use browsr_ipc::WireModifiers;
 use url::Url;
 
 use super::bench_subresources::{apply_nav_outcome, restore_turn_state};
@@ -265,7 +264,7 @@ pub(super) fn apply_script_to_frame_with_current(
         Ok(outcome) => outcome,
         Err(error) => {
             frame.last_script_error = Some(error.to_string());
-            return Err(error);
+            return Err(error.into());
         }
     };
     apply_turn_side_effects(frame, &outcome);
@@ -327,7 +326,7 @@ pub(super) fn type_key_in_frame(
     fetch_cache: &Arc<FetchCacheMap>,
     local_storage: &mut HashMap<String, String>,
 ) -> bool {
-    let modifiers = WireModifiers::default();
+    let modifiers = browsr_proto::WireModifiers::default();
     let mut send = |phase| {
         let event = UserEvent::Key {
             phase,
@@ -449,11 +448,55 @@ fn extend_capped<T: Clone>(dst: &mut Vec<T>, src: &[T], cap: usize) {
         dst.drain(..over);
     }
 }
+pub(super) fn compute_initial_layout(
+    dom: &mut SlabDom,
+    url: &str,
+    viewport: &mut crate::layout::Viewport,
+    scroll_to: Option<(f32, f32)>,
+    child_frames: &mut HashMap<u32, crate::js::ChildFrameDoc>,
+    frame_tree: &mut crate::frame_tree::EngineFrameTree,
+) -> (crate::css::StyleMap, crate::layout::LayoutTree, u32) {
+    if let Some((x, y)) = scroll_to {
+        viewport.scroll_x = x.max(0.0);
+        viewport.scroll_y = y.max(0.0);
+    }
+    super::iframe_paint::populate_static_srcdoc_children(dom, url, child_frames, frame_tree);
+    let styles = super::viewport::first_page_styles(dom, *viewport);
+    let _ = dom.take_style_dirty();
+    let layout_start = std::time::Instant::now();
+    let layout = crate::layout::compute_layout(dom, &styles, *viewport);
+    let layout_us = layout_start.elapsed().as_micros().min(u32::MAX as u128) as u32;
+    (styles, layout, layout_us)
+}
+
+pub(super) fn convert_outcome_wire_fields(
+    outcome: &JsRunOutcome,
+) -> (
+    Option<browsr_ipc::WireNavigation>,
+    Vec<browsr_ipc::WireIdbOp>,
+    Vec<browsr_ipc::WireRealtimeCommand>,
+) {
+    let nav = outcome.pending_navigation.clone().map(Into::into);
+    let idb = outcome.idb_ops.iter().cloned().map(Into::into).collect();
+    let rt = outcome
+        .realtime_commands
+        .iter()
+        .cloned()
+        .map(Into::into)
+        .collect();
+    (nav, idb, rt)
+}
+
 pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOutcome) {
     use crate::js::focus_forms::MAX_DIALOG_EVENTS;
     extend_capped(
         &mut frame.pending_dialogs,
-        &outcome.dialogs,
+        &outcome
+            .dialogs
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect::<Vec<_>>(),
         MAX_DIALOG_EVENTS,
     );
     extend_capped(
@@ -494,12 +537,22 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
         .extend(outcome.cookie_writes.iter().cloned());
     extend_capped(
         &mut frame.pending_idb_ops,
-        &outcome.idb_ops,
+        &outcome
+            .idb_ops
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect::<Vec<_>>(),
         browsr_ipc::MAX_IDB_OPS_PER_REPLY,
     );
     extend_capped(
         &mut frame.pending_realtime_commands,
-        &outcome.realtime_commands,
+        &outcome
+            .realtime_commands
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect::<Vec<_>>(),
         MAX_WAITING_REALTIME_COMMANDS,
     );
     super::media_frames::apply_media_output(frame, &outcome.media);

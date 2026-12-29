@@ -567,7 +567,7 @@ pub(super) fn eval_dynamic_module_script(
         &mut frame.pending_tick_subresources,
         &outcome.pending_fetches,
     );
-    err.map_or(Ok(()), Err)
+    err.map_or(Ok(()), |e| Err(e.into()))
 }
 
 #[allow(clippy::too_many_arguments)]

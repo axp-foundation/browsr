@@ -1,6 +1,6 @@
 //! Links that save their target: the `download` attribute, and a click with Alt.
 
-use browsr_ipc::WireWindowMessage;
+use browsr_proto::WireWindowMessage;
 use ecmar::{EcmaResult, Vm};
 use url::Url;
 

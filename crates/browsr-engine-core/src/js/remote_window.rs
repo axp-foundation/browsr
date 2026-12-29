@@ -347,7 +347,7 @@ fn queue_cross_agent_post_message(
         arg(args, 2)
     };
     let ser = serialize_for_transfer_with_ports(vm, arg(args, 0), transfer_val)?;
-    if browsr_ipc::is_window_id(target_frame_id) && !ser.port_ids.is_empty() {
+    if browsr_proto::is_window_id(target_frame_id) && !ser.port_ids.is_empty() {
         return Err(throw_dom_exception(
             vm,
             "DataCloneError",
@@ -420,7 +420,8 @@ fn queue_navigation(
         return Ok(());
     };
     with_bridge(vm, |st| {
-        let mut navigation = browsr_ipc::WireNavigation::from_script(valid, replace, source_origin);
+        let mut navigation =
+            browsr_proto::WireNavigation::from_script(valid, replace, source_origin);
         navigation.referrer = Some(Box::new(referrer));
         navigation.reload = reload;
         st.outbound_agent_messages
@@ -498,7 +499,7 @@ fn remote_allowed_value(vm: &mut Vm, frame_id: u64, key: &str) -> EcmaResult<JsV
             get_or_create_remote_window(vm, parent_id.unwrap_or(frame_id))
         }
         "top" => {
-            let top_id = if browsr_ipc::is_window_id(frame_id) {
+            let top_id = if browsr_proto::is_window_id(frame_id) {
                 frame_id
             } else {
                 with_bridge(vm, |st| st.frame_tree.root_frame_id())?

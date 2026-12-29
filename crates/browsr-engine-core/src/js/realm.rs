@@ -11,7 +11,6 @@ use ecmar::Realm;
 use super::realm_turn::{drain_queues, run_turn_no_timers, run_turn_with_watchdog};
 use crate::dom::{NodeSlot, SlabDom};
 use crate::dom_readiness::DocumentReadiness;
-use crate::error::CoreEngineError;
 use crate::frame_tree::EngineFrameTree;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{
@@ -20,6 +19,7 @@ use crate::js::backend::{
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_dom_content_loaded};
 use crate::js::dom_constructors::advance_readiness;
 use crate::js::element::ElementHandle;
+use crate::js::error::WebApiError;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ImportMapModuleLoader, ModuleFetchResponse, ScriptItem};
 use crate::js::runtime::run_page_script;
@@ -61,13 +61,13 @@ pub struct FrameJsRealm {
     /// URL updated by same-document `history.pushState` / `replaceState` / hash changes within this epoch.
     pub(super) pushed_url: Option<String>,
     /// Deferred IndexedDB seed snapshot applied before the first script runs in this epoch.
-    pub(super) pending_idb_seed: Option<Vec<browsr_ipc::WireIdbDbSeed>>,
+    pub(super) pending_idb_seed: Option<Vec<browsr_proto::WireIdbDbSeed>>,
     /// Time of a user activation that came before the realm had a script context.
     pub(super) pending_activation_ms: Option<u64>,
     /// Element that got the focus before the realm had a script context.
     pub(super) pending_focus: Option<crate::js::element::ElementHandle>,
     /// Inbound WebSocket/realtime events queued to deliver on the next `tick_frame_with_raf`.
-    pub(super) pending_realtime_events: Vec<crate::js::realtime::RealtimeEvent>,
+    pub(crate) pending_realtime_events: Vec<crate::js::realtime::RealtimeEvent>,
 }
 
 impl fmt::Debug for FrameJsRealm {
@@ -210,7 +210,7 @@ impl FrameJsRealm {
         max_timer_delay_ms: Option<u64>,
         storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         let (outcome, err) = self.eval_document_scripts_partial(
             dom,
             limits,
@@ -237,7 +237,7 @@ impl FrameJsRealm {
         skip_modules: bool,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let mut items = collect_script_items(dom);
         if skip_modules {
             items.retain(|item| {
@@ -273,7 +273,7 @@ impl FrameJsRealm {
             self.restore_dom_and_storage(dom, &mut storage);
             return (
                 JsRunOutcome::default(),
-                Some(CoreEngineError::Script(
+                Some(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -305,11 +305,11 @@ impl FrameJsRealm {
             .and_then(|()| {
                 watchdog.check()?;
                 dispatch_dom_content_loaded(vm, None)
-                    .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                    .map_err(|js_err| WebApiError::Script(js_err.to_string()))?;
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                 watchdog.check()?;
                 fire_load_unless_delayed(vm)
-                    .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                    .map_err(|js_err| WebApiError::Script(js_err.to_string()))?;
                 drain_queues(
                     shared,
                     vm,
@@ -340,7 +340,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         if self.realm.is_none() {
             return Ok(JsRunOutcome::default());
         }
@@ -350,7 +350,7 @@ impl FrameJsRealm {
 
         let (Some(shared), Some(realm)) = (self.bridge_state.as_ref(), self.realm.as_mut()) else {
             self.restore_dom_and_storage(dom, &mut storage);
-            return Err(CoreEngineError::Script(
+            return Err(WebApiError::Script(
                 "JS realm failed to initialize".to_owned(),
             ));
         };
@@ -363,7 +363,7 @@ impl FrameJsRealm {
             };
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
             dispatch_document_load_event(vm)
-                .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))
+                .map_err(|js_err| WebApiError::Script(js_err.to_string()))
                 .and_then(|()| drain_queues(shared, vm, effective_raf_mode, None, &watchdog))
         });
         let outcome = self.take_turn_outcome(dom, &mut storage, 0, false)?;
@@ -382,7 +382,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         let needs_realm = self.realm.is_none();
         if needs_realm && target.doc_id.is_none() && !event.needs_realm(dom, target.slot) {
             return Ok(JsRunOutcome::default());
@@ -398,7 +398,7 @@ impl FrameJsRealm {
 
         let (Some(shared), Some(realm)) = (self.bridge_state.as_ref(), self.realm.as_mut()) else {
             self.restore_dom_and_storage(dom, &mut storage);
-            return Err(CoreEngineError::Script(
+            return Err(WebApiError::Script(
                 "JS realm failed to initialize".to_owned(),
             ));
         };
@@ -411,7 +411,7 @@ impl FrameJsRealm {
             };
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
             crate::js::activation::deliver(vm, target, event)
-                .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))
+                .map_err(|js_err| WebApiError::Script(js_err.to_string()))
                 .and_then(|prevented| {
                     drain_queues(shared, vm, effective_raf_mode, Some(0), &watchdog)?;
                     Ok(prevented)
@@ -433,7 +433,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         let (outcome, result) =
             self.eval_script_with_value(dom, script, limits, base_url, storage, fetch_cache);
         result?;
@@ -450,7 +450,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Result<String, CoreEngineError>) {
+    ) -> (JsRunOutcome, Result<String, WebApiError>) {
         self.eval_script_with_value_opts(dom, script, limits, base_url, storage, fetch_cache, true)
     }
 
@@ -465,7 +465,7 @@ impl FrameJsRealm {
         storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
         drain_timers_and_raf: bool,
-    ) -> (JsRunOutcome, Result<String, CoreEngineError>) {
+    ) -> (JsRunOutcome, Result<String, WebApiError>) {
         self.eval_script_with_value_opts_and_current(
             dom,
             script,
@@ -490,7 +490,7 @@ impl FrameJsRealm {
         fetch_cache: &FetchCacheMap,
         drain_timers_and_raf: bool,
         current_script: Option<(u32, u32)>,
-    ) -> (JsRunOutcome, Result<String, CoreEngineError>) {
+    ) -> (JsRunOutcome, Result<String, WebApiError>) {
         let watchdog = WatchdogTimer::new(limits);
         if let Err(err) = watchdog.check() {
             return (JsRunOutcome::default(), Err(err));
@@ -509,7 +509,7 @@ impl FrameJsRealm {
             self.restore_dom_and_storage(dom, &mut storage);
             return (
                 JsRunOutcome::default(),
-                Err(CoreEngineError::Script(
+                Err(WebApiError::Script(
                     "JS realm failed to initialize".to_owned(),
                 )),
             );
@@ -543,7 +543,7 @@ impl FrameJsRealm {
             }
             if runs_after_parsing {
                 advance_readiness(vm, None, DocumentReadiness::Interactive)
-                    .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    .map_err(|e| WebApiError::Script(e.to_string()))?;
             }
             if current_script.is_some() {
                 run_page_script(vm, script)?;

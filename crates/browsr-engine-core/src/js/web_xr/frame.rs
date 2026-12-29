@@ -2,12 +2,12 @@
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::ecmar_rt::{
     arg, define_accessor, define_method, get_this_data, install_host_data_object, js_num, js_str,
     js_undef, throw_dom_exception, type_error,
 };
+use crate::js::error::WebApiError;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe_lifecycle::with_doc_context;
 
@@ -162,7 +162,7 @@ pub(crate) fn drain_xr_raf_wave(
     vm: &mut Vm,
     ts_ms: f64,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let batch: Vec<XrRafEntry> = match xr_runtime_mut(vm) {
         Some(state) if !state.raf_queue.is_empty() => std::mem::take(&mut state.raf_queue),
         _ => return Ok(()),
@@ -181,7 +181,7 @@ pub(crate) fn drain_xr_raf_wave(
     for entry in &batch {
         push_gc_root(vm, entry.callback);
     }
-    let res = (|| -> Result<(), CoreEngineError> {
+    let res = (|| -> Result<(), WebApiError> {
         for entry in batch {
             if let Some(wd) = watchdog {
                 wd.check()?;
@@ -208,7 +208,7 @@ pub(crate) fn drain_xr_raf_wave(
                     active: true,
                 },
             )
-            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+            .map_err(|e| WebApiError::Script(e.to_string()))?;
             let frame_val = JsValue::from_handle(frame_obj);
             push_gc_root(vm, frame_val);
             let call_res = with_doc_context(vm, entry.doc_id, |vm| {
@@ -225,7 +225,7 @@ pub(crate) fn drain_xr_raf_wave(
             if let Some(data) = vm.host_data_mut::<XrFrameData>(frame_obj) {
                 data.active = false;
             }
-            let _ = call_res.map_err(|e| CoreEngineError::Script(e.to_string()))?;
+            let _ = call_res.map_err(|e| WebApiError::Script(e.to_string()))?;
         }
         Ok(())
     })();

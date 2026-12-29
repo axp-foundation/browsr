@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::value::HeapKind;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, PropertyAttributes, Realm, Vm};
 use url::Url;

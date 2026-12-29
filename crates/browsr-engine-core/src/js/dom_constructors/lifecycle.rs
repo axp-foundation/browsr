@@ -6,11 +6,11 @@ use std::rc::Rc;
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom_readiness::DocumentReadiness;
-use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::dom_bridge::DomBridgeState;
 use crate::js::ecmar_rt::{js_bool, js_str, js_undef};
 use crate::js::element::ElementHandle;
+use crate::js::error::WebApiError;
 use crate::js::events::{
     add_handle_listener, dispatch_event_args_on_handle, dispatch_event_with_options,
     remove_handle_listener,
@@ -140,8 +140,8 @@ pub(crate) fn fire_pending_lifecycle(
     vm: &mut Vm,
     watchdog: &WatchdogTimer,
     frames_settled: bool,
-) -> Result<(), CoreEngineError> {
-    let script_error = |e: ecmar::EcmaError| CoreEngineError::Script(e.to_string());
+) -> Result<(), WebApiError> {
+    let script_error = |e: ecmar::EcmaError| WebApiError::Script(e.to_string());
     if document_readiness(vm, None).map_err(script_error)? < DocumentReadiness::ContentLoaded {
         dispatch_dom_content_loaded(vm, None).map_err(script_error)?;
         drain_all_microtasks_watched(shared, vm, Some(watchdog))?;

@@ -8,12 +8,12 @@ use std::sync::Arc;
 use ecmar::{Realm, Vm};
 
 use crate::dom::SlabDom;
-use crate::error::CoreEngineError;
 use crate::js::backend::{
     JsLimits, JsRunOutcome, RafMode, StoragePair, WatchdogTimer, configure_realm_limits,
 };
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, install_dom_globals};
 use crate::js::ecmar_rt::make_vm_config;
+use crate::js::error::WebApiError;
 use crate::js::modules::ImportMapModuleLoader;
 use crate::js::observer::drain_mutation_observers;
 use crate::js::runtime::drain_all_microtasks_watched;
@@ -30,7 +30,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         storage: &mut Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), WebApiError> {
         let owned_dom = std::mem::take(dom);
         let (owned_local, owned_session) = take_storage_pair(storage);
         let mut bridge = DomBridgeState::new(
@@ -68,7 +68,7 @@ impl FrameJsRealm {
             Ok(r) => r,
             Err(js_err) => {
                 restore_from_bridge(&shared, dom, storage);
-                return Err(CoreEngineError::Script(js_err.to_string()));
+                return Err(WebApiError::Script(js_err.to_string()));
             }
         };
         if !limits.allow_jit {
@@ -79,7 +79,7 @@ impl FrameJsRealm {
         if let Err(js_err) = install_dom_globals(realm.vm_mut(), Rc::clone(&shared)) {
             drop(realm);
             restore_from_bridge(&shared, dom, storage);
-            return Err(CoreEngineError::Script(js_err.to_string()));
+            return Err(WebApiError::Script(js_err.to_string()));
         }
         let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
         if let Some(seeds) = self.pending_idb_seed.take() {
@@ -115,14 +115,14 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         storage: &mut Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), WebApiError> {
         let Some(shared) = self.bridge_state.as_ref() else {
-            return Err(CoreEngineError::Script(
+            return Err(WebApiError::Script(
                 "JS realm bridge state missing".to_owned(),
             ));
         };
         let mut guard = shared.try_borrow_mut().map_err(|_| {
-            CoreEngineError::Script("DOM bridge remained borrowed before turn".to_owned())
+            WebApiError::Script("DOM bridge remained borrowed before turn".to_owned())
         })?;
         crate::js::iframe::swap_active_doc(&mut guard, None);
         guard.dom = std::mem::take(dom);
@@ -202,7 +202,7 @@ impl FrameJsRealm {
         storage: &mut Option<StoragePair<'_>>,
         scripts_executed: usize,
         default_prevented: bool,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         self.take_turn_outcome_inner(dom, storage, scripts_executed, default_prevented, true)
     }
 
@@ -212,7 +212,7 @@ impl FrameJsRealm {
         storage: &mut Option<StoragePair<'_>>,
         scripts_executed: usize,
         default_prevented: bool,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         self.take_turn_outcome_inner(dom, storage, scripts_executed, default_prevented, false)
     }
 
@@ -223,7 +223,7 @@ impl FrameJsRealm {
         scripts_executed: usize,
         default_prevented: bool,
         snapshot_canvas: bool,
-    ) -> Result<JsRunOutcome, CoreEngineError> {
+    ) -> Result<JsRunOutcome, WebApiError> {
         if let Some(realm) = self.realm.as_mut() {
             crate::js::viewport_events::note_new_viewports(realm.vm_mut());
             crate::js::focus_forms::note_first_attention(realm.vm_mut());
@@ -265,12 +265,12 @@ impl FrameJsRealm {
             .map(|loader| loader.take_missing_module_urls())
             .unwrap_or_default();
         let Some(shared) = self.bridge_state.as_ref() else {
-            return Err(CoreEngineError::Script(
+            return Err(WebApiError::Script(
                 "JS realm bridge state missing after turn".to_owned(),
             ));
         };
         let mut guard = shared.try_borrow_mut().map_err(|_| {
-            CoreEngineError::Script("DOM bridge remained borrowed after turn".to_owned())
+            WebApiError::Script("DOM bridge remained borrowed after turn".to_owned())
         })?;
         crate::js::iframe::swap_active_doc(&mut guard, None);
         *dom = std::mem::take(&mut guard.dom);
@@ -353,10 +353,10 @@ pub(super) fn drain_queues(
     raf_mode: RafMode,
     max_timer_delay_ms: Option<u64>,
     watchdog: &WatchdogTimer,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     let report_selection = |vm: &mut Vm| {
         crate::js::focus_forms::report_selection_change(vm)
-            .map_err(|err| CoreEngineError::Script(err.to_string()))
+            .map_err(|err| WebApiError::Script(err.to_string()))
     };
     drain_all_microtasks_watched(state, vm, Some(watchdog))?;
     watchdog.check()?;
@@ -389,7 +389,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
-    ) -> (JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (JsRunOutcome, Option<WebApiError>) {
         let Some(loader) = self.module_loader.as_ref().cloned() else {
             return (JsRunOutcome::default(), None);
         };
@@ -429,7 +429,7 @@ impl FrameJsRealm {
             Err(err) => Err(err),
         };
         let res = crate::js::stop_timer::with_turn_stop(realm.vm_mut(), limits, |vm| {
-            let mut first_err: Option<CoreEngineError> = None;
+            let mut first_err: Option<WebApiError> = None;
             for (full_key, import_type) in matching {
                 let ecma_res = effective_result
                     .clone()
@@ -437,7 +437,7 @@ impl FrameJsRealm {
                 if let Err(err) = vm.finish_module_load(&full_key, import_type.as_deref(), ecma_res)
                     && first_err.is_none()
                 {
-                    first_err = Some(CoreEngineError::Script(err.to_string()));
+                    first_err = Some(WebApiError::Script(err.to_string()));
                 }
                 if let Err(err) = drain_all_microtasks_watched(shared, vm, Some(&watchdog))
                     && first_err.is_none()
@@ -473,11 +473,11 @@ pub(super) fn run_turn_with_watchdog(
     script: &str,
     raf_mode: RafMode,
     watchdog: &WatchdogTimer,
-) -> Result<String, CoreEngineError> {
+) -> Result<String, WebApiError> {
     watchdog.check()?;
     let value = vm
         .eval_source(script.strip_prefix('\u{FEFF}').unwrap_or(script))
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+        .map_err(|e| WebApiError::Script(e.to_string()))?;
     let rendered = vm.format_value(value);
     drain_queues(state, vm, raf_mode, None, watchdog)?;
     Ok(rendered)
@@ -488,11 +488,11 @@ pub(super) fn run_turn_no_timers(
     vm: &mut Vm,
     script: &str,
     watchdog: &WatchdogTimer,
-) -> Result<String, CoreEngineError> {
+) -> Result<String, WebApiError> {
     watchdog.check()?;
     let value = vm
         .eval_source(script.strip_prefix('\u{FEFF}').unwrap_or(script))
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+        .map_err(|e| WebApiError::Script(e.to_string()))?;
     let rendered = vm.format_value(value);
     drain_all_microtasks_watched(state, vm, Some(watchdog))?;
     watchdog.check()?;

@@ -176,7 +176,7 @@ fn message_from_window(
                 .unwrap_or_else(|| "null".to_owned());
             let message = CrossAgentMessage::Navigate {
                 target_frame_id,
-                navigation,
+                navigation: navigation.into(),
                 source_frame_id,
             };
             Some((source_frame_id, origin, message))

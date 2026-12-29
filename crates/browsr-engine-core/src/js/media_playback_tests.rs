@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use browsr_ipc::{
+use browsr_proto::{
     WireMediaInfo, WireMediaPicture, WireMediaSource, WireRealtimeCommand, WireRealtimeEvent,
 };
 use ecmar::Realm;

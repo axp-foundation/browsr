@@ -195,7 +195,7 @@ impl InputContext<'_> {
             target.is_some_and(|t| self.send_key(&t, KeyPhase::Down, key).prevented);
         // A `keydown` listener can move the focus.
         if !prevented
-            && fires_keypress(key, modifiers)
+            && fires_keypress(key, modifiers.into())
             && let Some(target) = self.key_target()
         {
             prevented = self.send_key(&target, KeyPhase::Press, key).prevented;

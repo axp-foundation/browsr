@@ -494,11 +494,12 @@ fn run_child_initial_scripts(
     idb_seed: Vec<browsr_ipc::WireIdbDbSeed>,
     defer_scripts: bool,
 ) -> ChildInitialScriptsResult {
+    let seed = idb_seed.into_iter().map(Into::into).collect();
     if defer_scripts
         || (collect_script_items(dom).is_empty() && !crate::js::needs_script_realm(dom))
     {
         return ChildInitialScriptsResult {
-            js_actor: JsRealmActor::with_idb_seed(1, idb_seed),
+            js_actor: JsRealmActor::with_idb_seed(1, seed),
             last_script_error: None,
             console_logs: Vec::new(),
             console_errors: Vec::new(),
@@ -512,7 +513,7 @@ fn run_child_initial_scripts(
         };
     }
     let mut actor = JsRealmActor::new(1);
-    actor.set_idb_seed(idb_seed);
+    actor.set_idb_seed(seed);
     let turn_state = TurnState {
         dom: std::mem::take(dom),
         local_storage: std::mem::take(local_storage),
@@ -540,7 +541,8 @@ fn run_child_initial_scripts(
     *session_storage = returned.session_storage;
     *frame_tree = returned.frame_tree;
     super::frame_state::append_pending_fetch_hints(all_hints, &outcome.pending_fetches);
-    let pending_navigation = outcome.pending_navigation;
+    let (pending_navigation, _, realtime_commands) =
+        super::frame_state_scripts::convert_outcome_wire_fields(&outcome);
     let pending_cross_process_messages = outcome
         .outbound_agent_messages
         .iter()
@@ -555,7 +557,7 @@ fn run_child_initial_scripts(
         pending_cookie_writes: outcome.cookie_writes,
         pending_navigation,
         pending_cross_process_messages,
-        realtime_commands: outcome.realtime_commands,
+        realtime_commands,
         canvas_frames: outcome.canvas_frames,
         child_frames: returned.child_frames,
     }

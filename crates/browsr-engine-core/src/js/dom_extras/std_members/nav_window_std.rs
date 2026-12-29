@@ -4,7 +4,7 @@
 //! - `window`: `reportError`, `ImageData`, `DOMRect`, `StyleSheet`, `TreeWalker`,
 //!   `TextDecoderStream`, `ToggleEvent`.
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::heap::TypedArrayKind;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 

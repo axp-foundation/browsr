@@ -174,30 +174,18 @@ fn subtree_has_named_element(dom: &SlabDom, root: u32) -> bool {
     false
 }
 
-/// Register `browsr-engine-dom` animation teardown and named-property mutation hooks once.
-pub(crate) fn ensure_dom_hooks() {
-    static HOOK_INIT: std::sync::Once = std::sync::Once::new();
-    HOOK_INIT.call_once(|| {
-        crate::attachments::register_forget_animations_hook(crate::css::forget_animations);
-        crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
-            subtree_inserted: |dom, parent, child| {
-                dom.note_subtree_inserted_for_named(parent, child)
-            },
-            subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
-            children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
-            attr_changed: |dom, slot, is_id, old_val| {
-                dom.note_attr_changed_for_named(slot, is_id, old_val);
-            },
-        });
-        crate::layout::register_system_fallback_hook(
-            crate::font_fallback_cache::resolve_system_fallback_with_id_for_char,
-        );
-        crate::layout::register_image_dimension_probe_hook(|bytes| {
-            crate::images::probe_image_dimensions(bytes)
-                .ok()
-                .map(|dims| (dims.width, dims.height))
-        });
-    });
+static DOM_HOOKS_INIT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Register the coordinator's one-time hook initializer without creating an `engine<->js` cycle.
+pub(crate) fn register_dom_hooks_init(init: fn()) {
+    let _ = DOM_HOOKS_INIT.set(init);
+}
+
+/// Invoke the registered coordinator hook initializer, if present.
+pub(crate) fn run_dom_hooks_init() {
+    if let Some(init) = DOM_HOOKS_INIT.get() {
+        init();
+    }
 }
 
 /// Incremental `window` named-property tracker hooks on [`SlabDom`].
@@ -680,7 +668,16 @@ mod tests {
 
     #[test]
     fn lookup_updates_incrementally_on_insert_rename_and_remove() {
-        ensure_dom_hooks();
+        crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
+            subtree_inserted: |dom, parent, child| {
+                dom.note_subtree_inserted_for_named(parent, child)
+            },
+            subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
+            children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
+            attr_changed: |dom, slot, is_id, old_val| {
+                dom.note_attr_changed_for_named(slot, is_id, old_val);
+            },
+        });
         let mut dom = parse(r#"<div id="alpha"></div><a name="beta"></a>"#);
         let mut idx = WindowNamedIndex::default();
 
@@ -746,7 +743,16 @@ mod tests {
 
     #[test]
     fn incremental_rename_and_remove_handle_same_id_and_name() {
-        ensure_dom_hooks();
+        crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
+            subtree_inserted: |dom, parent, child| {
+                dom.note_subtree_inserted_for_named(parent, child)
+            },
+            subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
+            children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
+            attr_changed: |dom, slot, is_id, old_val| {
+                dom.note_attr_changed_for_named(slot, is_id, old_val);
+            },
+        });
         let mut dom = parse(r#"<a id="same" name="same"></a>"#);
         let mut idx = WindowNamedIndex::default();
 

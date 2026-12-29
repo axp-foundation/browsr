@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use browsr_ipc::{MAX_IDB_OPS_PER_REPLY, WireIdbDbSeed, WireIdbOp};
+use browsr_proto::{MAX_IDB_OPS_PER_REPLY, WireIdbDbSeed, WireIdbOp};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use super::{

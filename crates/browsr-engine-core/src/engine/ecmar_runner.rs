@@ -70,6 +70,6 @@ impl CoreRenderer {
         if needs_refresh {
             let _ = self.refresh_frame_layout_with_resources(frame_id);
         }
-        outcome
+        outcome.map_err(Into::into)
     }
 }

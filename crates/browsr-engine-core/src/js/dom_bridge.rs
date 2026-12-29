@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::{EcmaError, EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, SlabDom};

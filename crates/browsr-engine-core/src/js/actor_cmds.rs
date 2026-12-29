@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::dom::SlabDom;
-use crate::error::CoreEngineError;
 use crate::font_face::FontFaceRegistry;
 use crate::frame_tree::EngineFrameTree;
 use crate::images::DecodedImageCache;
@@ -13,6 +12,7 @@ use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::doc_layout_cache::{LayoutResources, SharedLayoutSnapshot};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::element::ElementHandle;
+use crate::js::error::WebApiError;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
 
@@ -38,7 +38,7 @@ pub(super) struct TurnReply {
     pub(super) pending_raf: u32,
     pub(super) next_due_ms: Option<u64>,
     pub(super) clicked: bool,
-    pub(super) error: Option<CoreEngineError>,
+    pub(super) error: Option<WebApiError>,
 }
 
 pub(super) enum RealmCommand {
@@ -197,16 +197,16 @@ pub(super) enum RealmCommand {
     },
     ResolveGeolocation {
         request_id: u64,
-        result: browsr_ipc::WireGeolocationResult,
+        result: browsr_proto::WireGeolocationResult,
     },
     SetIdbSeed {
-        seeds: Vec<browsr_ipc::WireIdbDbSeed>,
+        seeds: Vec<browsr_proto::WireIdbDbSeed>,
     },
     SetVideosOutOfView {
         slots: std::collections::BTreeSet<u32>,
     },
     QueueRealtimeEvents {
-        events: Vec<browsr_ipc::WireRealtimeEvent>,
+        events: Vec<browsr_proto::WireRealtimeEvent>,
     },
     BeginStreamingFetch {
         request_id: u64,

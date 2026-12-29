@@ -877,7 +877,10 @@ fn hostile_infinite_loop_aborts_cleanly_at_iteration_limit() {
     let html = "<!doctype html><html><body><script>while (true) {}</script></body></html>";
     let mut dom = parse_html_chunked(html);
     let err = execute_document_scripts(&mut dom, JsLimits::default());
-    assert!(matches!(err, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        err,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 }
 
 #[test]
@@ -885,7 +888,10 @@ fn hostile_recursion_aborts_cleanly_at_recursion_limit() {
     let html = "<!doctype html><html><body><script>function f() { return f() + 1; } f();</script></body></html>";
     let mut dom = parse_html_chunked(html);
     let err = execute_document_scripts(&mut dom, JsLimits::default());
-    assert!(matches!(err, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        err,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 }
 
 #[test]
@@ -902,7 +908,10 @@ fn dom_bridge_rejects_forged_stale_and_cyclic_handles() {
         ),
         JsLimits::default(),
     );
-    assert!(matches!(forged, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        forged,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 
     let detached = execute_document_scripts(
         &mut parse_html_chunked(
@@ -930,7 +939,10 @@ fn dom_bridge_rejects_forged_stale_and_cyclic_handles() {
         ),
         JsLimits::default(),
     );
-    assert!(matches!(self_cycle, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        self_cycle,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 
     let ancestor_cycle = execute_document_scripts(
         &mut parse_html_chunked(
@@ -942,7 +954,10 @@ fn dom_bridge_rejects_forged_stale_and_cyclic_handles() {
         ),
         JsLimits::default(),
     );
-    assert!(matches!(ancestor_cycle, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        ancestor_cycle,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 
     let _ = &mut dom;
 }
@@ -1279,7 +1294,10 @@ fn history_push_replace_state_and_cross_origin_rejection() {
         ),
         JsLimits::default(),
     );
-    assert!(matches!(cross_origin, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        cross_origin,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 
     let rejected_urls = [
         "//evil.example/x",
@@ -1293,7 +1311,7 @@ fn history_push_replace_state_and_cross_origin_rejection() {
         );
         let res = execute_document_scripts(&mut parse_html_chunked(&html), JsLimits::default());
         assert!(
-            matches!(res, Err(CoreEngineError::Script(_))),
+            matches!(res, Err(browsr_engine_core::WebApiError::Script(_))),
             "expected history.pushState to reject {bad:?}"
         );
     }
@@ -1306,7 +1324,10 @@ fn history_push_replace_state_and_cross_origin_rejection() {
         &mut parse_html_chunked(&oversized_html),
         JsLimits::default(),
     );
-    assert!(matches!(oversized_res, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        oversized_res,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 }
 
 #[test]
@@ -1349,7 +1370,10 @@ fn set_timeout_clear_timeout_drains_in_order_and_respects_cap() {
         ),
         limits,
     );
-    assert!(matches!(capped, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        capped,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 }
 
 #[test]
@@ -1422,7 +1446,10 @@ fn insert_before_orders_appends_on_null_and_rejects_invalid_targets() {
         ),
         JsLimits::default(),
     );
-    assert!(matches!(non_child, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        non_child,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 
     let cycle = execute_document_scripts(
         &mut parse_html_chunked(
@@ -1436,7 +1463,10 @@ fn insert_before_orders_appends_on_null_and_rejects_invalid_targets() {
         ),
         JsLimits::default(),
     );
-    assert!(matches!(cycle, Err(CoreEngineError::Script(_))));
+    assert!(matches!(
+        cycle,
+        Err(browsr_engine_core::WebApiError::Script(_))
+    ));
 }
 
 #[test]
@@ -3635,12 +3665,12 @@ async fn unit3_js_dialogs_record_bounded_events_and_auto_dismiss()
         browsr_engine_core::JsLimits::default(),
     )?;
     assert_eq!(out.dialogs.len(), 3);
-    assert_eq!(out.dialogs[0].kind, WireDialogKind::Alert);
+    assert_eq!(out.dialogs[0].kind, browsr_proto::WireDialogKind::Alert);
     assert_eq!(out.dialogs[0].message.len(), 2_048);
     assert!(out.dialogs[0].accepted);
-    assert_eq!(out.dialogs[1].kind, WireDialogKind::Confirm);
+    assert_eq!(out.dialogs[1].kind, browsr_proto::WireDialogKind::Confirm);
     assert!(!out.dialogs[1].accepted);
-    assert_eq!(out.dialogs[2].kind, WireDialogKind::Prompt);
+    assert_eq!(out.dialogs[2].kind, browsr_proto::WireDialogKind::Prompt);
     assert_eq!(out.dialogs[2].default_value.as_deref(), Some("anon"));
     assert!(!out.dialogs[2].accepted);
     assert!(out.console_logs.iter().any(|l| l == "c:false|p:null"));

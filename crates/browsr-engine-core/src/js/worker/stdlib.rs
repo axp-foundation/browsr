@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::{EcmaResult, JsValue, Vm};
 use url::Url;
 

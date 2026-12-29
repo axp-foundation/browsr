@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use browsr_ipc::WireIdbOp;
+use browsr_proto::WireIdbOp;
 use ecmar::heap::CellRef;
 
 #[path = "indexed_db_ctors.rs"]

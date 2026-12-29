@@ -9,9 +9,9 @@ use ecmar::{EcmaError, EcmaResult, ModuleLoader, ModuleSource, Vm};
 use serde_json::Value;
 use url::Url;
 
-use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::dom_bridge::DomBridgeState;
+use crate::js::error::WebApiError;
 use crate::js::runtime::drain_all_microtasks_watched;
 
 /// Maximum number of external modules fetched in a single script execution context.
@@ -29,7 +29,7 @@ pub struct ModuleFetchResponse {
 /// Pluggable fetcher supplying external ES module sources to the JS module loader.
 pub trait ModuleFetcher {
     /// Fetch module source text and optional CORS header for `url`.
-    fn fetch(&self, url: &str) -> Result<ModuleFetchResponse, CoreEngineError>;
+    fn fetch(&self, url: &str) -> Result<ModuleFetchResponse, WebApiError>;
 }
 
 /// In-memory [`ModuleFetcher`] backed by a map of resolved URLs to responses.
@@ -63,11 +63,11 @@ impl MapModuleFetcher {
 }
 
 impl ModuleFetcher for MapModuleFetcher {
-    fn fetch(&self, url: &str) -> Result<ModuleFetchResponse, CoreEngineError> {
+    fn fetch(&self, url: &str) -> Result<ModuleFetchResponse, WebApiError> {
         self.entries
             .get(url)
             .cloned()
-            .ok_or_else(|| CoreEngineError::Script(format!("module not found: `{url}`")))
+            .ok_or_else(|| WebApiError::Script(format!("module not found: `{url}`")))
     }
 }
 
@@ -151,7 +151,7 @@ impl ImportMap {
     }
 
     /// Parse a `<script type="importmap">` JSON payload and merge it into `self`.
-    pub fn merge_json(&mut self, json: &str) -> Result<(), CoreEngineError> {
+    pub fn merge_json(&mut self, json: &str) -> Result<(), WebApiError> {
         self.merge_json_with_base(json, None)
     }
 
@@ -161,11 +161,11 @@ impl ImportMap {
         &mut self,
         json: &str,
         base_url: Option<&str>,
-    ) -> Result<(), CoreEngineError> {
+    ) -> Result<(), WebApiError> {
         let value: Value = serde_json::from_str(json)
-            .map_err(|err| CoreEngineError::Script(format!("invalid importmap JSON: {err}")))?;
+            .map_err(|err| WebApiError::Script(format!("invalid importmap JSON: {err}")))?;
         let Some(root) = value.as_object() else {
-            return Err(CoreEngineError::Script(
+            return Err(WebApiError::Script(
                 "importmap JSON must be an object".to_owned(),
             ));
         };
@@ -175,7 +175,7 @@ impl ImportMap {
         }
         if let Some(scopes_val) = root.get("scopes") {
             let Some(scopes_obj) = scopes_val.as_object() else {
-                return Err(CoreEngineError::Script(
+                return Err(WebApiError::Script(
                     "importmap `scopes` must be an object".to_owned(),
                 ));
             };
@@ -238,16 +238,16 @@ fn parse_specifier_map(
     value: &Value,
     label: &str,
     base_url: Option<&str>,
-) -> Result<BTreeMap<String, String>, CoreEngineError> {
+) -> Result<BTreeMap<String, String>, WebApiError> {
     let Some(obj) = value.as_object() else {
-        return Err(CoreEngineError::Script(format!(
+        return Err(WebApiError::Script(format!(
             "importmap `{label}` must be an object"
         )));
     };
     let mut out = BTreeMap::new();
     for (key, target) in obj {
         let Some(target_str) = target.as_str() else {
-            return Err(CoreEngineError::Script(format!(
+            return Err(WebApiError::Script(format!(
                 "importmap `{label}` entry `{key}` must be a string"
             )));
         };
@@ -459,23 +459,23 @@ impl ImportMapModuleLoader {
         &self,
         specifier: &str,
         referrer_url: Option<&str>,
-    ) -> Result<String, CoreEngineError> {
+    ) -> Result<String, WebApiError> {
         let base = referrer_url.or(self.base_url.as_deref());
         self.import_map
             .try_borrow()
-            .map_err(|_| CoreEngineError::Script("import map re-entrancy error".to_owned()))?
+            .map_err(|_| WebApiError::Script("import map re-entrancy error".to_owned()))?
             .resolve(specifier, base)
             .ok_or_else(|| {
-                CoreEngineError::Script(format!("cannot resolve module specifier `{specifier}`"))
+                WebApiError::Script(format!("cannot resolve module specifier `{specifier}`"))
             })
     }
 
     /// Return source text for `resolved`, enforcing fetch cap and CORS.
-    pub(crate) fn fetch_module_source(&self, resolved: &str) -> Result<Arc<str>, CoreEngineError> {
+    pub(crate) fn fetch_module_source(&self, resolved: &str) -> Result<Arc<str>, WebApiError> {
         if let Some(entry) = self
             .sources
             .try_borrow()
-            .map_err(|_| CoreEngineError::Script("module source re-entrancy error".to_owned()))?
+            .map_err(|_| WebApiError::Script("module source re-entrancy error".to_owned()))?
             .get(resolved)
             .cloned()
         {
@@ -484,7 +484,7 @@ impl ImportMapModuleLoader {
                 resolved,
                 entry.allow_origin.as_deref(),
             ) {
-                return Err(CoreEngineError::Script(format!(
+                return Err(WebApiError::Script(format!(
                     "CORS policy blocked module load: `{resolved}`"
                 )));
             }
@@ -493,16 +493,16 @@ impl ImportMapModuleLoader {
 
         let Some(ref fetcher) = self.fetcher else {
             self.record_missing_module_url(resolved);
-            return Err(CoreEngineError::Script(format!(
+            return Err(WebApiError::Script(format!(
                 "module not found: `{resolved}`"
             )));
         };
         let mut count = self
             .fetched_count
             .try_borrow_mut()
-            .map_err(|_| CoreEngineError::Script("module counter re-entrancy error".to_owned()))?;
+            .map_err(|_| WebApiError::Script("module counter re-entrancy error".to_owned()))?;
         if *count >= MAX_MODULES {
-            return Err(CoreEngineError::Script(format!(
+            return Err(WebApiError::Script(format!(
                 "module fetch limit exceeded (max {MAX_MODULES})"
             )));
         }
@@ -521,7 +521,7 @@ impl ImportMapModuleLoader {
             resolved,
             resp.allow_origin.as_deref(),
         ) {
-            return Err(CoreEngineError::Script(format!(
+            return Err(WebApiError::Script(format!(
                 "CORS policy blocked module load: `{resolved}`"
             )));
         }
@@ -631,7 +631,7 @@ pub(crate) fn evaluate_module_source_with_loader(
     state: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     if let Some(wd) = watchdog {
         wd.check()?;
     }
@@ -639,13 +639,13 @@ pub(crate) fn evaluate_module_source_with_loader(
     if loader.is_some_and(|l| l.is_async_mode()) {
         let promise = vm
             .start_module(entry_url, source)
-            .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+            .map_err(|err| WebApiError::Script(err.to_string()))?;
         let drain_res = drain_all_microtasks_watched(state, vm, watchdog);
         if let Some(reason) = crate::js::ecmar_rt::rejected_promise_reason(vm, promise) {
             let value = crate::js::ecmar_rt::rejected_promise_value(vm, promise);
             report_module_error(vm, &reason, value);
             let _ = drain_res;
-            return Err(CoreEngineError::Script(reason));
+            return Err(WebApiError::Script(reason));
         }
         drain_res?;
         return Ok(());
@@ -654,7 +654,7 @@ pub(crate) fn evaluate_module_source_with_loader(
     if let Err(err) = vm.eval_module(entry_url, source) {
         let value = crate::js::uncaught::thrown_value(vm, &err);
         report_module_error(vm, &err.to_string(), value);
-        eval_res = Err(CoreEngineError::Script(err.to_string()));
+        eval_res = Err(WebApiError::Script(err.to_string()));
     }
     let drain_res = drain_all_microtasks_watched(state, vm, watchdog);
     eval_res?;

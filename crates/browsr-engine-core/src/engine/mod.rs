@@ -26,6 +26,7 @@ mod cosmetic;
 mod devtools;
 #[cfg(test)]
 mod dialog_tests;
+pub(crate) mod dom_hooks;
 mod drag_scroll;
 mod ecmar_runner;
 #[cfg(test)]
@@ -117,6 +118,8 @@ mod subresource_ingest_helpers;
 mod tab_order;
 #[cfg(test)]
 mod tab_order_tests;
+#[cfg(test)]
+mod task_microtask_order_tests;
 mod text_edit;
 mod user_state;
 #[cfg(test)]

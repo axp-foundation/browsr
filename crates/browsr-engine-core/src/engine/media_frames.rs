@@ -141,15 +141,15 @@ pub(super) fn apply_agent_media(frame: &mut FrameState, outcome: &JsRunOutcome) 
     };
     for command in &outcome.realtime_commands {
         match command {
-            WireRealtimeCommand::MediaOpen { player_id, .. } => {
+            browsr_proto::WireRealtimeCommand::MediaOpen { player_id, .. } => {
                 frame.media.agent_players.insert(*player_id, key.clone());
             }
-            WireRealtimeCommand::MediaClose { player_id } => {
+            browsr_proto::WireRealtimeCommand::MediaClose { player_id } => {
                 frame.media.agent_players.remove(player_id);
             }
             _ => continue,
         }
-        frame.pending_realtime_commands.push(command.clone());
+        frame.pending_realtime_commands.push(command.clone().into());
     }
     for show in &outcome.media.shows {
         let bounds = viewport_rect(frame);
@@ -198,7 +198,7 @@ pub(super) fn take_page_events(frame: &mut FrameState) -> Vec<WireRealtimeEvent>
             .and_then(|player_id| agent_players.get(&player_id))
             .and_then(|key| agent_pool.get_agent_mut(key));
         match agent {
-            Some(agent) => agent.actor.queue_realtime_events(vec![event]),
+            Some(agent) => agent.actor.queue_realtime_events(vec![event.into()]),
             None => page_events.push(event),
         }
     }

@@ -1,6 +1,6 @@
 //! Referrer of the requests and page loads that a document starts.
 
-use browsr_ipc::WireReferrer;
+use browsr_proto::WireReferrer;
 use browsr_proto::parse_referrer_policy;
 
 use crate::dom::SlabDom;

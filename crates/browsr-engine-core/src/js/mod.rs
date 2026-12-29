@@ -73,6 +73,7 @@ pub(crate) mod element;
 mod element_match;
 mod element_proto;
 mod element_select;
+mod error;
 mod event_ctors;
 mod event_legacy;
 mod events;
@@ -132,7 +133,7 @@ mod realm;
 pub(crate) mod realm_document;
 mod realm_ops;
 mod realm_turn;
-mod realtime;
+pub(crate) mod realtime;
 pub(crate) mod referrer;
 pub(crate) mod related_window;
 pub(crate) mod remote_location;
@@ -146,8 +147,6 @@ mod select_proxy;
 mod shadow;
 mod stop_timer;
 mod streams;
-#[cfg(test)]
-mod task_microtask_order_tests;
 pub(crate) mod top_layer;
 mod uncaught;
 pub(crate) mod viewport_events;
@@ -193,6 +192,7 @@ pub use ecmar_backend::{EcmarEvalReport, JsEngineKind, eval_with_ecmar};
 pub use ecmar_dom::{
     EcmarDomOutcome, MAX_DOM_MUTATIONS, MAX_TEXT_BYTES, execute_dom_script_with_ecmar,
 };
+pub use error::WebApiError;
 pub use host_layout_queries::{ComputedStyleSummary, CoordinatorLayoutQueries, HostLayoutQueries};
 pub use http_cache::FetchCacheMode;
 pub(crate) use iframe::{ChildFrameDoc, parse_iframe_sandbox_flags, sandbox_blocks_files};
@@ -208,7 +208,7 @@ pub use modules::{
     same_origin_or_cors,
 };
 #[cfg(feature = "bench-cpu-clock")]
-pub use performance::set_performance_cpu_clock_enabled;
+pub use performance::{register_cpu_clock_hook, set_performance_cpu_clock_enabled};
 pub use realm::FrameJsRealm;
 #[cfg(feature = "site-replay")]
 pub use replay_env::set_replay_env;

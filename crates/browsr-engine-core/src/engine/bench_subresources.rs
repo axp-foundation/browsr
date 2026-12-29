@@ -613,7 +613,7 @@ pub(super) fn apply_nav_outcome(frame: &mut FrameState, outcome: &crate::js::JsR
         frame.url = url.to_owned();
     }
     if let Some(ref navigation) = outcome.pending_navigation {
-        frame.pending_navigation = Some(navigation.clone());
+        frame.pending_navigation = Some(navigation.clone().into());
     }
 }
 

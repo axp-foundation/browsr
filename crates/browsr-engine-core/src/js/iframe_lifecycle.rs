@@ -9,7 +9,6 @@ use std::rc::Rc;
 
 use crate::dom::parse_html_chunked;
 use crate::dom_readiness::DocumentReadiness;
-use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::child_realm::with_doc_realm;
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
@@ -18,6 +17,7 @@ use crate::js::dom_constructors::{
 };
 use crate::js::ecmar_rt::{alloc_object, define_readonly_prop, js_str, js_undef};
 use crate::js::element::{ElementHandle, make_element_object};
+use crate::js::error::WebApiError;
 use crate::js::events::dispatch_event_on_handle;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{
@@ -430,9 +430,9 @@ pub(crate) fn eval_child_module_in_context(
     loader: Option<&Rc<ImportMapModuleLoader>>,
     shared: &Rc<RefCell<DomBridgeState>>,
     watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
+) -> Result<(), WebApiError> {
     get_or_create_child_window(vm, doc_id, generation)
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+        .map_err(|e| WebApiError::Script(e.to_string()))?;
     let scoped_entry = scope_iframe_module_url(doc_id, generation, entry_url);
     with_doc_realm(vm, Some(doc_id), |vm| {
         let result = evaluate_module_source_with_loader(
@@ -446,7 +446,7 @@ pub(crate) fn eval_child_module_in_context(
         let _ = vm.drain_microtasks();
         Ok(result)
     })
-    .map_err(|e| CoreEngineError::Script(e.to_string()))?
+    .map_err(|e| WebApiError::Script(e.to_string()))?
 }
 
 /// Dispatch child `DOMContentLoaded` + child `window` `load`, then parent `<iframe>` `onload`.

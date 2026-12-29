@@ -27,11 +27,11 @@ pub(super) use super::actor_cmds::{RealmCommand, TurnReply, WorkerMessage, empty
 use super::actor_ops::{
     apply_turn_config, execute_command_on_realm, run_actor_loop, run_guarded_turn,
 };
-use crate::error::CoreEngineError;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::element::ElementHandle;
+use crate::js::error::WebApiError;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
 use crate::js::realm::FrameJsRealm;
 use crate::js::realm_ops::TickOutcome;
@@ -135,7 +135,7 @@ impl JsRealmActor {
                     pending_raf: 0,
                     next_due_ms: None,
                     clicked: false,
-                    error: Some(CoreEngineError::Script(
+                    error: Some(WebApiError::Script(
                         "thread-local JS realm already borrowed".to_owned(),
                     )),
                 };
@@ -172,7 +172,7 @@ impl JsRealmActor {
                 pending_raf: 0,
                 next_due_ms: None,
                 clicked: false,
-                error: Some(CoreEngineError::Script(
+                error: Some(WebApiError::Script(
                     "JS realm actor thread stopped unexpectedly".to_owned(),
                 )),
             };
@@ -189,7 +189,7 @@ impl JsRealmActor {
                     pending_raf: 0,
                     next_due_ms: None,
                     clicked: false,
-                    error: Some(CoreEngineError::Script(
+                    error: Some(WebApiError::Script(
                         "JS realm actor disconnected before replying".to_owned(),
                     )),
                 }
@@ -210,7 +210,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::EvalDocumentScripts {
             state,
             limits,
@@ -239,7 +239,7 @@ impl JsRealmActor {
         import_map: Arc<ImportMap>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
+    ) -> (TurnState, Result<JsRunOutcome, WebApiError>) {
         let reply = self.send_or_run(RealmCommand::EvalScript {
             state,
             script,
@@ -273,7 +273,7 @@ impl JsRealmActor {
         import_map: Arc<ImportMap>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Result<String, CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Result<String, WebApiError>) {
         let reply = self.send_or_run(RealmCommand::EvalScript {
             state,
             script,
@@ -310,7 +310,7 @@ impl JsRealmActor {
         fetch_cache: Arc<FetchCacheMap>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
+    ) -> (TurnState, Result<JsRunOutcome, WebApiError>) {
         let target = ElementHandle {
             slot: target_slot,
             generation: target_gen,
@@ -346,7 +346,7 @@ impl JsRealmActor {
         fetch_cache: Arc<FetchCacheMap>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
+    ) -> (TurnState, Result<JsRunOutcome, WebApiError>) {
         if !self.has_realm() {
             let dom = match target.doc_id {
                 None => Some(&state.dom),
@@ -387,7 +387,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::FinishModuleLoad {
             state,
             resolved_url,
@@ -417,7 +417,7 @@ impl JsRealmActor {
         import_map: Arc<ImportMap>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::EvalModuleGraph {
             state,
             entry_url,
@@ -447,7 +447,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::DispatchLifecycle {
             state,
             frames_settled,
@@ -478,7 +478,7 @@ impl JsRealmActor {
         import_map: Arc<ImportMap>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::RunChildIframe {
             state,
             iframe_slot,
@@ -509,7 +509,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, TickOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, TickOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::TickFrame {
             state,
             advance_ms,
@@ -545,7 +545,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, bool, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, bool, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::ClickSelector {
             state,
             selector,
@@ -610,7 +610,7 @@ pub(super) fn execute_finish_module_load(
 mod tests {
     use super::*;
 
-    fn eval_in_actor(script: &str, limits: JsLimits) -> Result<String, CoreEngineError> {
+    fn eval_in_actor(script: &str, limits: JsLimits) -> Result<String, WebApiError> {
         let mut actor = JsRealmActor::new(1);
         let state = empty_turn_state();
         let (_state, _outcome, res) = actor.eval_script_with_value(

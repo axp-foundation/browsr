@@ -4,7 +4,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use url::Url;
 

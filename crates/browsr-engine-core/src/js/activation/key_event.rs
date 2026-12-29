@@ -1,6 +1,6 @@
 //! Key events with the fields that pages read: `key`, `code`, `keyCode`, and the modifier keys.
 
-use browsr_ipc::WireModifiers;
+use browsr_proto::WireModifiers;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::click::run_key_action;

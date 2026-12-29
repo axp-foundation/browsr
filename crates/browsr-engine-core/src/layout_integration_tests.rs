@@ -203,7 +203,7 @@ fn wrapped_inline_produces_per_line_client_rects_and_union_bcr() {
 
 #[test]
 fn png_data_url_reports_natural_dimensions_via_layout_hook() {
-    crate::js::window_named_index::ensure_dom_hooks();
+    crate::engine::dom_hooks::ensure_dom_hooks();
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAACWAQMAAAChElVaAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABlBMVEUAgAD///8UPy9PAAAAAWJLR0QB/wIt3gAAAAd0SU1FB+MBDwkdA1Cz/EMAAAAbSURBVEjH7cGBAAAAAMOg+VPf4ARVAQAAAM8ADzwAAeM8wQsAAAAldEVYdGRhdGU6Y3JlYXRlADIwMTktMDEtMTVUMTc6Mjk6MDMtMDg6MDCYDy9IAAAAJXRFWHRkYXRlOm1vZGlmeQAyMDE5LTAxLTE1VDE3OjI5OjAzLTA4OjAw6VKX9AAAAABJRU5ErkJggg==";
     let html = format!(r#"<!doctype html><body style="margin:0"><img id="p" src="{png}"></body>"#);
     let (dom, layout) = layout_html(&html);

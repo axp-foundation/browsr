@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use browsr_ipc::{WireMediaSource, WireRealtimeCommand, WireRealtimeEvent};
+use browsr_proto::{WireMediaSource, WireRealtimeCommand, WireRealtimeEvent};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::SlabDom;

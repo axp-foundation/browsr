@@ -126,11 +126,12 @@ pub(super) fn follow_history(
     let mut scroll = (frame.viewport.scroll_x, frame.viewport.scroll_y);
     let mut restored = None;
     for message in messages {
-        let CrossAgentMessage::Window(WireWindowMessage::History(step)) = message else {
+        let CrossAgentMessage::Window(browsr_proto::WireWindowMessage::History(step)) = message
+        else {
             continue;
         };
         match step {
-            WireHistoryStep::Push { key, .. } => {
+            browsr_proto::WireHistoryStep::Push { key, .. } => {
                 let is_manual = frame
                     .history_scroll
                     .manual
@@ -139,10 +140,10 @@ pub(super) fn follow_history(
                 frame.history_scroll.set_manual(*key, is_manual);
                 restored = None;
             }
-            WireHistoryStep::ScrollMode { key, manual } => {
+            browsr_proto::WireHistoryStep::ScrollMode { key, manual } => {
                 frame.history_scroll.set_manual(*key, *manual);
             }
-            WireHistoryStep::Select {
+            browsr_proto::WireHistoryStep::Select {
                 key,
                 restore_scroll,
             } => {
@@ -154,9 +155,9 @@ pub(super) fn follow_history(
                     restored = Some(position);
                 }
             }
-            WireHistoryStep::Replace { .. }
-            | WireHistoryStep::Go { .. }
-            | WireHistoryStep::Scrolled { .. } => {}
+            browsr_proto::WireHistoryStep::Replace { .. }
+            | browsr_proto::WireHistoryStep::Go { .. }
+            | browsr_proto::WireHistoryStep::Scrolled { .. } => {}
         }
     }
     restored
@@ -181,8 +182,8 @@ pub(super) fn begin_history(frame: &mut FrameState) {
         }
     }
     for message in &frame.queued_agent_messages {
-        if let CrossAgentMessage::Window(WireWindowMessage::History(step)) = message {
-            history.begin_with(step);
+        if let CrossAgentMessage::Window(browsr_proto::WireWindowMessage::History(step)) = message {
+            history.begin_with(&step.clone().into());
         }
     }
     let current = history.current;
@@ -223,10 +224,11 @@ fn take_steps(frame: &mut FrameState) -> Vec<WireHistoryStep> {
     let mut steps = std::mem::take(&mut frame.history_scroll.waiting);
     keep_steps(&mut steps, &mut frame.pending_cross_process_messages);
     frame.queued_agent_messages.retain(|message| {
-        let CrossAgentMessage::Window(WireWindowMessage::History(step)) = message else {
+        let CrossAgentMessage::Window(browsr_proto::WireWindowMessage::History(step)) = message
+        else {
             return true;
         };
-        steps.push(step.clone());
+        steps.push(step.clone().into());
         false
     });
     steps

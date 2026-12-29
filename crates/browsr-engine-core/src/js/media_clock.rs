@@ -1,6 +1,6 @@
 //! Timeline of one media element: moves its clock, shows pictures in time, and asks for more.
 
-use browsr_ipc::WireMediaPicture;
+use browsr_proto::WireMediaPicture;
 
 use crate::js::media_state::{
     HAVE_CURRENT_DATA, HAVE_ENOUGH_DATA, HAVE_FUTURE_DATA, HAVE_NOTHING, MediaElementState,
@@ -229,7 +229,7 @@ impl MediaElementState {
 
 #[cfg(test)]
 mod tests {
-    use browsr_ipc::WireMediaInfo;
+    use browsr_proto::WireMediaInfo;
 
     use super::*;
     use crate::js::media_state::{HAVE_METADATA, MediaPlayer};

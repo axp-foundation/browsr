@@ -14,7 +14,7 @@ use crate::js::window_proxy::root_window_proxy;
 
 /// Return whether `frame_id` is a window in another tab with the origin of the running script.
 pub(crate) fn is_same_origin_window(vm: &Vm, frame_id: u64) -> EcmaResult<bool> {
-    if !browsr_ipc::is_window_id(frame_id) {
+    if !browsr_proto::is_window_id(frame_id) {
         return Ok(false);
     }
     with_caller_bridge(vm, |st| {

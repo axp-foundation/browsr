@@ -8,7 +8,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use browsr_ipc::{WireNavigation, WireWindowMessage};
+use browsr_proto::{WireNavigation, WireWindowMessage};
 use ecmar::{EcmaResult, Handle, JsValue, PropertyAttributes, Vm};
 use url::Url;
 
@@ -128,7 +128,7 @@ fn next_window_id() -> u64 {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let mut hasher = KEYS.get_or_init(RandomState::new).build_hasher();
     hasher.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
-    browsr_ipc::window_id(hasher.finish(), false)
+    browsr_proto::window_id(hasher.finish(), false)
 }
 
 /// Open a tab for the document `doc_id` when the user acted and no sandbox forbids it.

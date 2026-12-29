@@ -4,7 +4,7 @@ use std::any::Any;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::backend::JsFetchResponse;
@@ -782,7 +782,7 @@ fn xhr_send(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue>
 
 #[cfg(test)]
 mod tests {
-    use browsr_ipc::WireCredentialsMode;
+    use browsr_proto::WireCredentialsMode;
 
     use crate::dom::parse_html_chunked;
     use crate::js::http_cache::FetchCacheMode;

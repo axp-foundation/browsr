@@ -8,9 +8,9 @@
 //! 5. Accessibility, forms, and history (`wpt_accname_forms_*`)
 
 use browsr_engine_core::{
-    Canvas2D, Color, CoreEngineError, Display, FindQuery, HitTestOutcome, JsLimits, MAX_CANVAS_DIM,
-    NO_NODE, SlabDom, Viewport, compute_layout, compute_styles, execute_document_scripts,
-    find_nodes, parse_html_chunked, project_snapshot, project_snapshot_with_layout,
+    Canvas2D, Color, Display, FindQuery, HitTestOutcome, JsLimits, MAX_CANVAS_DIM, NO_NODE,
+    SlabDom, Viewport, compute_layout, compute_styles, execute_document_scripts, find_nodes,
+    parse_html_chunked, project_snapshot, project_snapshot_with_layout,
 };
 use browsr_ipc::check_patch_limits;
 
@@ -170,7 +170,7 @@ fn wpt_dom_nodes_insert_before_rejects_non_child_ref_and_ancestor_cycle() {
         </script></body></html>";
     assert!(matches!(
         execute_document_scripts(&mut parse_html_chunked(non_child), JsLimits::default()),
-        Err(CoreEngineError::Script(_))
+        Err(browsr_engine_core::WebApiError::Script(_))
     ));
 
     let ancestor_cycle = "<!doctype html><html><body>\
@@ -180,7 +180,7 @@ fn wpt_dom_nodes_insert_before_rejects_non_child_ref_and_ancestor_cycle() {
         </script></body></html>";
     assert!(matches!(
         execute_document_scripts(&mut parse_html_chunked(ancestor_cycle), JsLimits::default()),
-        Err(CoreEngineError::Script(_))
+        Err(browsr_engine_core::WebApiError::Script(_))
     ));
 }
 
@@ -833,7 +833,7 @@ fn wpt_accname_forms_history_rejects_cross_origin_and_protocol_relative() {
         );
         let res = execute_document_scripts(&mut parse_html_chunked(&html), JsLimits::default());
         assert!(
-            matches!(res, Err(CoreEngineError::Script(_))),
+            matches!(res, Err(browsr_engine_core::WebApiError::Script(_))),
             "expected history.pushState to reject {url:?}"
         );
     }
@@ -964,7 +964,7 @@ fn wpt_shadow_dom_rejects_duplicate_attach_and_invalid_mode() {
     </script></body></html>"#;
     assert!(matches!(
         execute_document_scripts(&mut parse_html_chunked(duplicate), JsLimits::default()),
-        Err(CoreEngineError::Script(_))
+        Err(browsr_engine_core::WebApiError::Script(_))
     ));
 
     let invalid_mode = r#"<!doctype html><html><body><div id="h"></div><script>
@@ -972,7 +972,7 @@ fn wpt_shadow_dom_rejects_duplicate_attach_and_invalid_mode() {
     </script></body></html>"#;
     assert!(matches!(
         execute_document_scripts(&mut parse_html_chunked(invalid_mode), JsLimits::default()),
-        Err(CoreEngineError::Script(_))
+        Err(browsr_engine_core::WebApiError::Script(_))
     ));
 
     let append_closed = r#"<!doctype html><html><body><div id="h"></div><script>
@@ -981,7 +981,7 @@ fn wpt_shadow_dom_rejects_duplicate_attach_and_invalid_mode() {
     </script></body></html>"#;
     assert!(matches!(
         execute_document_scripts(&mut parse_html_chunked(append_closed), JsLimits::default()),
-        Err(CoreEngineError::Script(_))
+        Err(browsr_engine_core::WebApiError::Script(_))
     ));
 
     let insert_closed = r#"<!doctype html><html><body><div id="h"></div><script>
@@ -990,7 +990,7 @@ fn wpt_shadow_dom_rejects_duplicate_attach_and_invalid_mode() {
     </script></body></html>"#;
     assert!(matches!(
         execute_document_scripts(&mut parse_html_chunked(insert_closed), JsLimits::default()),
-        Err(CoreEngineError::Script(_))
+        Err(browsr_engine_core::WebApiError::Script(_))
     ));
 }
 

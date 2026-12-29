@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use ecmar::{StopHandle, Vm};
 
-use crate::error::CoreEngineError;
 use crate::js::backend::{JsLimits, WATCHDOG_ERROR_MESSAGE};
+use crate::js::error::WebApiError;
 
 /// Global singleton timer scheduler shared by every JS turn in the process.
 struct StopTimer {
@@ -162,8 +162,8 @@ pub(crate) fn with_turn_stop<T>(vm: &mut Vm, limits: JsLimits, f: impl FnOnce(&m
 
 /// Return `true` when `err` represents an `ecmar` turn timeout stop signal.
 #[must_use]
-pub(crate) fn is_timeout_error(err: &CoreEngineError) -> bool {
-    matches!(err, CoreEngineError::Script(msg) if msg == WATCHDOG_ERROR_MESSAGE)
+pub(crate) fn is_timeout_error(err: &WebApiError) -> bool {
+    matches!(err, WebApiError::Script(msg) if msg == WATCHDOG_ERROR_MESSAGE)
 }
 
 #[cfg(test)]

@@ -6,13 +6,13 @@ use std::collections::VecDeque;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::canvas2d::{Canvas2D, encode_base64};
-use crate::error::CoreEngineError;
 use crate::js::blob::make_blob_object;
 use crate::js::ecmar_rt::{
     arg, arg_f64, arg_str, get_vm_data, install_host_data_object, js_null, js_str, js_undef,
     pin_internal_gc_root, range_error, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
+use crate::js::error::WebApiError;
 use crate::js::iframe::read_doc_dom;
 use crate::js::web_apis::queue_timer_task;
 
@@ -89,9 +89,9 @@ fn normalize_export_mime(vm: &mut Vm, args: &[JsValue], idx: usize) -> &'static 
     }
 }
 
-fn map_canvas_export_err(vm: &mut Vm, err: CoreEngineError) -> ecmar::EcmaError {
+fn map_canvas_export_err(vm: &mut Vm, err: WebApiError) -> ecmar::EcmaError {
     let msg = err.to_string();
-    if matches!(err, CoreEngineError::ActionRejected(_))
+    if matches!(err, WebApiError::ActionRejected(_))
         || msg.contains("SecurityError")
         || msg.contains("tainted")
     {

@@ -3,7 +3,7 @@
 
 use std::any::Any;
 
-use browsr_ipc::{MAX_COPIED_TEXT_BYTES, WireWindowMessage};
+use browsr_proto::{MAX_COPIED_TEXT_BYTES, WireWindowMessage};
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
 use super::editing::{delete_selection, selected_text};

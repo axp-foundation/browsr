@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browsr_ipc::{WireDialogEvent, WireIdbOp, WireRealtimeCommand};
+use browsr_proto::{WireDialogEvent, WireIdbOp, WireRealtimeCommand};
 use ecmar::Vm;
 
-use crate::error::CoreEngineError;
 use crate::js::CrossAgentMessage;
 use crate::js::dom_bridge::JsPendingFetch;
 use crate::js::ecmar_rt::configure_vm_limits;
+use crate::js::error::WebApiError;
 
 /// Default interactive cooperative slice budget in milliseconds.
 pub const DEFAULT_SLICE_INTERACTIVE_MS: u64 = 16;
@@ -191,7 +191,7 @@ pub struct JsRunOutcome {
     /// Most recent same-document URL update via `history.pushState`, `replaceState`, `back`/`forward`, or hash change.
     pub last_url: Option<String>,
     /// Page load that a script, link, or form asked for.
-    pub pending_navigation: Option<browsr_ipc::WireNavigation>,
+    pub pending_navigation: Option<browsr_proto::WireNavigation>,
     /// Focus change that scripts or user input made in this turn.
     pub(crate) focus_change: crate::js::focus_forms::FocusChange,
     /// Frame of the main document of this turn.
@@ -282,11 +282,11 @@ impl WatchdogTimer {
     }
 
     /// Check whether the hard turn ceiling has been exceeded.
-    pub fn check(&self) -> Result<(), CoreEngineError> {
+    pub fn check(&self) -> Result<(), WebApiError> {
         if self.hard_ceiling_ms == 0
             || self.started_at.elapsed() >= Duration::from_millis(self.hard_ceiling_ms)
         {
-            return Err(CoreEngineError::Script(WATCHDOG_ERROR_MESSAGE.to_owned()));
+            return Err(WebApiError::Script(WATCHDOG_ERROR_MESSAGE.to_owned()));
         }
         Ok(())
     }
@@ -360,7 +360,7 @@ mod tests {
         let timer = WatchdogTimer::new(limits);
         assert!(matches!(
             timer.check(),
-            Err(CoreEngineError::Script(ref msg)) if msg == "RangeError: script watchdog timeout"
+            Err(WebApiError::Script(ref msg)) if msg == "RangeError: script watchdog timeout"
         ));
     }
 

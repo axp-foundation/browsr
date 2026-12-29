@@ -2,7 +2,7 @@
 
 use browsr_ipc::{
     RendererToHost, WireCursor, WireEditCommand, WireInputEvent, WireInputFollowUp,
-    WireInputOutcome, WireMenuTarget, WireModifiers, WireWindowMessage,
+    WireInputOutcome, WireMenuTarget, WireModifiers,
 };
 
 use super::agent_pool::CrossAgentMessage;
@@ -88,7 +88,7 @@ impl Page {
         std::mem::take(&mut frame.queued_agent_messages)
             .into_iter()
             .filter_map(|message| match message {
-                CrossAgentMessage::Window(WireWindowMessage::Open {
+                CrossAgentMessage::Window(browsr_proto::WireWindowMessage::Open {
                     navigation,
                     in_background,
                     keep_opener,
@@ -251,7 +251,7 @@ fn a_right_press_keeps_the_selection_under_it() {
             .queued_agent_messages
             .iter()
             .any(|message| {
-                matches!(message, CrossAgentMessage::Window(WireWindowMessage::CopyText { text })
+                matches!(message, CrossAgentMessage::Window(browsr_proto::WireWindowMessage::CopyText { text })
                 if text == "some words here")
             });
     assert!(sent, "the menu copies the selection");

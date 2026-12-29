@@ -53,3 +53,16 @@ impl From<browsr_engine_paint::PaintError> for CoreEngineError {
         }
     }
 }
+
+impl From<crate::js::WebApiError> for CoreEngineError {
+    fn from(err: crate::js::WebApiError) -> Self {
+        match err {
+            crate::js::WebApiError::Script(msg) => Self::Script(msg),
+            crate::js::WebApiError::ActionRejected(msg) => Self::ActionRejected(msg),
+            crate::js::WebApiError::InvalidUrl { url, reason } => Self::InvalidUrl { url, reason },
+            crate::js::WebApiError::Json(msg) => Self::Json(msg),
+            crate::js::WebApiError::Paint(msg) => Self::Paint(msg),
+            crate::js::WebApiError::Ipc(msg) => Self::Ipc(msg),
+        }
+    }
+}

@@ -1,6 +1,6 @@
 //! Full `window.location` object backed by `url::Url` parsing over frame URL state.
 
-use browsr_ipc::WireNavigation;
+use browsr_proto::WireNavigation;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use url::Url;
 

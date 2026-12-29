@@ -1,6 +1,6 @@
 //! Navigation of the frame that a link or form names in `target`.
 
-use browsr_ipc::{WireFormPost, WireNavigation};
+use browsr_proto::{WireFormPost, WireNavigation};
 use ecmar::{EcmaResult, Vm};
 
 use crate::dom::{NodeKind, SlabDom};

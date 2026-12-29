@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::error::CoreEngineError;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::element::ElementHandle;
+use crate::js::error::WebApiError;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
 use crate::js::realm::FrameJsRealm;
 
@@ -22,7 +22,7 @@ pub(super) fn run_guarded_turn(
     f: impl FnOnce(
         &mut FrameJsRealm,
         &mut TurnState,
-    ) -> (JsRunOutcome, Option<String>, Option<CoreEngineError>),
+    ) -> (JsRunOutcome, Option<String>, Option<WebApiError>),
 ) -> TurnReply {
     let mut state_slot = Some(state);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -58,7 +58,7 @@ pub(super) fn run_guarded_turn(
                 (
                     JsRunOutcome::default(),
                     None,
-                    Some(CoreEngineError::Script(format!(
+                    Some(WebApiError::Script(format!(
                         "JS realm actor panicked: {msg}"
                     ))),
                 ),
@@ -661,7 +661,7 @@ fn run_resolve_geolocation(
     realm: &mut FrameJsRealm,
     epoch: u64,
     request_id: u64,
-    result: browsr_ipc::WireGeolocationResult,
+    result: browsr_proto::WireGeolocationResult,
 ) -> TurnReply {
     run_guarded_turn(realm, epoch, empty_turn_state(), |realm, _state| {
         if let Some(r) = realm.realm.as_mut() {
@@ -709,7 +709,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::DeliverRemoteMessage {
             state,
             target_frame_id,
@@ -744,7 +744,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::DeliverPortMessage {
             state,
             port_id,
@@ -774,7 +774,7 @@ impl JsRealmActor {
         module_sources: Arc<HashMap<String, ModuleFetchResponse>>,
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
-    ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
+    ) -> (TurnState, JsRunOutcome, Option<WebApiError>) {
         let reply = self.send_or_run(RealmCommand::FireIframeOnload {
             state,
             iframe_slot,

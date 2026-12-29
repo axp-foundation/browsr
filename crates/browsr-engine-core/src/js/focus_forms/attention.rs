@@ -1,6 +1,6 @@
 //! `visibilitychange`, and `focus` and `blur` of windows.
 
-use browsr_ipc::WirePageAttention;
+use browsr_proto::WirePageAttention;
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use super::focus::{tell_page_blur, tell_page_focus};
@@ -20,7 +20,7 @@ struct KnownAttention {
 
 fn live_attention(vm: &Vm) -> EcmaResult<KnownAttention> {
     with_bridge(vm, |state| KnownAttention {
-        hidden: state.frame_tree.attention() == WirePageAttention::Hidden,
+        hidden: WirePageAttention::from(state.frame_tree.attention()) == WirePageAttention::Hidden,
         window: state.frame_tree.focused_window(),
     })
 }

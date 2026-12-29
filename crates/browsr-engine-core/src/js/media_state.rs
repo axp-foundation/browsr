@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
-use browsr_ipc::{WireMediaInfo, WireMediaPicture, WireRealtimeCommand};
+use browsr_proto::{WireMediaInfo, WireMediaPicture, WireRealtimeCommand};
 use ecmar::Vm;
 
 use crate::js::element::ElementHandle;

@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use browsr_ipc::WireCredentialsMode;
+use browsr_proto::WireCredentialsMode;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::backend::JsFetchResponse;
@@ -782,7 +782,7 @@ pub(crate) fn validate_fetch_header_name(name: &str) -> Result<(), &'static str>
 
 #[cfg(test)]
 mod tests {
-    use browsr_ipc::WireCredentialsMode;
+    use browsr_proto::WireCredentialsMode;
 
     use crate::dom::parse_html_chunked;
     use crate::js::{JsLimits, execute_document_scripts};
