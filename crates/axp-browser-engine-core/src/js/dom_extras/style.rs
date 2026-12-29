@@ -17,9 +17,10 @@ use crate::js::iframe::with_doc_dom;
 
 use super::style_canon::{
     canonicalize_inline_value, expand_four_sides_inline, expand_grid_placement_inline,
-    expand_logical_pair_inline, four_sides_longhands, get_column_rule_shorthand,
-    get_four_sides_shorthand, get_grid_placement_shorthand, get_logical_pair_shorthand,
-    grid_placement_longhands, is_inline_color_prop, logical_pair_longhands,
+    expand_list_style_inline, expand_logical_pair_inline, four_sides_longhands,
+    get_column_rule_shorthand, get_four_sides_shorthand, get_grid_placement_shorthand,
+    get_logical_pair_shorthand, grid_placement_longhands, is_inline_color_prop,
+    logical_pair_longhands,
 };
 use super::style_shorthands::{
     canonicalize_timing_function_list, expand_place_pair, get_animation_shorthand,
@@ -619,44 +620,29 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
 }
 
 fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
-    if key.eq_ignore_ascii_case("flex") {
-        return crate::css::expand_flex_shorthand(value);
+    match key.to_ascii_lowercase().as_str() {
+        "flex" => crate::css::expand_flex_shorthand(value),
+        "background" => crate::css::expand_background_shorthand(value),
+        "animation" => crate::css::expand_animation_shorthand(value),
+        "column-rule" => crate::css::expand_column_rule_shorthand(value),
+        "text-decoration" => super::style_shorthands::expand_text_decoration_shorthand(value),
+        "list-style" => expand_list_style_inline(value),
+        "padding" | "margin" if validate_property_value(key, value) => {
+            expand_four_sides_inline(key, value)
+        }
+        "margin-block" | "margin-inline" | "padding-block" | "padding-inline"
+            if validate_property_value(key, value) =>
+        {
+            expand_logical_pair_inline(key, value)
+        }
+        "grid-row" | "grid-column" if validate_property_value(key, value) => {
+            expand_grid_placement_inline(key, value)
+        }
+        "place-items" | "place-content" | "place-self" if validate_property_value(key, value) => {
+            expand_place_pair(key, value).map(|pairs| pairs.to_vec())
+        }
+        _ => None,
     }
-    if key.eq_ignore_ascii_case("background") {
-        return crate::css::expand_background_shorthand(value);
-    }
-    if key.eq_ignore_ascii_case("animation") {
-        return crate::css::expand_animation_shorthand(value);
-    }
-    if key.eq_ignore_ascii_case("column-rule") {
-        return crate::css::expand_column_rule_shorthand(value);
-    }
-    if key.eq_ignore_ascii_case("text-decoration") {
-        return super::style_shorthands::expand_text_decoration_shorthand(value);
-    }
-    if (key.eq_ignore_ascii_case("padding") || key.eq_ignore_ascii_case("margin"))
-        && validate_property_value(key, value)
-    {
-        return expand_four_sides_inline(key, value);
-    }
-    if (key.eq_ignore_ascii_case("margin-block") || key.eq_ignore_ascii_case("margin-inline"))
-        && validate_property_value(key, value)
-    {
-        return expand_logical_pair_inline(key, value);
-    }
-    if (key.eq_ignore_ascii_case("grid-row") || key.eq_ignore_ascii_case("grid-column"))
-        && validate_property_value(key, value)
-    {
-        return expand_grid_placement_inline(key, value);
-    }
-    if (key.eq_ignore_ascii_case("place-items")
-        || key.eq_ignore_ascii_case("place-content")
-        || key.eq_ignore_ascii_case("place-self"))
-        && validate_property_value(key, value)
-    {
-        return expand_place_pair(key, value).map(|pairs| pairs.to_vec());
-    }
-    None
 }
 
 fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {

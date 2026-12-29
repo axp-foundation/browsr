@@ -3,21 +3,24 @@
 use std::borrow::Cow;
 
 pub(super) fn is_inline_color_prop(key: &str) -> bool {
-    key.eq_ignore_ascii_case("color")
-        || key.eq_ignore_ascii_case("background-color")
-        || key.eq_ignore_ascii_case("border-top-color")
-        || key.eq_ignore_ascii_case("border-right-color")
-        || key.eq_ignore_ascii_case("border-bottom-color")
-        || key.eq_ignore_ascii_case("border-left-color")
-        || key.eq_ignore_ascii_case("border-block-start-color")
-        || key.eq_ignore_ascii_case("border-block-end-color")
-        || key.eq_ignore_ascii_case("border-inline-start-color")
-        || key.eq_ignore_ascii_case("border-inline-end-color")
-        || key.eq_ignore_ascii_case("outline-color")
-        || key.eq_ignore_ascii_case("text-decoration-color")
-        || key.eq_ignore_ascii_case("caret-color")
-        || key.eq_ignore_ascii_case("accent-color")
-        || key.eq_ignore_ascii_case("column-rule-color")
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "color"
+            | "background-color"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "border-block-start-color"
+            | "border-block-end-color"
+            | "border-inline-start-color"
+            | "border-inline-end-color"
+            | "outline-color"
+            | "text-decoration-color"
+            | "caret-color"
+            | "accent-color"
+            | "column-rule-color"
+    )
 }
 
 pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
@@ -27,100 +30,51 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     {
         return Cow::Owned(canon);
     }
-    if key.eq_ignore_ascii_case("-webkit-perspective") {
-        let t = value.trim();
-        if let Ok(n) = t.parse::<f64>()
-            && n.is_finite()
-            && n >= 0.0
-        {
-            return Cow::Owned(format!("{t}px"));
+    let k = key.to_ascii_lowercase();
+    let early = match k.as_str() {
+        "-webkit-perspective" => value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(|_| Cow::Owned(format!("{}px", value.trim()))),
+        "columns" => canonicalize_columns_shorthand(value).map(Cow::Owned),
+        "background-position" => canonicalize_background_position(value).map(Cow::Owned),
+        "word-spacing" => Some(Cow::Owned(canonicalize_width_token(value))),
+        "margin-trim" => canonicalize_margin_trim(value).map(Cow::Borrowed),
+        "text-box" => canonicalize_text_box(value).map(Cow::Owned),
+        "font-variant-east-asian" => canonicalize_east_asian_inline(value).map(Cow::Owned),
+        _ => None,
+    };
+    if let Some(c) = early {
+        return c;
+    }
+    if let Some(c) = crate::css::canonicalize_calc_length(value) {
+        return Cow::Owned(c);
+    }
+    let late = match k.as_str() {
+        "transform" => canonicalize_transform_math(value).map(Cow::Owned),
+        "filter" | "backdrop-filter" => {
+            crate::css::canonicalize_filter_value(value).map(Cow::Owned)
         }
-    }
-    if key.eq_ignore_ascii_case("columns")
-        && let Some(c) = canonicalize_columns_shorthand(value)
-    {
-        return Cow::Owned(c);
-    }
-    if key.eq_ignore_ascii_case("background-position")
-        && let Some(c) = canonicalize_background_position(value)
-    {
-        return Cow::Owned(c);
-    }
-    if key.eq_ignore_ascii_case("word-spacing") {
-        return Cow::Owned(canonicalize_width_token(value));
-    }
-    if key.eq_ignore_ascii_case("margin-trim")
-        && let Some(c) = canonicalize_margin_trim(value)
-    {
-        return Cow::Borrowed(c);
-    }
-    if key.eq_ignore_ascii_case("text-box")
-        && let Some(c) = canonicalize_text_box(value)
-    {
-        return Cow::Owned(c);
-    }
-    if key.eq_ignore_ascii_case("font-variant-east-asian")
-        && let Some(c) = canonicalize_east_asian_inline(value)
-    {
-        return Cow::Owned(c);
-    }
-    if let Some(canon) = crate::css::canonicalize_calc_length(value) {
-        return Cow::Owned(canon);
-    }
-    if key.eq_ignore_ascii_case("transform")
-        && let Some(canon) = canonicalize_transform_math(value)
-    {
-        return Cow::Owned(canon);
-    }
-    if let Some(canon) = canonicalize_logical_border_prop(key, value) {
-        return Cow::Owned(canon);
-    }
-    if (key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter"))
-        && let Some(canon) = crate::css::canonicalize_filter_value(value)
-    {
-        return Cow::Owned(canon);
-    }
-    if key.eq_ignore_ascii_case("display")
-        && let Some(canon) = crate::css::normalize_display_value(value)
-    {
-        return Cow::Borrowed(canon);
-    }
-    if key.eq_ignore_ascii_case("font-palette")
-        && let Some(canon) = crate::css::canonicalize_palette_mix(value)
-    {
-        return Cow::Owned(canon);
-    }
-    if key.eq_ignore_ascii_case("counter-increment")
-        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 1)
-    {
-        return Cow::Owned(canon);
-    }
-    if (key.eq_ignore_ascii_case("counter-reset") || key.eq_ignore_ascii_case("counter-set"))
-        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 0)
-    {
-        return Cow::Owned(canon);
-    }
-    let is_image_prop = key.eq_ignore_ascii_case("background-image")
-        || key.eq_ignore_ascii_case("content")
-        || key.eq_ignore_ascii_case("border-image-source")
-        || key.eq_ignore_ascii_case("list-style-image")
-        || key.eq_ignore_ascii_case("mask-image");
-    let is_cursor = key.eq_ignore_ascii_case("cursor");
-    if is_cursor && let Some(c) = super::style_shorthands::canonicalize_cursor_value(value) {
-        return Cow::Owned(c);
-    }
-    if is_image_prop {
-        if let Some(canon) = crate::css::canonicalize_image_set(value, true) {
-            return Cow::Owned(canon);
+        "display" => crate::css::normalize_display_value(value).map(Cow::Borrowed),
+        "font-palette" => crate::css::canonicalize_palette_mix(value).map(Cow::Owned),
+        "counter-increment" => crate::css::canonicalize_counter_ops(value, 1).map(Cow::Owned),
+        "counter-reset" | "counter-set" => {
+            crate::css::canonicalize_counter_ops(value, 0).map(Cow::Owned)
         }
-        if let Some(canon) = crate::css::canonicalize_gradient(value) {
-            return Cow::Owned(canon);
-        }
-    }
-    if let Some(canon) = super::style_shorthands::canonicalize_decimal_token(key, value) {
-        return Cow::Owned(canon);
-    }
-    Cow::Owned(value.to_owned())
+        "cursor" => super::style_shorthands::canonicalize_cursor_value(value).map(Cow::Owned),
+        "background-image"
+        | "content"
+        | "border-image-source"
+        | "list-style-image"
+        | "mask-image" => crate::css::canonicalize_image_set(value, true)
+            .or_else(|| crate::css::canonicalize_gradient(value))
+            .map(Cow::Owned),
+        _ => canonicalize_logical_border_prop(&k, value).map(Cow::Owned),
+    };
+    late.or_else(|| super::style_shorthands::canonicalize_decimal_token(key, value).map(Cow::Owned))
+        .unwrap_or_else(|| Cow::Owned(value.to_owned()))
 }
 
 use super::style_shorthands::split_top_level_ws_items as split_top_level_ws;
@@ -177,18 +131,16 @@ fn canonicalize_columns_shorthand(value: &str) -> Option<String> {
     Some(out)
 }
 
-fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
-    let k = key.to_ascii_lowercase();
-    match k.as_str() {
+fn canonicalize_logical_border_prop(k: &str, value: &str) -> Option<String> {
+    match k {
         "border-block-color" | "border-inline-color" => {
             let toks = split_top_level_ws(value.trim());
             match toks.as_slice() {
                 [a] => crate::css::canonicalize_inline_color(a),
-                [a, b] => {
-                    let ca = crate::css::canonicalize_inline_color(a)?;
-                    let cb = crate::css::canonicalize_inline_color(b)?;
-                    Some(collapse_pair(&ca, &cb))
-                }
+                [a, b] => Some(collapse_pair(
+                    &crate::css::canonicalize_inline_color(a)?,
+                    &crate::css::canonicalize_inline_color(b)?,
+                )),
                 _ => None,
             }
         }
@@ -207,14 +159,35 @@ fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
             let toks = split_top_level_ws(value.trim());
             match toks.as_slice() {
                 [a] => Some(canonicalize_width_token(a)),
-                [a, b] => {
-                    let ca = canonicalize_width_token(a);
-                    let cb = canonicalize_width_token(b);
-                    Some(collapse_pair(&ca, &cb))
-                }
+                [a, b] => Some(collapse_pair(
+                    &canonicalize_width_token(a),
+                    &canonicalize_width_token(b),
+                )),
                 _ => None,
             }
         }
+        "inset" => {
+            let toks = split_top_level_ws(value.trim());
+            let [t, r, b, l] = match toks.as_slice() {
+                [a] => [*a, *a, *a, *a],
+                [v, h] => [*v, *h, *v, *h],
+                [t, h, b] => [*t, *h, *b, *h],
+                [t, r, b, l] => [*t, *r, *b, *l],
+                _ => return None,
+            };
+            Some(format_four_sides_shortest(
+                &canonicalize_width_token(t),
+                &canonicalize_width_token(r),
+                &canonicalize_width_token(b),
+                &canonicalize_width_token(l),
+            ))
+        }
+        "border-inline"
+        | "border-inline-start"
+        | "border-inline-end"
+        | "border-block"
+        | "border-block-start"
+        | "border-block-end" => canonicalize_border_shorthand(value),
         "border-block-start-width"
         | "border-block-end-width"
         | "border-inline-start-width"
@@ -225,6 +198,53 @@ fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
         | "inset-inline-end" => Some(canonicalize_width_token(value)),
         _ => None,
     }
+}
+
+fn canonicalize_border_shorthand(value: &str) -> Option<String> {
+    let toks = split_top_level_ws(value.trim());
+    if toks.is_empty() || toks.len() > 3 {
+        return None;
+    }
+    let (mut width, mut style, mut color) = (None::<String>, None::<String>, None::<String>);
+    for tok in toks {
+        let lower = tok.to_ascii_lowercase();
+        let is_style = matches!(
+            lower.as_str(),
+            "none"
+                | "hidden"
+                | "dotted"
+                | "dashed"
+                | "solid"
+                | "double"
+                | "groove"
+                | "ridge"
+                | "inset"
+                | "outset"
+        );
+        if style.is_none() && is_style {
+            style = Some(lower);
+        } else if color.is_none()
+            && let Some(c) = crate::css::canonicalize_inline_color(tok)
+        {
+            color = Some(c);
+        } else if width.is_none() {
+            width = Some(canonicalize_width_token(tok));
+        } else {
+            return None;
+        }
+    }
+    let out: Vec<String> = [width, style, color].into_iter().flatten().collect();
+    (!out.is_empty()).then(|| out.join(" "))
+}
+
+pub(super) fn expand_list_style_inline(value: &str) -> Option<Vec<(&'static str, String)>> {
+    let ls = crate::css::ParsedListStyle::parse(value)?;
+    let img = crate::css::format_single_background_image_with_scheme(&ls.image, false);
+    Some(vec![
+        ("list-style-type", ls.list_type.to_css()),
+        ("list-style-position", ls.position.as_str().to_owned()),
+        ("list-style-image", img),
+    ])
 }
 
 fn canonicalize_width_token(tok: &str) -> String {
@@ -328,30 +348,25 @@ fn canonicalize_transform_math(value: &str) -> Option<String> {
     let mut changed = false;
     let mut start = 0usize;
     let mut depth = 0usize;
+    let mut push_arg = |arg: &str| match crate::css::canonicalize_calc_length(arg) {
+        Some(c) => {
+            parts.push(c);
+            changed = true;
+        }
+        None => parts.push(arg.to_owned()),
+    };
     for (i, ch) in inner.char_indices() {
         match ch {
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                let arg = inner[start..i].trim();
-                if let Some(c) = crate::css::canonicalize_calc_length(arg) {
-                    parts.push(c);
-                    changed = true;
-                } else {
-                    parts.push(arg.to_owned());
-                }
+                push_arg(inner[start..i].trim());
                 start = i + 1;
             }
             _ => {}
         }
     }
-    let last = inner[start..].trim();
-    if let Some(c) = crate::css::canonicalize_calc_length(last) {
-        parts.push(c);
-        changed = true;
-    } else {
-        parts.push(last.to_owned());
-    }
+    push_arg(inner[start..].trim());
     changed.then(|| format!("{}({})", trimmed[..open].trim(), parts.join(", ")))
 }
 
@@ -442,31 +457,27 @@ fn canonicalize_east_asian_inline(value: &str) -> Option<String> {
 }
 
 pub(super) fn four_sides_longhands(shorthand: &str) -> Option<[&'static str; 4]> {
-    if shorthand.eq_ignore_ascii_case("padding") {
-        Some([
+    match shorthand.to_ascii_lowercase().as_str() {
+        "padding" => Some([
             "padding-top",
             "padding-right",
             "padding-bottom",
             "padding-left",
-        ])
-    } else if shorthand.eq_ignore_ascii_case("margin") {
-        Some(["margin-top", "margin-right", "margin-bottom", "margin-left"])
-    } else if shorthand.eq_ignore_ascii_case("border-color") {
-        Some([
+        ]),
+        "margin" => Some(["margin-top", "margin-right", "margin-bottom", "margin-left"]),
+        "border-color" => Some([
             "border-top-color",
             "border-right-color",
             "border-bottom-color",
             "border-left-color",
-        ])
-    } else if shorthand.eq_ignore_ascii_case("border-width") {
-        Some([
+        ]),
+        "border-width" => Some([
             "border-top-width",
             "border-right-width",
             "border-bottom-width",
             "border-left-width",
-        ])
-    } else {
-        None
+        ]),
+        _ => None,
     }
 }
 
@@ -632,20 +643,16 @@ fn canonicalize_background_position(value: &str) -> Option<String> {
 }
 
 pub(super) fn logical_pair_longhands(shorthand: &str) -> Option<(&'static str, &'static str)> {
-    if shorthand.eq_ignore_ascii_case("margin-block") {
-        Some(("margin-block-start", "margin-block-end"))
-    } else if shorthand.eq_ignore_ascii_case("margin-inline") {
-        Some(("margin-inline-start", "margin-inline-end"))
-    } else if shorthand.eq_ignore_ascii_case("border-inline-color") {
-        Some(("border-inline-start-color", "border-inline-end-color"))
-    } else if shorthand.eq_ignore_ascii_case("border-block-color") {
-        Some(("border-block-start-color", "border-block-end-color"))
-    } else if shorthand.eq_ignore_ascii_case("border-inline-width") {
-        Some(("border-inline-start-width", "border-inline-end-width"))
-    } else if shorthand.eq_ignore_ascii_case("border-block-width") {
-        Some(("border-block-start-width", "border-block-end-width"))
-    } else {
-        None
+    match shorthand.to_ascii_lowercase().as_str() {
+        "margin-block" => Some(("margin-block-start", "margin-block-end")),
+        "margin-inline" => Some(("margin-inline-start", "margin-inline-end")),
+        "padding-block" => Some(("padding-block-start", "padding-block-end")),
+        "padding-inline" => Some(("padding-inline-start", "padding-inline-end")),
+        "border-inline-color" => Some(("border-inline-start-color", "border-inline-end-color")),
+        "border-block-color" => Some(("border-block-start-color", "border-block-end-color")),
+        "border-inline-width" => Some(("border-inline-start-width", "border-inline-end-width")),
+        "border-block-width" => Some(("border-block-start-width", "border-block-end-width")),
+        _ => None,
     }
 }
 
@@ -666,11 +673,15 @@ pub(super) fn expand_logical_pair_inline(
     Some(vec![(start_key, s.to_owned()), (end_key, e.to_owned())])
 }
 
-pub(super) fn get_logical_pair_shorthand(
+type PairExpandFn = fn(&str, &str) -> Option<Vec<(&'static str, String)>>;
+
+fn get_pair_shorthand(
     css: &str,
     key: &str,
     start_name: &str,
     end_name: &str,
+    expand: PairExpandFn,
+    format: fn(&str, &str) -> String,
 ) -> String {
     let (mut start, mut end) = (None::<String>, None::<String>);
     for part in css.split(';').rev() {
@@ -685,10 +696,10 @@ pub(super) fn get_logical_pair_shorthand(
             if !crate::css::validate_property_value(k, v) {
                 continue;
             }
-            if let Some(pairs) = expand_logical_pair_inline(k, v) {
+            if let Some(pairs) = expand(k, v) {
                 let s = start.get_or_insert_with(|| pairs[0].1.clone());
                 let e = end.get_or_insert_with(|| pairs[1].1.clone());
-                return collapse_pair(s, e);
+                return format(s, e);
             }
         } else if start.is_none() && k.eq_ignore_ascii_case(start_name) {
             start = Some(v.to_owned());
@@ -696,10 +707,26 @@ pub(super) fn get_logical_pair_shorthand(
             end = Some(v.to_owned());
         }
         if let (Some(s), Some(e)) = (&start, &end) {
-            return collapse_pair(s, e);
+            return format(s, e);
         }
     }
     String::new()
+}
+
+pub(super) fn get_logical_pair_shorthand(
+    css: &str,
+    key: &str,
+    start_name: &str,
+    end_name: &str,
+) -> String {
+    get_pair_shorthand(
+        css,
+        key,
+        start_name,
+        end_name,
+        expand_logical_pair_inline,
+        collapse_pair,
+    )
 }
 
 pub(super) fn get_column_rule_shorthand(css: &str) -> String {
@@ -715,17 +742,13 @@ pub(super) fn get_column_rule_shorthand(css: &str) -> String {
         if k.eq_ignore_ascii_case("column-rule") {
             if let Some(pairs) = crate::css::expand_column_rule_shorthand(v) {
                 for (lh, lv) in pairs {
-                    match lh {
-                        "column-rule-width" => {
-                            width.get_or_insert(lv);
-                        }
-                        "column-rule-style" => {
-                            style.get_or_insert(lv);
-                        }
-                        "column-rule-color" => {
-                            color.get_or_insert(lv);
-                        }
-                        _ => {}
+                    if let Some(slot) = match lh {
+                        "column-rule-width" => Some(&mut width),
+                        "column-rule-style" => Some(&mut style),
+                        "column-rule-color" => Some(&mut color),
+                        _ => None,
+                    } {
+                        slot.get_or_insert(lv);
                     }
                 }
             }
@@ -766,34 +789,14 @@ pub(super) fn get_grid_placement_shorthand(
     start_name: &str,
     end_name: &str,
 ) -> String {
-    let (mut start, mut end) = (None::<String>, None::<String>);
-    for part in css.split(';').rev() {
-        let Some((k, v)) = part.trim().split_once(':') else {
-            continue;
-        };
-        let (k, v) = (k.trim(), v.trim());
-        if k.is_empty() || v.is_empty() {
-            continue;
-        }
-        if k.eq_ignore_ascii_case(key) {
-            if !crate::css::validate_property_value(k, v) {
-                continue;
-            }
-            if let Some(pairs) = expand_grid_placement_inline(k, v) {
-                let s = start.get_or_insert_with(|| pairs[0].1.clone());
-                let e = end.get_or_insert_with(|| pairs[1].1.clone());
-                return format_grid_placement_shortest(s, e);
-            }
-        } else if start.is_none() && k.eq_ignore_ascii_case(start_name) {
-            start = Some(v.to_owned());
-        } else if end.is_none() && k.eq_ignore_ascii_case(end_name) {
-            end = Some(v.to_owned());
-        }
-        if let (Some(s), Some(e)) = (&start, &end) {
-            return format_grid_placement_shortest(s, e);
-        }
-    }
-    String::new()
+    get_pair_shorthand(
+        css,
+        key,
+        start_name,
+        end_name,
+        expand_grid_placement_inline,
+        format_grid_placement_shortest,
+    )
 }
 
 #[cfg(test)]
@@ -1030,6 +1033,75 @@ mod tests {
                 four_sides_longhands("border-width").unwrap()
             ),
             ""
+        );
+    }
+
+    #[test]
+    fn expands_list_style_shorthand_inline() {
+        assert_eq!(
+            expand_list_style_inline("square url(\"https://127.0.0.1/\") inside"),
+            Some(vec![
+                ("list-style-type", "square".to_owned()),
+                ("list-style-position", "inside".to_owned()),
+                ("list-style-image", "url(\"https://127.0.0.1/\")".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn canonicalizes_inset_and_border_inline_shorthands() {
+        for (prop, input, expected) in [
+            ("inset", "auto auto", "auto"),
+            ("inset", "auto auto auto", "auto"),
+            ("inset", "auto auto auto auto", "auto"),
+            (
+                "inset",
+                "10px calc(10px - 0.5em) -30px",
+                "10px calc(-0.5em + 10px) -30px",
+            ),
+            (
+                "border-inline-start",
+                "green double thin",
+                "thin double green",
+            ),
+            (
+                "border-inline-end",
+                "calc(10px - 0.5em) dotted red",
+                "calc(-0.5em + 10px) dotted red",
+            ),
+        ] {
+            assert_eq!(
+                canonicalize_inline_value(prop, input),
+                expected,
+                "{prop}: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn expands_and_reconstructs_padding_logical_pairs() {
+        assert_eq!(
+            expand_logical_pair_inline("padding-inline", "1px"),
+            Some(vec![
+                ("padding-inline-start", "1px".to_owned()),
+                ("padding-inline-end", "1px".to_owned()),
+            ])
+        );
+        assert_eq!(
+            expand_logical_pair_inline("padding-block", "1px 2px"),
+            Some(vec![
+                ("padding-block-start", "1px".to_owned()),
+                ("padding-block-end", "2px".to_owned()),
+            ])
+        );
+        assert_eq!(
+            get_logical_pair_shorthand(
+                "padding-inline-start: 1px; padding-inline-end: 1px",
+                "padding-inline",
+                "padding-inline-start",
+                "padding-inline-end"
+            ),
+            "1px"
         );
     }
 }
