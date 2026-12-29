@@ -84,13 +84,18 @@ const MAX_FILTERS: usize = 16;
 const MAX_CLIP_POINTS: usize = 256;
 
 /// Parse CSS `clip-path` basic shape functions (`none`, `inset`, `circle`, `ellipse`, `polygon`).
+/// Accepts an optional trailing default `border-box` geometry box, which is omitted in serialization.
 #[must_use]
 pub fn parse_clip_path(value: &str) -> Option<ClipPath> {
     let trimmed = value.trim();
     if trimmed.eq_ignore_ascii_case("none") {
         return Some(ClipPath::None);
     }
-    let (name, inner) = split_css_function(trimmed)?;
+    let (shape, box_kw) = super::keyframes_interp_ext::split_clip_path_box(trimmed);
+    if box_kw.is_some_and(|b| !b.eq_ignore_ascii_case("border-box")) {
+        return None;
+    }
+    let (name, inner) = split_css_function(shape)?;
     match name.to_ascii_lowercase().as_str() {
         "inset" => parse_clip_inset(inner),
         "circle" => parse_clip_circle(inner),
@@ -576,5 +581,19 @@ mod tests {
             filters.as_deref(),
             Some([CssFilter::DropShadow(_)])
         ));
+    }
+
+    #[test]
+    fn parse_clip_path_accepts_default_border_box_only() {
+        let parsed = parse_clip_path("circle(10px) border-box").expect("border-box circle");
+        assert_eq!(
+            super::super::background_props_fmt::format_clip_path(&parsed),
+            "circle(10px at 50% 50%)"
+        );
+        let upper = parse_clip_path("circle(10px) BORDER-BOX").expect("case-insensitive box");
+        assert_eq!(upper, parsed);
+        assert!(parse_clip_path("circle(30px) content-box").is_none());
+        assert!(parse_clip_path("circle(10px) margin-box").is_none());
+        assert!(parse_clip_path("circle(10px) bogus").is_none());
     }
 }
