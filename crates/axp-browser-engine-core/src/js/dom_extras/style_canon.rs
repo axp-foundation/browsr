@@ -451,6 +451,20 @@ pub(super) fn four_sides_longhands(shorthand: &str) -> Option<[&'static str; 4]>
         ])
     } else if shorthand.eq_ignore_ascii_case("margin") {
         Some(["margin-top", "margin-right", "margin-bottom", "margin-left"])
+    } else if shorthand.eq_ignore_ascii_case("border-color") {
+        Some([
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ])
+    } else if shorthand.eq_ignore_ascii_case("border-width") {
+        Some([
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ])
     } else {
         None
     }
@@ -619,6 +633,14 @@ pub(super) fn logical_pair_longhands(shorthand: &str) -> Option<(&'static str, &
         Some(("margin-block-start", "margin-block-end"))
     } else if shorthand.eq_ignore_ascii_case("margin-inline") {
         Some(("margin-inline-start", "margin-inline-end"))
+    } else if shorthand.eq_ignore_ascii_case("border-inline-color") {
+        Some(("border-inline-start-color", "border-inline-end-color"))
+    } else if shorthand.eq_ignore_ascii_case("border-block-color") {
+        Some(("border-block-start-color", "border-block-end-color"))
+    } else if shorthand.eq_ignore_ascii_case("border-inline-width") {
+        Some(("border-inline-start-width", "border-inline-end-width"))
+    } else if shorthand.eq_ignore_ascii_case("border-block-width") {
+        Some(("border-block-start-width", "border-block-end-width"))
     } else {
         None
     }
