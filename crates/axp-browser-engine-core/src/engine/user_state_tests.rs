@@ -162,3 +162,60 @@ fn a_button_grows_with_its_label() {
     );
     assert!(width(&mut page) > before + 40.0);
 }
+
+#[test]
+fn a_textarea_scrolls_its_text_and_shows_the_caret() {
+    let mut page = Page::open(
+        "<textarea id=t style='width:200px;height:60px;padding:0;border:0;display:block;\
+         font:16px/20px sans-serif'></textarea><script>window.scrolls = 0;
+         t.addEventListener('scroll', () => window.scrolls++);
+         t.value = Array.from({length: 10}, (_, i) => 'line ' + i).join('\\n');</script>",
+    );
+    let state = "t.scrollTop + '/' + t.scrollHeight + '/' + t.clientHeight";
+    assert_eq!(page.value(state), "0/200/60");
+    page.send(WireInputEvent::PointerMove { x: 20, y: 40 });
+    page.send(WireInputEvent::Wheel { dx: 0.0, dy: 50.0 });
+    assert_eq!(page.value(state), "50/200/60");
+    page.run_tasks();
+    assert_eq!(page.value("window.scrolls"), "1");
+    // A click hits the line that the user sees there: line 3 starts at 60 of the text.
+    page.click(1, 35);
+    assert_eq!(page.value("t.selectionStart"), "21");
+    page.press("ArrowUp");
+    assert_eq!(page.value(state), "40/200/60");
+    page.press("PageDown");
+    page.press("PageDown");
+    assert_eq!(page.value("t.selectionStart"), "42");
+    assert_eq!(page.value(state), "80/200/60");
+    page.press("Enter");
+    page.send(WireInputEvent::TextInput {
+        text: "x".to_owned(),
+    });
+    assert_eq!(page.value(state), "100/220/60");
+    // A script empties the field, so nothing scrolls.
+    assert_eq!(page.value("(t.value = '', 0)"), "0");
+    assert_eq!(page.value(state), "0/60/60");
+}
+
+#[test]
+fn a_textarea_grows_with_its_text_when_a_script_asks_for_it() {
+    let mut page = Page::open(
+        "<textarea id=t rows=1 style='width:100px;padding:5px;border:0;display:block;\
+         overflow:hidden;font:16px/20px sans-serif'></textarea><script>
+         t.addEventListener('input', () => {
+             t.style.height = 'auto'; t.style.height = (t.scrollHeight - 10) + 'px'; });</script>",
+    );
+    page.click(20, 35);
+    for (typed, height) in [("a", "30"), ("\n", "50"), ("wide words that wrap", "70")] {
+        let text = typed.to_owned();
+        if typed == "\n" {
+            page.press("Enter");
+        } else {
+            page.send(WireInputEvent::TextInput { text });
+        }
+        assert_eq!(
+            page.value("t.offsetHeight + '/' + t.scrollTop"),
+            format!("{height}/0")
+        );
+    }
+}

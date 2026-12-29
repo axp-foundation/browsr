@@ -13,6 +13,9 @@ use crate::text_shaping::TextDirection;
 /// Width of the rendered text caret in CSS pixels (scaled by device scale).
 pub(super) const CARET_WIDTH_PX: f64 = 1.5;
 
+/// Part of the field that a page key moves the caret by.
+const PAGE_PART: f64 = 0.875;
+
 /// Single laid-out line inside a text `<input>` or `<textarea>`.
 #[derive(Debug, Clone)]
 pub(super) struct FieldLine {
@@ -33,6 +36,8 @@ pub(super) struct FieldLine {
 /// Complete layout geometry for a text `<input>` or `<textarea>` shared by painting and hit testing.
 pub(super) struct FieldGeometry<'a, 'f> {
     pub(super) text_rect: KRect,
+    /// What shows the text. A `<textarea>` scrolls its padding too.
+    pub(super) clip_rect: KRect,
     pub(super) caret_rect: KRect,
     pub(super) selection_rects: Vec<KRect>,
     pub(super) scroll_x: f64,
@@ -66,6 +71,10 @@ pub(crate) enum LineMove {
     Start,
     /// To the end of the line.
     End,
+    /// Up by what the field shows.
+    PageUp,
+    /// Down by what the field shows.
+    PageDown,
 }
 
 /// Return `true` when `slot` is a text-editable `<input>` or `<textarea>` that supports caret/selection.
@@ -163,8 +172,7 @@ pub(super) fn field_text_rect(
 
 /// Return whether long lines of a `<textarea>` continue on the next line.
 fn wraps_lines(field: FieldBox<'_>) -> bool {
-    let is_off = |wrap: &str| wrap.trim().eq_ignore_ascii_case("off");
-    !field.slot.attr("wrap").is_some_and(is_off)
+    !crate::layout::has_wrap_off(field.slot)
         && !field
             .style
             .is_some_and(|st| matches!(st.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap))
@@ -227,6 +235,11 @@ pub(super) fn compute_field_geometry<'a, 'f>(
 
     let mut geometry = FieldGeometry {
         text_rect,
+        clip_rect: if is_multiline {
+            padding_box(field, text_rect)
+        } else {
+            text_rect
+        },
         caret_rect: KRect::ZERO,
         selection_rects: Vec::new(),
         scroll_x: 0.0,
@@ -260,22 +273,37 @@ pub(super) fn compute_field_geometry<'a, 'f>(
     if !is_placeholder && start < end {
         geometry.selection_rects = geometry.rects_between(start, end);
     }
-    // A field that nobody touched shows the start of its text.
-    if slot.selection.is_some() {
+    if is_multiline {
+        let (left, down) = field.dom.element_scroll(slot.slot_index);
+        let at = (
+            f64::from(left) * f64::from(scale),
+            f64::from(down) * f64::from(scale),
+        );
+        (geometry.scroll_x, geometry.scroll_y) = geometry.clamp_scroll(at, is_wrapped);
+    } else if slot.selection.is_some() {
+        // A field that nobody touched shows the start of its text.
         let caret = geometry.caret_rect;
-        if is_multiline {
-            let (from, to) = if line_height <= text_rect.height() {
-                (line_y, line_y + line_height)
-            } else {
-                (caret.y0, caret.y1)
-            };
-            geometry.scroll_y = compute_axis_scroll(from, to, text_rect.y0, text_rect.y1);
-        }
-        if !is_wrapped {
-            geometry.scroll_x = compute_axis_scroll(caret.x0, caret.x1, text_rect.x0, text_rect.x1);
-        }
+        geometry.scroll_x = compute_axis_scroll(caret.x0, caret.x1, text_rect.x0, text_rect.x1);
     }
     geometry
+}
+
+/// Return the part of the field inside its borders.
+fn padding_box(field: FieldBox<'_>, text_rect: KRect) -> KRect {
+    let Some(style) = field.style else {
+        return text_rect;
+    };
+    let [top, right, bottom, left] = style
+        .border_sides
+        .used_widths()
+        .map(|width| f64::from(width.max(0.0) * field.scale));
+    let rect = field.rect;
+    KRect::new(
+        rect.x0 + left,
+        rect.y0 + top,
+        (rect.x1 - right).max(rect.x0 + left),
+        (rect.y1 - bottom).max(rect.y0 + top),
+    )
 }
 
 /// Put each of `ranges` of `text` on its own line below `top`.
@@ -307,6 +335,24 @@ fn place_lines(
 }
 
 impl FieldGeometry<'_, '_> {
+    /// Keep the scroll offset `at` of a `<textarea>` within its text.
+    fn clamp_scroll(&self, at: (f64, f64), is_wrapped: bool) -> (f64, f64) {
+        let height = self.font.line_height * self.lines.len() as f64;
+        let down = (height - self.text_rect.height()).max(0.0);
+        let widest = self.lines.iter().map(|line| line.width).fold(0.0, f64::max);
+        let aside = if is_wrapped {
+            0.0
+        } else {
+            (widest - self.text_rect.width()).max(0.0)
+        };
+        let x = if self.is_rtl {
+            at.0.clamp(-aside, 0.0)
+        } else {
+            at.0.clamp(0.0, aside)
+        };
+        (x, at.1.clamp(0.0, down))
+    }
+
     /// Return each line with text as the field shows it, and where its glyphs stand.
     pub(super) fn shown_lines(&self) -> impl Iterator<Item = (String, KRect)> + '_ {
         let above = 0.5 * (self.font.line_height - self.font.glyph_height);
@@ -319,7 +365,7 @@ impl FieldGeometry<'_, '_> {
                 (self.font.shown(&line.text), rect)
             })
             .filter(move |(_, rect)| {
-                rect.y1 + above >= self.text_rect.y0 && rect.y0 - above <= self.text_rect.y1
+                rect.y1 + above >= self.clip_rect.y0 && rect.y0 - above <= self.clip_rect.y1
             })
     }
 
@@ -430,6 +476,38 @@ pub(crate) fn field_offset_from_point(
     })
 }
 
+/// Return the scroll offset at which the `<textarea>` `field` shows its caret, and the place of
+/// the caret at this offset. A field with one line scrolls by itself.
+#[must_use]
+pub(crate) fn field_caret_view(
+    field: FieldBox<'_>,
+    font: Option<&FontRef<'_>>,
+) -> ((f64, f64), KRect) {
+    let geometry = compute_field_geometry(field, font);
+    let (caret, view) = (geometry.caret_rect, geometry.text_rect);
+    let from = (geometry.scroll_x, geometry.scroll_y);
+    let is_multiline = field
+        .slot
+        .tag()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"));
+    let to = if is_multiline {
+        let above = 0.5 * (geometry.font.line_height - geometry.font.glyph_height);
+        let (top, bottom) = if geometry.font.line_height <= view.height() {
+            (caret.y0 - above, caret.y1 + above)
+        } else {
+            (caret.y0, caret.y1)
+        };
+        let by = (
+            compute_axis_scroll(caret.x0 - from.0, caret.x1 - from.0, view.x0, view.x1),
+            compute_axis_scroll(top - from.1, bottom - from.1, view.y0, view.y1),
+        );
+        geometry.clamp_scroll((from.0 + by.0, from.1 + by.1), wraps_lines(field))
+    } else {
+        from
+    };
+    (to, caret - vello_cpu::kurbo::Vec2::new(to.0, to.1))
+}
+
 /// Return where `step` moves a caret from the UTF-16 offset `from`, and its horizontal place.
 ///
 /// `goal_x` is the place that the step before returned.
@@ -452,10 +530,17 @@ pub(crate) fn field_offset_by_line(
         line.map_or(edge, |line| geometry.offset_in_line(line, x))
     };
     let last = lines.last().map_or(0, |line| line.utf16_end);
+    let page = PAGE_PART * geometry.text_rect.height() / geometry.font.line_height;
+    let page = (page as usize).max(1);
     let line = lines.get(index);
     let offset = match step {
         LineMove::Up => to_line(index.checked_sub(1).and_then(|above| lines.get(above)), 0),
         LineMove::Down => to_line(lines.get(index + 1), last),
+        LineMove::PageUp => to_line(
+            index.checked_sub(page).and_then(|above| lines.get(above)),
+            0,
+        ),
+        LineMove::PageDown => to_line(lines.get(index + page), last),
         LineMove::Start => line.map_or(0, |line| line.utf16_start),
         LineMove::End => line.map_or(0, |line| geometry.last_offset(line)),
     };
@@ -626,10 +711,11 @@ mod tests {
 
         let ta_geom = compute_field_geometry(field_at(&dom, &layout, &styles, ta_s), font.as_ref());
         assert!(ta_geom.lines.len() >= 2, "textarea must wrap long text");
-        assert!(
-            ta_geom.scroll_y > 0.0,
-            "tall textarea must scroll caret into view"
-        );
+        assert_eq!(ta_geom.scroll_y, 0.0);
+        let field = field_at(&dom, &layout, &styles, ta_s);
+        let (to, caret) = field_caret_view(field, font.as_ref());
+        assert!(to.1 > 0.0, "tall textarea must scroll caret into view");
+        assert!(caret.y1 <= ta_geom.text_rect.y1 + 0.01, "{caret:?}");
 
         let scr_geom =
             compute_field_geometry(field_at(&dom, &layout, &styles, scr_s), font.as_ref());

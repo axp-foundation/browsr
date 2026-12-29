@@ -468,6 +468,10 @@ fn apply_ua_element_overrides(tag: &str, style: &mut ComputedStyle) {
             });
             style.min_width = Length::MinContent;
         }
+        "textarea" => {
+            style.overflow_x = Overflow::Auto;
+            style.overflow_y = Overflow::Auto;
+        }
         "meter" | "progress" => {
             style.display = Display::Inline;
             style.display_computed = Some("inline-block".into());

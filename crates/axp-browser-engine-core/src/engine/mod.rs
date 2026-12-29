@@ -30,6 +30,7 @@ mod editor_tests;
 #[cfg(test)]
 mod element_scroll_tests;
 mod fetch_hints;
+mod field_view;
 mod find_in_page;
 mod frame_font;
 mod frame_navigation;

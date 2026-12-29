@@ -15,7 +15,9 @@ use super::custom_props::{CustomPropScope, collect_custom_props};
 use super::keyframes::animation_elapsed_ms;
 use super::parser::parse_declaration_list;
 use super::presentational::apply_presentational_attributes;
-use super::types::{ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, StyleRule};
+use super::types::{
+    ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, Overflow, StyleRule,
+};
 use super::ua_defaults::{is_form_control, ua_default_style_in_dom};
 
 fn init_element_style(
@@ -156,6 +158,16 @@ pub(super) fn compute_element_style_uncached(
     }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
+    if tag == "textarea" {
+        // A text area always scrolls its text.
+        for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
+            *overflow = match *overflow {
+                Overflow::Visible => Overflow::Auto,
+                Overflow::Clip => Overflow::Hidden,
+                other => other,
+            };
+        }
+    }
     super::ua_dialog::lift_top_layer(dom, slot, &mut style);
     if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
         style.text_overflow_ellipsis = true;

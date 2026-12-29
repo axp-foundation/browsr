@@ -37,6 +37,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Scrolling in text areas:** The wheel scrolls a long text, the view follows the caret while you type, and Page Up and Page Down move through it. Pages can read the full height of the text, so message boxes grow while you type.
 - **Text in form fields:** Text areas wrap between words, also the text that a page puts there first, and the arrow, Home, and End keys follow the lines that you see. Fields use the line height, alignment, letter spacing, and repeated spaces of their text, so the caret and clicks match it and tall letters are no longer cut off. Scripts can read the first text of a text area.
 - **Form controls:** Fields and buttons stand on the text line around them and no longer take over its color, weight, or spacing. A submit or reset button without a label shows the standard one, and `<input>` buttons are as wide as their label.
 - **Very large windows:** A page shows in a window of 4K size. Before, a picture of more than 16 MiB did not reach the window. Showing any picture of a page or a video also takes less processor time.

@@ -408,7 +408,7 @@ pub(super) fn paint_form_control_text(
     let geom = compute_field_geometry(field, active_font);
     let is_focused = !is_input_button && resources.focused_slot == Some(b.slot_index);
 
-    ctx.push_clip_rect(&geom.text_rect);
+    ctx.push_clip_rect(&geom.clip_rect);
     if is_focused && !geom.selection_rects.is_empty() {
         let sel_color = resources.selection_bg.unwrap_or(HIGHLIGHT_COLOR);
         if let Some(paint) = color_with_opacity(sel_color, b.opacity) {

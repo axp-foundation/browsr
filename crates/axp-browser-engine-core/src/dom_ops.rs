@@ -537,9 +537,14 @@ impl SlabDom {
 
     /// Update the live control value of `slot_index`.
     pub fn set_value(&mut self, slot_index: u32, value: String) -> bool {
-        let is_button = |slot: &NodeSlot| crate::engine::input_button_label(slot).is_some();
-        if self.get(slot_index).is_some_and(is_button) {
-            // The label decides the width of the button.
+        let is_laid_out = |slot: &NodeSlot| {
+            slot.tag()
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"))
+                || crate::engine::input_button_label(slot).is_some()
+        };
+        let changes = |slot: &NodeSlot| slot.value.as_ref() != Some(&value) && is_laid_out(slot);
+        if self.get(slot_index).is_some_and(changes) {
+            // The text decides how far a text area scrolls, and how wide a button is.
             self.mark_style_dirty(slot_index);
         }
         if let Some(slot) = self.get_mut(slot_index) {

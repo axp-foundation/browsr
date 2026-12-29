@@ -20,7 +20,8 @@ pub use backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,
 };
 pub(crate) use field_layout::{
-    FieldBox, LineMove, field_offset_by_line, field_offset_from_point, is_text_field_slot,
+    FieldBox, LineMove, field_caret_view, field_offset_by_line, field_offset_from_point,
+    is_text_field_slot,
 };
 pub(crate) use projection::is_on_screen;
 pub use scaled::render_rgba_with_resources_scaled;

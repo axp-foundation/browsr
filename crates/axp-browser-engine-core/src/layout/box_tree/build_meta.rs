@@ -6,7 +6,7 @@ use crate::images::DecodedImageCache;
 
 use super::tree::{
     BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind, ReplacedMeta, TableCellMeta,
-    TableColSpec, TableSectionKind,
+    TableColSpec, TableSectionKind, TextAreaText,
 };
 
 /// Return `true` when `slot`/`style` represents a table column group (`<colgroup>` or `display: table-column-group`).
@@ -195,9 +195,7 @@ pub(super) fn collect_select_options(
     }
 }
 
-/// Record child text content inside a `<textarea>` box when `slot.value` is not set.
-///
-/// Skipping when `slot.value` is non-empty avoids double-painting with the form-control painter.
+/// Record the text of a `<textarea>` box, which decides how far it scrolls.
 pub(super) fn collect_textarea_text(
     tree: &mut BoxTree,
     box_id: BoxId,
@@ -213,21 +211,14 @@ pub(super) fn collect_textarea_text(
     let Some(root) = dom.get(slot_idx) else {
         return;
     };
-    if root.value.as_deref().is_some_and(|v| !v.is_empty()) {
-        return;
-    }
-    let mut text = String::new();
-    let mut stack: Vec<u32> = root.children.iter().copied().rev().collect();
-    while let Some(cid) = stack.pop() {
-        let Some(node) = dom.get(cid) else {
-            continue;
-        };
-        if let crate::dom::NodeKind::Text(ref s) = node.kind {
-            text.push_str(s);
-        }
-        stack.extend(node.children.iter().copied().rev());
-    }
+    let text = root
+        .value
+        .clone()
+        .unwrap_or_else(|| crate::engine::initial_field_value(dom, slot_idx))
+        .replace("\r\n", "\n");
     if !text.is_empty() {
+        let is_unwrapped = crate::layout::has_wrap_off(root);
+        let text = TextAreaText { text, is_unwrapped };
         tree.textarea_text.insert(box_id.0, text);
     }
 }

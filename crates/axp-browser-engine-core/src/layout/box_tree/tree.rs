@@ -260,6 +260,14 @@ pub struct ReplacedMeta {
     pub text_rows: Option<u32>,
 }
 
+/// Text of a `<textarea>` as the user edits it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TextAreaText {
+    pub(super) text: String,
+    /// Whether `wrap=off` keeps each line on one line.
+    pub(super) is_unwrapped: bool,
+}
+
 /// Minimal HTML-element layout behavior hints kept out of `LayoutBoxNode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum HtmlLayoutHint {
@@ -287,7 +295,7 @@ pub struct BoxTree {
     pub(super) table_sections: HashMap<u32, TableSectionKind>,
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
     pub(super) select_options: HashMap<u32, Vec<String>>,
-    pub(super) textarea_text: HashMap<u32, String>,
+    pub(super) textarea_text: HashMap<u32, TextAreaText>,
     /// Text on the buttons that are `<input>` elements.
     pub(super) button_labels: HashMap<u32, String>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
@@ -389,10 +397,10 @@ impl BoxTree {
         self.select_options.get(&id.0).map(Vec::as_slice)
     }
 
-    /// Return collected child text content for a `<textarea>` box `id`, if any.
+    /// Return the text of the `<textarea>` box `id`, if it has some.
     #[must_use]
-    pub(super) fn textarea_text(&self, id: BoxId) -> Option<&str> {
-        self.textarea_text.get(&id.0).map(String::as_str)
+    pub(super) fn textarea_text(&self, id: BoxId) -> Option<&TextAreaText> {
+        self.textarea_text.get(&id.0)
     }
 
     /// Return the resolved [`ComputedStyle`] for `node`, checking pseudo-element styles first.

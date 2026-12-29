@@ -9,6 +9,7 @@ use skrifa::FontRef;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::css::{ComputedStyle, TextTransform, WhiteSpace, apply_text_transform};
+use crate::dom::NodeSlot;
 use crate::line_break::{BreakOpportunity, find_line_breaks};
 use crate::shaping_metrics::VariableAxisConfig;
 
@@ -19,6 +20,12 @@ use super::text_measure::{
 
 /// Rounding error that does not start a new line.
 const WIDTH_TOLERANCE: f64 = 0.01;
+
+/// Return whether the `<textarea>` `slot` keeps each line on one line with `wrap=off`.
+pub(crate) fn has_wrap_off(slot: &NodeSlot) -> bool {
+    slot.attr("wrap")
+        .is_some_and(|wrap| wrap.trim().eq_ignore_ascii_case("off"))
+}
 
 /// Font and spacing of the text in one field, in scaled pixels.
 pub(crate) struct FieldFont<'a, 'f> {

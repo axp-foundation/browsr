@@ -1,14 +1,16 @@
 //! Replaced element out-of-flow orchestration, `<textarea>` runs, `<button>` layout, and length
 //! limit helpers.
 
-use crate::css::{ComputedStyle, Display, Length, StyleMap, eval_calc};
+use crate::css::{ComputedStyle, Display, Length, StyleMap, WhiteSpace, eval_calc};
+use crate::layout::FieldFont;
+use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, flush_deferred_oof};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, shift_oof_entries};
 use super::replaced_fc::layout_replaced_box;
-use super::tree::{BoxId, BoxTree};
+use super::tree::{BoxId, BoxTree, TextAreaText};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_replaced_with_oof(
@@ -63,49 +65,46 @@ pub(super) fn build_textarea_inline_runs(
     content_w: f32,
     fonts: FontContext<'_>,
 ) -> Vec<crate::layout::tree::InlineRun> {
-    let Some(raw) = tree.textarea_text(box_id) else {
+    let Some(TextAreaText { text, is_unwrapped }) = tree.textarea_text(box_id) else {
         return Vec::new();
     };
     let Some(dom_slot) = tree.get(box_id).and_then(|n| n.dom_slot) else {
         return Vec::new();
     };
-    let axes =
-        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let pad_x = edges.border[3] + edges.padding[3];
-    let pad_y = edges.border[0] + edges.padding[0];
+    let keeps_lines =
+        *is_unwrapped || matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap);
+    let is_rtl = style.direction == Some(TextDirection::Rtl);
+    let view = f64::from(content_w);
+    let left = edges.border[3] + edges.padding[3];
+    let mut y = edges.border[0] + edges.padding[0];
     let mut runs = Vec::new();
-    fonts.with_font(style, raw, |font, font_id| {
-        let lh = crate::layout::text_measure::resolve_line_height_px(
-            font,
-            style.font_size,
-            axes,
-            style.line_height,
-        )
-        .max(style.font_size);
-        let mut y = pad_y;
-        for line in raw.split('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if !line.is_empty() {
-                let expanded = crate::layout::text_measure::normalize_whitespace_cow(
-                    line,
-                    crate::css::WhiteSpace::Pre,
-                    false,
-                );
-                let w = crate::layout::text_measure::measure_line_width_identified(
-                    font,
-                    font_id,
-                    &expanded,
-                    style.font_size,
-                    axes,
-                )
-                .min(content_w.max(0.0));
+    fonts.with_font(style, text, |font, _| {
+        let is_masked = style.webkit_text_security;
+        let font = FieldFont::new(font, Some(style), style.font_size, 1.0, is_masked);
+        let lines = font.lines(text, (!keeps_lines).then_some(view.max(1.0)));
+        let last = lines.len().saturating_sub(1);
+        for (index, line) in lines.into_iter().enumerate() {
+            let line = &text[line];
+            // An empty line at the end scrolls into view too.
+            if !line.is_empty() || index == last {
+                // Spaces at the end of a wrapped line hang over the edge.
+                let width = if keeps_lines {
+                    font.width(line)
+                } else {
+                    font.width(line.trim_end_matches(' ')).min(view)
+                };
+                let x = if is_rtl && width > view {
+                    view - width
+                } else {
+                    style.text_align.resolve_offset_x(view, width, is_rtl)
+                };
                 runs.push(crate::layout::tree::InlineRun {
                     slot_index: dom_slot,
-                    text: expanded.into_owned(),
-                    x: pad_x,
+                    text: font.shown(line),
+                    x: left + x as f32,
                     y,
-                    width: w.max(0.0),
-                    height: lh,
+                    width: width as f32,
+                    height: font.line_height as f32,
                     background: None,
                     color: style.color,
                     font_size: style.font_size,
@@ -116,7 +115,7 @@ pub(super) fn build_textarea_inline_runs(
                     text_decoration: crate::css::TextDecoration::default(),
                 });
             }
-            y += lh;
+            y += font.line_height as f32;
         }
     });
     runs

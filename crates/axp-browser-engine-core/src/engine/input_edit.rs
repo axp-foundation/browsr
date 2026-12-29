@@ -95,6 +95,7 @@ impl InputContext<'_> {
         }
         bump_version(self.frame);
         self.field_event(&target, false, &change);
+        self.show_field_caret(&target);
         self.outcome(true)
     }
 
@@ -316,6 +317,7 @@ impl InputContext<'_> {
         let target = self.focused().filter(|target| self.is_text_field(target))?;
         if self.step_by_line(&target, key, modifiers) {
             bump_version(self.frame);
+            self.show_field_caret(&target);
             return Some(self.outcome(true));
         }
         let peeked = {
@@ -341,6 +343,14 @@ impl InputContext<'_> {
             }
         }
         self.frame.keys.copied_text = pressed.copied_text;
+        // Copying and selecting everything leave the text where it is.
+        let is_shortcut = modifiers.ctrl || modifiers.meta;
+        let stays = pressed.outcome == EditOutcome::Moved
+            && is_shortcut
+            && ["a", "c"].iter().any(|kept| key.eq_ignore_ascii_case(kept));
+        if !stays {
+            self.show_field_caret(&target);
+        }
         Some(self.outcome(true))
     }
 
@@ -353,6 +363,8 @@ impl InputContext<'_> {
             "ArrowDown" => LineMove::Down,
             "Home" => LineMove::Start,
             "End" => LineMove::End,
+            "PageUp" => LineMove::PageUp,
+            "PageDown" => LineMove::PageDown,
             _ => return false,
         };
         if modifiers.ctrl || modifiers.alt || modifiers.meta || !self.is_text_area(target) {
@@ -369,7 +381,7 @@ impl InputContext<'_> {
         self.edit_dom(target, |dom, slot| {
             move_caret(dom, slot, offset, modifiers.shift);
         });
-        let keeps_x = matches!(step, LineMove::Up | LineMove::Down);
+        let keeps_x = !matches!(step, LineMove::Start | LineMove::End);
         self.frame.selecting.field_goal_x = keeps_x.then_some(x);
         true
     }
