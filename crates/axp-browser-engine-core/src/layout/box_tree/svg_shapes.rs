@@ -6,8 +6,12 @@ use axp_browser_proto::{SvgPathSegment, SvgTransform};
 
 use crate::css::{ComputedStyle, StyleMap, Visibility};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
-use crate::layout::tree::{HitLayer, LayoutBox, Rect};
-use crate::svg::{compute_viewbox_transform, parse_svg_path, parse_svg_transform, parse_viewbox};
+use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
+use crate::svg::{
+    SvgClipChild, SvgClipRegion, compile_svg_clip_paths, compute_viewbox_transform,
+    extract_svg_clip_id, parse_svg_path, parse_svg_transform, parse_viewbox,
+    resolve_svg_clip_region,
+};
 
 const MAX_SVG_DEPTH: usize = 64;
 
@@ -151,6 +155,10 @@ pub(super) fn emit_svg_shape_boxes(
         root.attr("preserveaspectratio")
             .or_else(|| root.attr("preserveAspectRatio")),
     );
+    let vb_rect = view_box.map_or((0.0, 0.0, svg_w, svg_h), |vb| {
+        (vb.min_x, vb.min_y, vb.width, vb.height)
+    });
+    let clip_defs = compile_svg_clip_paths(ctx.dom, root, ctx.styles, vb_rect);
     let mut id_map = HashMap::new();
     collect_ids(ctx.dom, root, &mut id_map, 0);
     for &cid in &root.children {
@@ -160,6 +168,7 @@ pub(super) fn emit_svg_shape_boxes(
             svg_slot,
             &vb_transform,
             &id_map,
+            &clip_defs,
             paint_order,
             boxes,
             0,
@@ -188,6 +197,7 @@ fn emit_svg_node(
     parent_slot: u32,
     parent_ctm: &SvgTransform,
     id_map: &HashMap<String, u32>,
+    clip_defs: &HashMap<String, Vec<SvgClipChild>>,
     paint_order: &mut u32,
     boxes: &mut Vec<LayoutBox>,
     depth: usize,
@@ -224,6 +234,7 @@ fn emit_svg_node(
                     slot_idx,
                     &ctm,
                     id_map,
+                    clip_defs,
                     paint_order,
                     boxes,
                     depth + 1,
@@ -242,6 +253,20 @@ fn emit_svg_node(
     if let Some(rect) = acc.to_rect(ctx.origin_x, ctx.origin_y)
         && is_emittable_svg_tag(&lower)
     {
+        let clip_shapes: Option<SvgClipRegion> =
+            extract_svg_clip_id(slot.attr("clip-path"), &style.clip_path)
+                .and_then(|id| clip_defs.get(id))
+                .map(|children| {
+                    let doc_from_user =
+                        SvgTransform::translate(ctx.origin_x, ctx.origin_y).multiply(&ctm);
+                    resolve_svg_clip_region(children, &doc_from_user)
+                });
+        let effects = clip_shapes.map(|cs| {
+            Box::new(BoxPaintEffects {
+                clip_shapes: Some(cs),
+                ..BoxPaintEffects::default()
+            })
+        });
         boxes.push(LayoutBox {
             slot_index: slot_idx,
             slot_generation: slot.generation,
@@ -267,7 +292,7 @@ fn emit_svg_node(
             border_radius: 0.0,
             font_size: style.font_size,
             opacity: style.opacity,
-            effects: None,
+            effects,
         });
         *paint_order = paint_order.saturating_add(1);
     }

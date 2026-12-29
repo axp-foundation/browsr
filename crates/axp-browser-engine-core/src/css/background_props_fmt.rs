@@ -319,6 +319,7 @@ pub fn format_clip_path(clip: &ClipPath) -> String {
                 .collect();
             format!("polygon({rule}{})", pts.join(", "))
         }
+        ClipPath::Url(url) => format!("url({url})"),
     }
 }
 
