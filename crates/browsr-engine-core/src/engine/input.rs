@@ -380,7 +380,8 @@ impl InputContext<'_> {
         } else {
             WirePageAttention::Visible
         };
-        let changed = tree.attention() != WirePageAttention::Hidden && tree.set_attention(next);
+        let changed = tree.attention() != browsr_proto::WirePageAttention::Hidden
+            && tree.set_attention(next.into());
         if changed && self.focused().is_some() {
             bump_version(self.frame);
         }

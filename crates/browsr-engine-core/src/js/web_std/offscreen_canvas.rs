@@ -5,13 +5,14 @@ use std::any::Any;
 use ecmar::EcmaResult;
 use ecmar::{Handle, HostData, JsValue, Vm};
 
-use crate::canvas2d::{Canvas2D, MAX_CANVAS_DIM};
 use crate::js::blob::make_blob_object;
+use crate::js::canvas_bridge::create_canvas2d;
 use crate::js::ecmar_rt::{
     arg, arg_f64, arg_str, define_accessor, define_method, get_prop, get_this_data,
     get_this_data_mut, get_vm_data_mut, js_null, js_num, js_undef, make_dom_exception_obj,
     make_rejected_promise, make_resolved_promise, range_error, set_vm_data, type_error,
 };
+use crate::js::paint_bridge::MAX_CANVAS_DIM;
 
 use super::canvas::{
     build_canvas_ctx_object, ensure_surface_for_key, new_canvas_ctx_handle, with_canvas_by_key_mut,
@@ -239,12 +240,12 @@ fn offscreen_convert_to_blob(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
                 "canvas is tainted by cross-origin data".to_owned(),
             ));
         }
-        surface.to_encoded_bytes(mime, quality).map_err(Into::into)
+        surface.to_encoded_bytes(mime, quality)
     });
     let res = match encoded {
         Some(r) => r,
-        None => match Canvas2D::new(width, height) {
-            Ok(mut tmp) => tmp.to_encoded_bytes(mime, quality).map_err(Into::into),
+        None => match create_canvas2d(width, height) {
+            Ok(mut tmp) => tmp.to_encoded_bytes(mime, quality),
             Err(e) => return Err(range_error(&e.to_string())),
         },
     };

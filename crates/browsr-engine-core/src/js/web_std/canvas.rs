@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::canvas2d::{Canvas2D, MAX_TOTAL_CANVAS_BYTES};
+use crate::js::canvas_bridge::{Canvas2DBackend, create_canvas2d};
 use crate::js::ecmar_rt::{
     StatelessMethodFn, alloc_array, alloc_object, arg, arg_bool, arg_f64, arg_str, define_method,
     define_readonly_prop, define_stateless_accessor, define_stateless_method, get_prop,
@@ -15,6 +15,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::require_live_handle;
 use crate::js::iframe::with_doc_dom;
+use crate::js::paint_bridge::MAX_TOTAL_CANVAS_BYTES;
 
 use super::helpers::read_str_arg;
 use super::path2d::{extract_path2d_commands, push_rect_on_canvas, replay_commands_on_canvas};
@@ -50,7 +51,7 @@ impl HostData for CanvasCtxCache {
 
 #[derive(Default)]
 pub(super) struct CanvasStore {
-    pub(super) surfaces: HashMap<(Option<u32>, u32, u32), Canvas2D>,
+    pub(super) surfaces: HashMap<(Option<u32>, u32, u32), Box<dyn Canvas2DBackend>>,
 }
 
 #[derive(Clone)]
@@ -94,11 +95,11 @@ pub(crate) fn evict_doc_canvas_contexts(vm: &mut Vm, doc_id: u32) {
 pub(super) fn with_surface_mut<R>(
     vm: &mut Vm,
     key: (Option<u32>, u32, u32),
-    f: impl FnOnce(&mut Canvas2D) -> R,
+    f: impl FnOnce(&mut dyn Canvas2DBackend) -> R,
 ) -> Option<R> {
     let store = get_vm_data_mut::<CanvasStore>(vm)?;
     let surface = store.surfaces.get_mut(&key)?;
-    Some(f(surface))
+    Some(f(surface.as_mut()))
 }
 
 /// Snapshot all allocated `<canvas>` 2D and WebGL2 RGBA8 buffers keyed by DOM slot index.
@@ -164,7 +165,7 @@ pub(crate) fn element_get_context(
         if store.surfaces.len() >= MAX_CANVAS_SURFACES {
             return Err(range_error("maximum active canvas surfaces exceeded"));
         }
-        let surface = Canvas2D::new(width, height).map_err(|e| range_error(&e.to_string()))?;
+        let surface = create_canvas2d(width, height).map_err(|e| range_error(&e.to_string()))?;
         let total_bytes = store
             .surfaces
             .values()
@@ -259,8 +260,8 @@ pub(super) fn ensure_surface_for_key(
     if !store.surfaces.contains_key(&key) && store.surfaces.len() >= MAX_CANVAS_SURFACES {
         return Err(range_error("maximum active canvas surfaces exceeded"));
     }
-    let surface = Canvas2D::new(width, height).map_err(|e| range_error(&e.to_string()))?;
-    let existing_bytes = store.surfaces.get(&key).map_or(0usize, Canvas2D::byte_len);
+    let surface = create_canvas2d(width, height).map_err(|e| range_error(&e.to_string()))?;
+    let existing_bytes = store.surfaces.get(&key).map_or(0usize, |s| s.byte_len());
     let total_bytes = store
         .surfaces
         .values()
@@ -361,7 +362,7 @@ fn attach_canvas_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
 pub(super) fn with_canvas_by_key_mut<R>(
     vm: &mut Vm,
     key: (Option<u32>, u32, u32),
-    f: impl FnOnce(&mut Canvas2D) -> EcmaResult<R>,
+    f: impl FnOnce(&mut dyn Canvas2DBackend) -> EcmaResult<R>,
 ) -> EcmaResult<Option<R>> {
     let Some(store) = get_vm_data_mut::<CanvasStore>(vm) else {
         return Ok(None);
@@ -369,13 +370,13 @@ pub(super) fn with_canvas_by_key_mut<R>(
     let Some(canvas) = store.surfaces.get_mut(&key) else {
         return Ok(None);
     };
-    f(canvas).map(Some)
+    f(canvas.as_mut()).map(Some)
 }
 
 pub(super) fn with_canvas_mut<R>(
     vm: &mut Vm,
     this: JsValue,
-    f: impl FnOnce(&mut Canvas2D) -> EcmaResult<R>,
+    f: impl FnOnce(&mut dyn Canvas2DBackend) -> EcmaResult<R>,
 ) -> EcmaResult<R> {
     let handle = get_this_data::<CanvasCtxHandle>(vm, this)
         .ok_or_else(|| type_error("invalid CanvasRenderingContext2D"))?;
@@ -386,7 +387,7 @@ pub(super) fn with_canvas_mut<R>(
 fn with_canvas_void(
     vm: &mut Vm,
     this: JsValue,
-    f: impl FnOnce(&mut Canvas2D),
+    f: impl FnOnce(&mut dyn Canvas2DBackend),
 ) -> EcmaResult<JsValue> {
     with_canvas_mut(vm, this, |c| {
         f(c);
@@ -413,7 +414,7 @@ fn c2d_get_fill_style(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResu
 fn c2d_set_fill_style(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let s = read_paint_style(vm, args, "fillStyle")?;
     with_canvas_void(vm, this, |c| {
-        let _ = c.set_fill_style(&s);
+        c.set_fill_style(&s);
     })
 }
 
@@ -425,7 +426,7 @@ fn c2d_get_stroke_style(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRe
 fn c2d_set_stroke_style(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let s = read_paint_style(vm, args, "strokeStyle")?;
     with_canvas_void(vm, this, |c| {
-        let _ = c.set_stroke_style(&s);
+        c.set_stroke_style(&s);
     })
 }
 
@@ -733,7 +734,7 @@ fn c2d_clear_rect(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
 }
 
 fn c2d_begin_path(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    with_canvas_void(vm, this, Canvas2D::begin_path)
+    with_canvas_void(vm, this, |c| c.begin_path())
 }
 
 fn c2d_move_to(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -753,7 +754,7 @@ fn c2d_line_to(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
 }
 
 fn c2d_close_path(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    with_canvas_void(vm, this, Canvas2D::close_path)
+    with_canvas_void(vm, this, |c| c.close_path())
 }
 
 fn c2d_round_rect(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

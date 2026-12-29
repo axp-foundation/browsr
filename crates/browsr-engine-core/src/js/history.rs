@@ -199,8 +199,7 @@ fn ensure_seeded(vm: &mut Vm) -> EcmaResult<Option<u32>> {
                 .document_base_url_for(state.active_doc)
                 .unwrap_or("/")
                 .to_owned(),
-            is_page
-                .then(|| WireHistoryContext::from((*state.frame_tree.history_context()).clone())),
+            is_page.then(|| (*state.frame_tree.history_context()).clone()),
         )
     })?;
     let doc = DocHistory::seeded(url, context.as_ref());

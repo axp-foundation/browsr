@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
-use crate::frame_tree::EngineFrameTree;
-use crate::images::DecodedImageCache;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::doc_layout_cache::{LayoutResources, SharedLayoutSnapshot};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::element::ElementHandle;
 use crate::js::error::WebApiError;
+use crate::js::frame_tree::EngineFrameTree;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
+use crate::js::paint_bridge::OpaqueImageCache;
 
 /// DOM and storage state moved into and always returned from each JS actor turn.
 #[derive(Debug)]
@@ -27,7 +27,7 @@ pub(crate) struct TurnState {
     pub(crate) layout_resources: LayoutResources,
     pub(crate) shared_layout: Option<SharedLayoutSnapshot>,
     pub(crate) font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
-    pub(crate) images: Option<(u64, Arc<DecodedImageCache>)>,
+    pub(crate) images: Option<(u64, OpaqueImageCache)>,
 }
 
 pub(super) struct TurnReply {

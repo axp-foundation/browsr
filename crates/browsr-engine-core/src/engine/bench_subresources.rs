@@ -51,7 +51,7 @@ pub(super) fn take_turn_state(
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,
-        images: frame.shared_images_snapshot(),
+        images: frame.shared_images_snapshot().map(|(g, c)| (g, c as _)),
     }
 }
 

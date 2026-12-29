@@ -4,7 +4,7 @@ use std::any::Any;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::canvas2d::Canvas2D;
+use crate::js::canvas_bridge::Canvas2DBackend;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_bool, arg_f64, define_stateless_method, get_prop, get_this_data,
     get_this_data_mut, install_host_data_object, js_undef, type_error,
@@ -131,7 +131,10 @@ pub(super) fn extract_path2d_commands(vm: &Vm, val: JsValue) -> Option<Vec<PathC
 }
 
 /// Replay `commands` onto `canvas`'s current path.
-pub(super) fn replay_commands_on_canvas(canvas: &mut Canvas2D, commands: &[PathCommand]) {
+pub(super) fn replay_commands_on_canvas(
+    canvas: &mut dyn Canvas2DBackend,
+    commands: &[PathCommand],
+) {
     canvas.begin_path();
     for cmd in commands {
         match *cmd {
@@ -172,7 +175,13 @@ pub(super) fn replay_commands_on_canvas(canvas: &mut Canvas2D, commands: &[PathC
     }
 }
 
-pub(super) fn push_rect_on_canvas(canvas: &mut Canvas2D, x: f64, y: f64, w: f64, h: f64) {
+pub(super) fn push_rect_on_canvas(
+    canvas: &mut dyn Canvas2DBackend,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) {
     canvas.move_to(x, y);
     canvas.line_to(x + w, y);
     canvas.line_to(x + w, y + h);

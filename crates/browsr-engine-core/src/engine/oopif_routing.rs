@@ -144,7 +144,7 @@ impl CoreRenderer {
             (vp_w, vp_h),
             &referrer,
         );
-        frame_tree.set_attention(attention);
+        frame_tree.set_attention(attention.into());
         let init = run_child_initial_scripts(
             &mut dom,
             local_storage,

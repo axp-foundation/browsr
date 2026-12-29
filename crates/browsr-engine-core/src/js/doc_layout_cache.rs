@@ -222,8 +222,20 @@ pub(crate) fn set_vm_font_faces(vm: &mut Vm, epoch: u64, registry: Arc<FontFaceR
 }
 
 /// Install or refresh the active decoded image cache snapshot on `vm`.
-pub(crate) fn set_vm_images(vm: &mut Vm, epoch: u64, cache: Arc<DecodedImageCache>) {
-    set_vm_data(vm, ActiveImages { epoch, cache });
+pub(crate) fn set_vm_images(
+    vm: &mut Vm,
+    epoch: u64,
+    cache: crate::js::paint_bridge::OpaqueImageCache,
+) {
+    if let Ok(typed) = Arc::downcast::<DecodedImageCache>(cache) {
+        set_vm_data(
+            vm,
+            ActiveImages {
+                epoch,
+                cache: typed,
+            },
+        );
+    }
 }
 
 /// Look up a decoded image in the active cache snapshot installed on `vm`.

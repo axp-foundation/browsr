@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::canvas2d::{Canvas2D, encode_base64};
 use crate::js::blob::make_blob_object;
+use crate::js::canvas_bridge::create_canvas2d;
 use crate::js::ecmar_rt::{
     arg, arg_f64, arg_str, get_vm_data, install_host_data_object, js_null, js_str, js_undef,
     pin_internal_gc_root, range_error, set_vm_data, throw_dom_exception, type_error,
@@ -14,6 +14,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::error::WebApiError;
 use crate::js::iframe::read_doc_dom;
+use crate::js::paint_bridge::encode_base64;
 use crate::js::web_apis::queue_timer_task;
 
 use super::canvas::{
@@ -111,11 +112,11 @@ fn encode_canvas_bytes(
     let key = (handle.doc_id, handle.slot, handle.generation);
     let encoded = with_surface_mut(vm, key, |surface| surface.to_encoded_bytes(mime, quality));
     if let Some(res) = encoded {
-        return res.map_err(|e| map_canvas_export_err(vm, e.into()));
+        return res.map_err(|e| map_canvas_export_err(vm, e));
     }
-    let mut temp = Canvas2D::new(width, height).map_err(|e| range_error(&e.to_string()))?;
+    let mut temp = create_canvas2d(width, height).map_err(|e| range_error(&e.to_string()))?;
     temp.to_encoded_bytes(mime, quality)
-        .map_err(|e| map_canvas_export_err(vm, e.into()))
+        .map_err(|e| map_canvas_export_err(vm, e))
 }
 
 fn check_surface_clean(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<()> {

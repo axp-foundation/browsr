@@ -84,6 +84,7 @@ mod page_files;
 #[cfg(test)]
 mod page_scroll_tests;
 mod page_select;
+mod paint_bridge_impl;
 mod pipeline_state;
 #[cfg(test)]
 mod plan19_async_modules_tests;

@@ -14,7 +14,7 @@ use crate::js::realm_document::DETACHED_DOC_ID;
 /// Minimal HTML document created synchronously for `about:blank` / src-less `<iframe>`s.
 pub(crate) const ABOUT_BLANK_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
 
-pub(crate) use crate::frame_tree::NESTED_DOC_ID_BASE;
+pub(crate) use crate::js::frame_tree::NESTED_DOC_ID_BASE;
 
 /// Isolated DOM tree and metadata for one child `<iframe>`.
 #[derive(Debug, Clone)]

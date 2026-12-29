@@ -505,14 +505,14 @@ impl EngineFrameTree {
     pub(crate) fn set_document_source(
         &mut self,
         frame_id: u64,
-        source: browsr_ipc::WireDocumentSource,
+        source: browsr_proto::WireDocumentSource,
     ) {
         if let Some(node) = self.nodes.get_mut(&frame_id) {
             node.referrer = source.referrer;
             node.referrer_policy = source.referrer_policy;
         }
         self.set_attention(source.window.attention);
-        self.set_window_context(source.window);
+        self.set_window_context(source.window.into());
     }
 
     /// Return the referrer string for `frame_id`, or `""` when unknown.

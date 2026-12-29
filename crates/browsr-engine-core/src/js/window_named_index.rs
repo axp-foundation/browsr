@@ -187,15 +187,24 @@ pub(crate) fn run_dom_hooks_init() {
         init();
         return;
     }
-    crate::attachments::register_forget_animations_hook(crate::css::forget_animations);
-    crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
-        subtree_inserted: |dom, parent, child| dom.note_subtree_inserted_for_named(parent, child),
-        subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
-        children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
-        attr_changed: |dom, slot, is_id, old_val| {
-            dom.note_attr_changed_for_named(slot, is_id, old_val);
-        },
-    });
+    #[cfg(test)]
+    {
+        crate::engine::dom_hooks::ensure_dom_hooks();
+    }
+    #[cfg(not(test))]
+    {
+        crate::attachments::register_forget_animations_hook(crate::css::forget_animations);
+        crate::attachments::register_named_mutation_hooks(crate::attachments::NamedMutationHooks {
+            subtree_inserted: |dom, parent, child| {
+                dom.note_subtree_inserted_for_named(parent, child)
+            },
+            subtree_removed: |dom, parent, child| dom.note_subtree_removed_for_named(parent, child),
+            children_cleared: |dom, parent| dom.note_children_cleared_for_named(parent),
+            attr_changed: |dom, slot, is_id, old_val| {
+                dom.note_attr_changed_for_named(slot, is_id, old_val);
+            },
+        });
+    }
 }
 
 /// Incremental `window` named-property tracker hooks on [`SlabDom`].

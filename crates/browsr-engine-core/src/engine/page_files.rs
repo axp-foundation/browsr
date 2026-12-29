@@ -37,6 +37,8 @@ impl CoreRenderer {
             dispatch_user_event_to_frame(frame, target, event, &self.fetch_cache, storage);
         }
         let part = files.read(&url, offset);
-        Ok(RendererToHost::PageFile { part })
+        Ok(RendererToHost::PageFile {
+            part: part.map(Into::into),
+        })
     }
 }

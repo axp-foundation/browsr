@@ -6,8 +6,7 @@
 use std::sync::Arc;
 
 use browsr_ipc::{
-    RendererToHost, WireCrossProcessMessage, WireHistoryContext, WireWindowContext,
-    WireWindowMessage, is_window_id,
+    RendererToHost, WireCrossProcessMessage, WireWindowContext, WireWindowMessage, is_window_id,
 };
 
 use super::agent_pool::CrossAgentMessage;
@@ -25,7 +24,7 @@ impl EngineFrameTree {
     /// Record how the tab of this page came to be.
     pub(crate) fn set_window_context(&mut self, context: WireWindowContext) {
         self.windows.opened_by_page = context.opened_by_page;
-        self.windows.history = Arc::new(context.history);
+        self.windows.history = Arc::new(context.history.into());
         if !context.name.is_empty() {
             self.set_name(self.root_frame_id, &context.name);
         }
@@ -75,7 +74,7 @@ impl EngineFrameTree {
     }
 
     /// Return the place of this page in the session history of its tab.
-    pub(crate) fn history_context(&self) -> Arc<WireHistoryContext> {
+    pub(crate) fn history_context(&self) -> Arc<browsr_proto::WireHistoryContext> {
         Arc::clone(&self.windows.history)
     }
 

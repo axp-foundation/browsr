@@ -20,7 +20,7 @@ struct KnownAttention {
 
 fn live_attention(vm: &Vm) -> EcmaResult<KnownAttention> {
     with_bridge(vm, |state| KnownAttention {
-        hidden: WirePageAttention::from(state.frame_tree.attention()) == WirePageAttention::Hidden,
+        hidden: state.frame_tree.attention() == WirePageAttention::Hidden,
         window: state.frame_tree.focused_window(),
     })
 }

@@ -22,7 +22,7 @@ pub(super) fn c2d_get_image_data(
     let sw = arg_f64(vm, args, 2).unwrap_or(0.0) as i32;
     let sh = arg_f64(vm, args, 3).unwrap_or(0.0) as i32;
     let img_res = with_canvas_mut(vm, this, |c| Ok(c.get_image_data(sx, sy, sw, sh)))?;
-    let img = match img_res {
+    let (img_w, img_h, img_data) = match img_res {
         Ok(img) => img,
         Err(e) => {
             let msg = e.to_string();
@@ -32,10 +32,10 @@ pub(super) fn c2d_get_image_data(
             return Err(type_error(&msg));
         }
     };
-    let data_arr = alloc_typed_array(vm, TypedArrayKind::Uint8Clamped, img.data)?;
+    let data_arr = alloc_typed_array(vm, TypedArrayKind::Uint8Clamped, img_data)?;
     let obj = alloc_object(vm)?;
-    define_readonly_prop(vm, obj, "width", js_num(f64::from(img.width)))?;
-    define_readonly_prop(vm, obj, "height", js_num(f64::from(img.height)))?;
+    define_readonly_prop(vm, obj, "width", js_num(f64::from(img_w)))?;
+    define_readonly_prop(vm, obj, "height", js_num(f64::from(img_h)))?;
     define_readonly_prop(vm, obj, "data", JsValue::from_handle(data_arr))?;
     Ok(JsValue::from_handle(obj))
 }

@@ -49,7 +49,7 @@ pub(crate) use super::dom_html_insert::{node_append_html, node_prepend_html};
 #[derive(Clone, Copy)]
 pub(crate) struct MainDocumentHandle(pub(crate) Handle);
 
-pub(crate) use crate::frame_tree::origin_from_url_str;
+pub(crate) use crate::js::frame_tree::origin_from_url_str;
 
 #[derive(Default)]
 struct DocumentTimelineCache {

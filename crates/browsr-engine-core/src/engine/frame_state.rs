@@ -370,7 +370,7 @@ pub(super) fn take_frame_turn(
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,
-        images: frame.shared_images_snapshot(),
+        images: frame.shared_images_snapshot().map(|(g, c)| (g, c as _)),
     }
 }
 
@@ -395,7 +395,7 @@ pub(super) fn build_document_state(
     let script_start = std::time::Instant::now();
     let mut initial_tree = EngineFrameTree::new(0, url);
     initial_tree.set_viewport_size(0, page_size);
-    initial_tree.set_document_source(0, source);
+    initial_tree.set_document_source(0, source.into());
     if let Some(name) = preserved_root_name
         && !name.is_empty()
     {

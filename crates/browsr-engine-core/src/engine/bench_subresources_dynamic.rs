@@ -349,7 +349,9 @@ pub(super) fn dispatch_dynamic_image_event_on_agents(
         if let Some(agent) = frame.agent_pool.get_agent_mut(&key) {
             let before_ls = agent.local_storage.clone();
             let mut turn_state = super::agent_routing::take_agent_turn_state(agent, &parent_tree);
-            turn_state.images = shared_images.clone();
+            turn_state.images = shared_images
+                .as_ref()
+                .map(|(epoch, cache)| (*epoch, Arc::clone(cache) as _));
             let (returned, dispatch_res) = agent.actor.dispatch_dom_event(
                 turn_state,
                 slot_idx,

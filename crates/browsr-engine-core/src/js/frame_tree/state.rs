@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use browsr_ipc::{
+use browsr_proto::{
     MAX_PAGE_FILE_PART_BYTES, WireHistoryContext, WirePageAttention, WirePageFilePart,
 };
 

@@ -11,7 +11,6 @@ use ecmar::Realm;
 use super::realm_turn::{drain_queues, run_turn_no_timers, run_turn_with_watchdog};
 use crate::dom::{NodeSlot, SlabDom};
 use crate::dom_readiness::DocumentReadiness;
-use crate::frame_tree::EngineFrameTree;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{
     FarblingSeed, JsLimits, JsRunOutcome, RafMode, StoragePair, WatchdogTimer,
@@ -20,6 +19,7 @@ use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_dom_content_
 use crate::js::dom_constructors::advance_readiness;
 use crate::js::element::ElementHandle;
 use crate::js::error::WebApiError;
+use crate::js::frame_tree::EngineFrameTree;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ImportMapModuleLoader, ModuleFetchResponse, ScriptItem};
 use crate::js::runtime::run_page_script;
@@ -52,7 +52,7 @@ pub struct FrameJsRealm {
     pub(super) pending_frame_tree: Option<EngineFrameTree>,
     pub(super) pending_layout_resources: Option<crate::js::doc_layout_cache::LayoutResources>,
     pub(super) pending_font_faces: Option<(u64, Arc<crate::font_face::FontFaceRegistry>)>,
-    pub(super) pending_images: Option<(u64, Arc<crate::images::DecodedImageCache>)>,
+    pub(super) pending_images: Option<(u64, crate::js::paint_bridge::OpaqueImageCache)>,
     raf_mode: RafMode,
     /// Deterministic `(profile_id, eTLD+1)` noise seed ready for canvas/audio/font farbling consumers.
     farbling_seed: Option<FarblingSeed>,

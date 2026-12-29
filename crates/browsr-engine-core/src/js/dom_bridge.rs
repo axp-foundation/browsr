@@ -9,7 +9,6 @@ use browsr_proto::WireCredentialsMode;
 use ecmar::{EcmaError, EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, SlabDom};
-use crate::frame_tree::EngineFrameTree;
 use crate::js::CrossAgentMessage;
 use crate::js::backend::{JsFetchResponse, JsLimits};
 pub(crate) use crate::js::dom_bridge_doc::{
@@ -25,6 +24,7 @@ use crate::js::ecmar_rt::{
     PromoteOutcome, arg_str, cache_weak_wrapper, cache_wrapper, evict_wrappers, get_cached_wrapper,
     get_vm_data, range_error,
 };
+use crate::js::frame_tree::EngineFrameTree;
 use crate::js::realm_document::DETACHED_DOC_ID;
 
 pub(super) const MAX_CONNECT_HOPS: usize = 65_536;

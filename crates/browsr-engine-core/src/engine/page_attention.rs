@@ -1,6 +1,6 @@
 //! What the user sees of a page, and which of its frames has the focus.
 
-use browsr_ipc::WirePageAttention;
+use browsr_proto::WirePageAttention;
 
 use super::input_context::bump_version;
 use super::renderer::CoreRenderer;
@@ -91,7 +91,7 @@ impl CoreRenderer {
         &mut self,
         frame_id: u64,
         document_epoch: Option<u64>,
-        attention: Option<WirePageAttention>,
+        attention: Option<browsr_ipc::WirePageAttention>,
     ) {
         let frame = self
             .frames
@@ -101,7 +101,7 @@ impl CoreRenderer {
             return;
         };
         let has_caret = frame.focused_slot.is_some() || frame.child_input.focused.is_some();
-        if frame.frame_tree.set_attention(attention) && has_caret {
+        if frame.frame_tree.set_attention(attention.into()) && has_caret {
             // Only a page with the focus shows its caret.
             bump_version(frame);
         }

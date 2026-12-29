@@ -1,6 +1,10 @@
 //! Coordinator-registered hooks and constants decoupling WebAPI bindings from `browsr-engine-paint`.
 
-use std::sync::OnceLock;
+use std::any::Any;
+use std::sync::{Arc, OnceLock};
+
+/// Type-erased decoded image cache handle passed across the WebAPI boundary.
+pub(crate) type OpaqueImageCache = Arc<dyn Any + Send + Sync>;
 
 /// Maximum permitted dimension (width or height) for a 2D canvas surface in pixels.
 pub(crate) const MAX_CANVAS_DIM: u32 = 4_096;
@@ -53,4 +57,32 @@ pub(crate) fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImageRgba, String
 pub(crate) fn probe_image_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     let hook = IMAGE_DIMS_HOOK.get()?;
     hook(bytes)
+}
+
+/// Encode `input` as standard RFC 4648 base64 with `=` padding.
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, rem) = input.as_chunks::<3>();
+    for c in chunks {
+        let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push(TABLE[(n & 0x3F) as usize] as char);
+    }
+    if rem.len() == 1 {
+        let n = u32::from(rem[0]) << 16;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem.len() == 2 {
+        let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push('=');
+    }
+    out
 }

@@ -12,6 +12,7 @@ mod animations;
 mod autoplay;
 mod backend;
 mod blob;
+pub(crate) mod canvas_bridge;
 pub(crate) mod child_realm;
 #[cfg(test)]
 mod child_realm_tests;
@@ -86,6 +87,7 @@ pub(crate) mod focus_forms;
 mod form_proxy;
 #[cfg(test)]
 mod frame_promise_tests;
+pub(crate) mod frame_tree;
 pub(crate) mod gc_roots;
 mod history;
 mod hit_test_3d;
