@@ -72,6 +72,8 @@ pub struct EngineFrameTree {
     pub(super) next_nested_doc_id: u32,
     /// Scroll position of the main document, in CSS pixels.
     pub(crate) page_scroll: (f32, f32),
+    /// Per-frame page zoom factor in thousandths (`1000` = 100%).
+    pub(crate) page_zoom_milli: u32,
     /// Windows in other tabs that belong to this page.
     pub(super) windows: super::related_windows::RelatedWindows,
     pub(super) page_focus: super::page_attention::PageFocus,
@@ -121,6 +123,7 @@ impl EngineFrameTree {
             by_parent_slot: HashMap::new(),
             next_nested_doc_id: 0,
             page_scroll: (0.0, 0.0),
+            page_zoom_milli: 1000,
             windows: super::related_windows::RelatedWindows::default(),
             page_focus: Default::default(),
             page_files: super::page_files::PageFiles::default(),
@@ -131,6 +134,12 @@ impl EngineFrameTree {
     #[must_use]
     pub fn root_frame_id(&self) -> u64 {
         self.root_frame_id
+    }
+
+    /// Return the effective CSS-to-device pixel ratio (`page_zoom_milli / 1000.0`).
+    #[must_use]
+    pub fn effective_scale(&self) -> f64 {
+        f64::from(self.page_zoom_milli.max(1)) / 1000.0
     }
 
     /// Resolve or attach a child frame for `(parent_doc_id, iframe_slot)` and return `(frame_id, doc_id)`.
@@ -370,6 +379,7 @@ impl EngineFrameTree {
             by_parent_slot,
             next_nested_doc_id: self.next_nested_doc_id,
             page_scroll: (0.0, 0.0),
+            page_zoom_milli: self.page_zoom_milli,
             windows: self.windows.clone(),
             page_focus: self.focus_for_agent(),
             page_files: self.page_files.clone(),

@@ -89,6 +89,8 @@ pub(super) struct FrameState {
     /// Mutation sequence of the page when its iframes last got their sizes.
     pub(super) iframe_sizes_seq: Option<u64>,
     pub(super) viewport: Viewport,
+    /// Per-frame page zoom factor in thousandths (`1000` = 100%, clamped to `250..=5000`).
+    pub(super) page_zoom_milli: u32,
     pub(super) ime_events: Vec<ImeTraceEvent>,
     pub(super) ime_seq: u64,
     pub(super) ime_cancelled: bool,
@@ -184,6 +186,7 @@ impl FrameState {
     /// Hand the frame tree to a script turn, with the current scroll position of the page.
     pub(super) fn take_frame_tree(&mut self) -> EngineFrameTree {
         self.frame_tree.page_scroll = (self.viewport.scroll_x, self.viewport.scroll_y);
+        self.frame_tree.page_zoom_milli = self.page_zoom_milli;
         std::mem::take(&mut self.frame_tree)
     }
 

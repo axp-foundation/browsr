@@ -128,6 +128,7 @@ impl EngineFrameTree {
             by_parent_slot: HashMap::new(),
             next_nested_doc_id: 0,
             page_scroll: (0.0, 0.0),
+            page_zoom_milli: 1000,
             windows: super::related_windows::RelatedWindows::default(),
             page_focus: Default::default(),
             page_files: super::page_files::PageFiles::default(),

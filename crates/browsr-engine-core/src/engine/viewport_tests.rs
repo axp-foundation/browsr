@@ -245,3 +245,112 @@ fn masks_of_password_fields_follow_image_size_and_scroll() {
     let r = &sensitive_rects[0];
     assert_eq!((r.x, r.y, r.width, r.height), (200, 400, 400, 80));
 }
+
+fn red_bbox(rgba: &[u8], width: u32, height: u32) -> (u32, u32) {
+    let (mut min_x, mut min_y) = (width, height);
+    let (mut max_x, mut max_y) = (0u32, 0u32);
+    let mut found = false;
+    for y in 0..height {
+        for x in 0..width {
+            let i = ((y * width + x) * 4) as usize;
+            if rgba[i] > 200 && rgba[i + 1] < 50 && rgba[i + 2] < 50 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+                found = true;
+            }
+        }
+    }
+    assert!(found, "expected red box pixels in capture");
+    (max_x - min_x + 1, max_y - min_y + 1)
+}
+
+fn eval_str(renderer: &mut CoreRenderer, frame_id: u64, expr: &str) -> String {
+    renderer
+        .eval_console_expression(frame_id, expr)
+        .expect("eval console")
+        .value
+}
+
+#[test]
+fn set_page_zoom_scales_rendered_pixels_and_viewport_globals() {
+    let mut renderer = CoreRenderer::new();
+    let page = open(
+        &mut renderer,
+        r#"<!doctype html><body style="margin:0;background:#ffffff"><div style="width:200px;height:100px;background:#ff0000"></div></body>"#,
+    );
+    set_size(&mut renderer, 800, 600);
+
+    let capture_bbox = |r: &mut CoreRenderer| -> (u32, u32) {
+        let RendererToHost::CaptureFrame {
+            width,
+            height,
+            rgba,
+            ..
+        } = r.capture(page, 800, 600).expect("capture")
+        else {
+            panic!("expected CaptureFrame");
+        };
+        assert_eq!((width, height), (800, 600));
+        red_bbox(&rgba, width, height)
+    };
+
+    let (w0, h0) = capture_bbox(&mut renderer);
+    assert!(
+        (w0 as i32 - 200).abs() <= 1 && (h0 as i32 - 100).abs() <= 1,
+        "default bbox: {w0}x{h0}"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, page, "String(window.innerWidth)"),
+        "800"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, page, "String(window.devicePixelRatio)"),
+        "1"
+    );
+
+    let reply = renderer.handle_command_sync(HostToRenderer::SetPageZoom {
+        frame_id: page,
+        zoom_milli: 2000,
+    });
+    assert!(
+        matches!(reply, RendererToHost::ControlGenAck { .. }),
+        "{reply:?}"
+    );
+    let (w1, h1) = capture_bbox(&mut renderer);
+    assert!(
+        (w1 as i32 - 400).abs() <= 1 && (h1 as i32 - 200).abs() <= 1,
+        "200% bbox: {w1}x{h1}"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, page, "String(window.innerWidth)"),
+        "400"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, page, "String(window.devicePixelRatio)"),
+        "2"
+    );
+
+    let reply = renderer.handle_command_sync(HostToRenderer::SetPageZoom {
+        frame_id: page,
+        zoom_milli: 1000,
+    });
+    assert!(
+        matches!(reply, RendererToHost::ControlGenAck { .. }),
+        "{reply:?}"
+    );
+    let (w2, h2) = capture_bbox(&mut renderer);
+    assert!(
+        (w2 as i32 - 200).abs() <= 1 && (h2 as i32 - 100).abs() <= 1,
+        "reset bbox: {w2}x{h2}"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, page, "String(window.innerWidth)"),
+        "800"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, page, "String(window.devicePixelRatio)"),
+        "1"
+    );
+}

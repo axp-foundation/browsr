@@ -711,6 +711,7 @@ fn build_child_frame_state(
         layout_partial: false,
         iframe_sizes_seq: None,
         viewport,
+        page_zoom_milli: browsr_proto::DEFAULT_PAGE_ZOOM_MILLI,
         ime_events: Vec::new(),
         ime_seq: 0,
         ime_cancelled: false,

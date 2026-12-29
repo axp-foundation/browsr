@@ -60,6 +60,45 @@ impl FrameState {
         media_env_for(self.viewport)
     }
 
+    /// Compute the effective CSS viewport dimensions for `physical_size` at `zoom_milli`.
+    pub(super) fn css_size_for_zoom(physical_size: (u32, u32), zoom_milli: u32) -> (u32, u32) {
+        let clamped = browsr_proto::clamp_page_zoom_milli(zoom_milli);
+        let scale = clamped as f32 / 1000.0;
+        let w = (physical_size.0 as f32 / scale).round().max(1.0) as u32;
+        let h = (physical_size.1 as f32 / scale).round().max(1.0) as u32;
+        (w, h)
+    }
+
+    /// Apply a physical surface size using this frame's current `page_zoom_milli`.
+    pub(super) fn apply_physical_size(&mut self, physical_size: (u32, u32)) -> bool {
+        let css_size = Self::css_size_for_zoom(physical_size, self.page_zoom_milli);
+        self.frame_tree.page_zoom_milli = self.page_zoom_milli;
+        self.resize_viewport(css_size)
+    }
+
+    /// Update this frame's zoom factor (`250..=5000`), recompute the effective CSS viewport
+    /// for `physical_size`, and invalidate layout/styles when zoom changed.
+    pub(super) fn set_page_zoom(&mut self, zoom_milli: u32, physical_size: (u32, u32)) -> bool {
+        let clamped = browsr_proto::clamp_page_zoom_milli(zoom_milli);
+        let changed = self.page_zoom_milli != clamped;
+        self.page_zoom_milli = clamped;
+        self.frame_tree.page_zoom_milli = clamped;
+        if !changed {
+            return false;
+        }
+        self.shared_layout = None;
+        let css_size = Self::css_size_for_zoom(physical_size, clamped);
+        let resized = self.resize_viewport(css_size);
+        if !resized {
+            self.dom.mark_full_style_dirty();
+            self.styles_dirty = true;
+            self.layout_dirty = true;
+            self.ensure_layout_fresh();
+            super::input_context::bump_version(self);
+        }
+        true
+    }
+
     /// Lay the main document out at `size`, keeping the scroll offset inside the new limits.
     ///
     /// The next tick tells the scripts. Returns `false` when the size stays the same.
@@ -99,12 +138,29 @@ impl CoreRenderer {
             // An iframe of another process gets its size from the page that shows it.
             let tree = &frame.frame_tree;
             if tree.current_doc_frame_id() == tree.root_frame_id() {
-                frame.resize_viewport(size);
+                frame.apply_physical_size(size);
             }
         }
         RendererToHost::ControlGenAck {
             control_generation: self.live_control_generation,
         }
+    }
+
+    /// Set the per-frame page zoom factor (`250..=5000`) for `frame_id`.
+    pub(super) fn set_page_zoom(
+        &mut self,
+        frame_id: u64,
+        zoom_milli: u32,
+    ) -> Result<RendererToHost, crate::error::CoreEngineError> {
+        let page_size = self.page_size;
+        let frame = self
+            .frames
+            .get_mut(&frame_id)
+            .ok_or(crate::error::CoreEngineError::UnknownFrame(frame_id))?;
+        frame.set_page_zoom(zoom_milli, page_size);
+        Ok(RendererToHost::ControlGenAck {
+            control_generation: self.live_control_generation,
+        })
     }
 
     /// Give each iframe document of `frame_id` the size of its `<iframe>` box.

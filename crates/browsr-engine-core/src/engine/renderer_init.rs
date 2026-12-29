@@ -17,7 +17,7 @@ pub(super) fn build_initial_frame_state(
     session_storage: HashMap<String, String>,
     allow_jit: bool,
 ) -> FrameState {
-    let mut frame = FrameState {
+    let frame = FrameState {
         tab_id,
         frame_id,
         origin_id,
@@ -33,6 +33,7 @@ pub(super) fn build_initial_frame_state(
         layout_partial: false,
         iframe_sizes_seq: None,
         viewport: prep.built.viewport,
+        page_zoom_milli: browsr_proto::DEFAULT_PAGE_ZOOM_MILLI,
         ime_events: Vec::new(),
         ime_seq: 0,
         ime_cancelled: false,
@@ -114,7 +115,14 @@ pub(super) fn build_initial_frame_state(
         autofocus_done: false,
         history_scroll: super::history_steps::HistoryScroll::default(),
     };
-    super::input_context::apply_focus_change(&mut frame, &prep.built.focus_change);
+    finish_initial_frame_state(frame, &prep.built.focus_change)
+}
+
+fn finish_initial_frame_state(
+    mut frame: FrameState,
+    focus_change: &crate::js::focus_forms::FocusChange,
+) -> FrameState {
+    super::input_context::apply_focus_change(&mut frame, focus_change);
     super::history_steps::begin_history(&mut frame);
     frame
 }

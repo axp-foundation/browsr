@@ -17,8 +17,8 @@ use crate::js::page_scroll::{doc_scroll, set_doc_scroll};
 use super::computed_style::window_get_computed_style;
 pub(super) use super::media_query::{DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH};
 use super::media_query::{
-    active_viewport_size, ensure_mql_store, sync_active_viewport_globals, viewport_size_of,
-    window_match_media,
+    active_device_pixel_ratio, active_viewport_size, ensure_mql_store,
+    sync_active_viewport_globals, viewport_size_of, window_match_media,
 };
 
 /// Return the screen size: 1280x720, or the page size where the page is larger.
@@ -94,23 +94,15 @@ pub(crate) fn install_window_extras(vm: &mut Vm, window: Handle) -> EcmaResult<(
         ("outerHeight", |vm, _, _| {
             Ok(js_num(active_viewport_size(vm).1))
         }),
+        ("devicePixelRatio", |vm, _, _| {
+            Ok(js_num(active_device_pixel_ratio(vm)))
+        }),
     ] {
         define_accessor(vm, window, name, Some(Box::new(getter)), None)?;
     }
     let (sx, sy) = current_scroll_pos(vm);
     sync_scroll_globals(vm, sx, sy);
     sync_active_viewport_globals(vm);
-    let dpr = get_prop(vm, window, "devicePixelRatio")
-        .ok()
-        .filter(|v| !v.is_undefined())
-        .unwrap_or_else(|| js_num(1.0));
-    set_prop(vm, window, "devicePixelRatio", dpr)?;
-    if vm
-        .get_global("devicePixelRatio")
-        .is_none_or(|v| v.is_undefined())
-    {
-        vm.set_global("devicePixelRatio", dpr);
-    }
 
     install_screen(vm, window)
 }

@@ -232,6 +232,10 @@ impl CoreRenderer {
                 self.handle_input_event(frame_id, event)
             }
             HostToRenderer::SetViewport { width, height } => Ok(self.set_page_size(width, height)),
+            HostToRenderer::SetPageZoom {
+                frame_id,
+                zoom_milli,
+            } => self.set_page_zoom(frame_id, zoom_milli),
             HostToRenderer::PushControlGeneration { control_generation } => {
                 if control_generation > self.live_control_generation {
                     self.live_control_generation = control_generation;

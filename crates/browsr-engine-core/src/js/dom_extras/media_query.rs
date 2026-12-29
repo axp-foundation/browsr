@@ -197,16 +197,27 @@ pub(super) fn viewport_size_of(vm: &Vm, doc_id: Option<u32>) -> (f64, f64) {
     (w, h)
 }
 
-/// Synchronize bare global `innerWidth`, `innerHeight`, `outerWidth`, and `outerHeight`
-/// with the active document's viewport size.
+/// Return the active document's effective device pixel ratio (`page_zoom_milli / 1000.0`).
+#[must_use]
+pub(crate) fn active_device_pixel_ratio(vm: &Vm) -> f64 {
+    crate::js::dom_bridge::with_bridge(vm, |state| state.frame_tree.effective_scale())
+        .ok()
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+        .unwrap_or(1.0)
+}
+
+/// Synchronize bare global `innerWidth`, `innerHeight`, `outerWidth`, `outerHeight`,
+/// and `devicePixelRatio` with the active document's viewport size and zoom.
 pub(crate) fn sync_active_viewport_globals(vm: &mut Vm) {
     let (w, h) = active_viewport_size(vm);
     let wv = crate::js::ecmar_rt::js_num(w);
     let hv = crate::js::ecmar_rt::js_num(h);
+    let dpr = crate::js::ecmar_rt::js_num(active_device_pixel_ratio(vm));
     vm.set_global("innerWidth", wv);
     vm.set_global("innerHeight", hv);
     vm.set_global("outerWidth", wv);
     vm.set_global("outerHeight", hv);
+    vm.set_global("devicePixelRatio", dpr);
 }
 
 /// Return the current viewport and color-scheme [`MediaEnv`] for `vm`.
