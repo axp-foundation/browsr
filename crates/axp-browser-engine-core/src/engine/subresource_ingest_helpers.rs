@@ -477,6 +477,18 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
             frame.font_faces.register(rule);
             continue;
         }
+        if let Some((bytes, font_id)) = frame.font_faces.faces().iter().find_map(|f| {
+            (f.load_state == crate::font_face::FontFaceLoadState::Loaded
+                && f.preferred_font_src_url().is_some_and(|u| u == raw_url)
+                && f.bytes.is_some())
+            .then(|| (f.bytes.clone(), f.font_id))
+        }) {
+            (rule.bytes, rule.font_id, rule.load_state) = (bytes, font_id, crate::font_face::FontFaceLoadState::Loaded);
+            frame.font_faces.register(rule);
+            frame.font_faces_epoch = frame.font_faces_epoch.wrapping_add(1);
+            (frame.styles_dirty, frame.layout_dirty) = (true, true);
+            continue;
+        }
         rule.load_state = crate::font_face::FontFaceLoadState::Loading;
         frame.font_faces.register(rule);
         let dedup_key = format!("font:{raw_url}");
