@@ -611,7 +611,7 @@ pub(super) fn apply_interpolated_transition(
                 set_calc_size_prop(out, prop, format!("calc-size({val}, size)"));
             } else {
                 let phys = logical_to_physical_prop(out, prop);
-                apply_cascaded_declaration(out, flags, phys, "auto");
+                apply_cascaded_declaration(out, flags, phys, &val);
             }
         }
     } else {

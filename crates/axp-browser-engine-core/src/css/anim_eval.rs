@@ -1,15 +1,11 @@
 //! CSS `@keyframes` active progress evaluation and CSS transition interpolation tracking.
 
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
-use crate::dom::{NodeSlot, SlabDom};
-use crate::layout::Viewport;
 use super::anim_eval_css::{
     get_active_css_animation_time, set_pending_anim_elapsed_ms, take_pending_anim_elapsed_ms,
 };
 use super::anim_eval_props::{
     extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
-    logical_to_physical_prop, logical_to_physical_sizing,
+    logical_to_physical_prop,
 };
 use super::anim_eval_transitions::{
     TransitionTarget, apply_interpolated_transition, apply_matching_transitions,
@@ -30,6 +26,10 @@ use super::transitions::{
 };
 use super::types::{ComputedStyle, InheritedFlags};
 use super::units::LengthContext;
+use crate::dom::{NodeSlot, SlabDom};
+use crate::layout::Viewport;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 const MAX_TRANSITION_ENTRIES: usize = 4096;
 
@@ -215,7 +215,7 @@ pub(super) fn set_computed_custom_prop(style: &mut ComputedStyle, prop: &str, va
         .insert(prop.to_owned(), value);
 }
 
-pub(super) fn set_calc_size_prop(style: &mut ComputedStyle, prop: &str, value: String) { let p = logical_to_physical_sizing(style, prop); super::calc_size::sync_calc_size_axis_len(style, p, &value); set_computed_custom_prop(style, p, value); }
+pub(super) use super::anim_eval_props::set_calc_size_prop;
 
 fn apply_final_keyframe_direct(
     style: &mut ComputedStyle,

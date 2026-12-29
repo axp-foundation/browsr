@@ -23,27 +23,35 @@ fn physical_sizing_prop(property: &str, vertical: bool) -> Option<&'static str> 
     }
 }
 
-/// Keep `style.width` / `style.height` synced with a `calc-size()` keyword basis so layout
-/// intrinsic measurement does not short-circuit on a stale definite `Length::Px`.
+/// Keep `style.width` / `style.height` and intrinsic sizing flags synced with a `calc-size()`
+/// keyword basis so layout intrinsic measurement does not short-circuit on a stale definite
+/// `Length::Px` or lose `stretch` semantics.
 pub(super) fn sync_calc_size_axis_len(style: &mut ComputedStyle, phys: &str, raw: &str) {
-    let target = match phys {
-        "width" => &mut style.width,
-        "height" => &mut style.height,
+    let shift = match phys {
+        "width" => 0,
+        "height" => 3,
         _ => return,
     };
     let Some(basis) = calc_size_basis(raw) else {
         return;
     };
-    match basis.trim().to_ascii_lowercase().as_str() {
-        "min-content" => *target = Length::MinContent,
-        "max-content" => *target = Length::MaxContent,
-        "fit-content" => *target = Length::FitContent(None),
-        "auto" | "any" => {
-            *target = Length::Auto;
-        }
+    let (len, kind) = match basis.trim().to_ascii_lowercase().as_str() {
+        "min-content" => (Length::MinContent, ComputedStyle::INTRINSIC_MIN_CONTENT),
+        "max-content" => (Length::MaxContent, ComputedStyle::INTRINSIC_MAX_CONTENT),
+        "fit-content" => (
+            Length::FitContent(None),
+            ComputedStyle::INTRINSIC_FIT_CONTENT,
+        ),
+        "auto" | "any" => (Length::Auto, ComputedStyle::INTRINSIC_NONE),
         "stretch" | "-webkit-fill-available" | "-moz-available" => {
-            *target = Length::Percent(100.0);
+            (Length::Auto, ComputedStyle::INTRINSIC_STRETCH)
         }
+        _ => return,
+    };
+    style.set_intrinsic_size_for(shift, kind);
+    match phys {
+        "width" => style.width = len,
+        "height" => style.height = len,
         _ => {}
     }
 }
@@ -700,12 +708,34 @@ mod tests {
         ));
         assert_eq!(style.width, Length::MaxContent);
         assert_eq!(
+            style.intrinsic_size_for(0),
+            ComputedStyle::INTRINSIC_MAX_CONTENT
+        );
+        assert_eq!(
             style
                 .computed_colors
                 .as_deref()
                 .and_then(|m| m.get("width"))
                 .map(String::as_str),
             Some("calc-size(max-content, -30px + size * 1.3)")
+        );
+
+        let mut hstyle = ComputedStyle {
+            height: Length::MaxContent,
+            ..ComputedStyle::default()
+        };
+        hstyle.set_intrinsic_size_for(3, ComputedStyle::INTRINSIC_MAX_CONTENT);
+        sync_calc_size_axis_len(&mut hstyle, "height", "calc-size(stretch, size)");
+        assert_eq!(hstyle.height, Length::Auto);
+        assert_eq!(
+            hstyle.intrinsic_size_for(3),
+            ComputedStyle::INTRINSIC_STRETCH
+        );
+        sync_calc_size_axis_len(&mut hstyle, "height", "calc-size(max-content, size)");
+        assert_eq!(hstyle.height, Length::MaxContent);
+        assert_eq!(
+            hstyle.intrinsic_size_for(3),
+            ComputedStyle::INTRINSIC_MAX_CONTENT
         );
     }
 }
