@@ -3,13 +3,10 @@
 //! All durable settings live in `browsr-host` (`redb` `SETTINGS_TABLE`).
 //! This module contains zero JSON persistence writers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use browsr_app::{
-    HOME_URL, ZOOM_DEFAULT_MILLI as DEFAULT_TAB_ZOOM_MILLI, next_sidebar_mode,
-    resolve_default_tab_url, step_zoom_milli,
-};
+use browsr_app::{HOME_URL, next_sidebar_mode, resolve_default_tab_url};
 use browsr_host::{ActorContext, BrowserServerState, EngineAdapter, ExecOptions};
 use browsr_proto::{BrowserSettings, ShellControlCommand};
 use serde::{Deserialize, Serialize};
@@ -142,14 +139,13 @@ pub(crate) enum NormalizedSetting {
     Bookmark { add: bool, value: String },
 }
 
-/// Per-session desktop host UI projection state for zoom and split panes.
+/// Per-session desktop host UI projection state for split panes.
 ///
-/// Durable settings are read from `browsr-host` (no local JSON persistence).
+/// Durable settings and per-tab zoom live authoritatively in `browsr-host`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DesktopControlState {
     pub(crate) settings: BrowserSettings,
     pub(crate) extra: DesktopExtraSettings,
-    pub(crate) tab_zoom_milli: BTreeMap<u64, u32>,
     pub(crate) split_pane_windows: BTreeSet<u64>,
 }
 
@@ -175,30 +171,6 @@ impl DesktopControlState {
         self.extra = DesktopExtraSettings::from_host_state(state);
     }
 
-    /// Apply a signed milli-scale zoom delta to `tab_id` via [`browsr_app::step_zoom_milli`].
-    pub(crate) fn apply_zoom(&mut self, tab_id: u64, delta_milli: i32) -> Result<u32, String> {
-        if tab_id == 0 {
-            return Err("SetZoom requires non-zero tab_id".to_owned());
-        }
-        let cur = self
-            .tab_zoom_milli
-            .get(&tab_id)
-            .copied()
-            .unwrap_or(DEFAULT_TAB_ZOOM_MILLI);
-        let next = step_zoom_milli(cur, delta_milli).map_err(|e| e.to_string())?;
-        self.tab_zoom_milli.insert(tab_id, next);
-        Ok(next)
-    }
-
-    /// Reset the zoom level for `tab_id` back to `1000` (100%).
-    pub(crate) fn reset_zoom(&mut self, tab_id: u64) -> Result<u32, String> {
-        if tab_id == 0 {
-            return Err("ResetZoom requires non-zero tab_id".to_owned());
-        }
-        self.tab_zoom_milli.insert(tab_id, DEFAULT_TAB_ZOOM_MILLI);
-        Ok(DEFAULT_TAB_ZOOM_MILLI)
-    }
-
     /// Toggle split-pane mode for `window_id` and return the new enabled state.
     pub(crate) fn toggle_split_pane(&mut self, window_id: u64) -> Result<bool, String> {
         if window_id == 0 {
@@ -212,21 +184,13 @@ impl DesktopControlState {
         })
     }
 
-    /// Build a bounded `state://browser/ui` snapshot JSON payload for zoom and split-pane state.
+    /// Build a bounded `state://browser/ui` snapshot JSON payload for split-pane state.
     pub(crate) fn ui_snapshot_json(&self, tab_id: Option<u64>, window_id: Option<u64>) -> String {
-        let zoom_milli = tab_id.map(|id| {
-            self.tab_zoom_milli
-                .get(&id)
-                .copied()
-                .unwrap_or(DEFAULT_TAB_ZOOM_MILLI)
-        });
         let split_pane_enabled = window_id.map(|id| self.split_pane_windows.contains(&id));
         let payload = serde_json::json!({
             "tab_id": tab_id,
-            "zoom_milli": zoom_milli,
             "window_id": window_id,
             "split_pane_enabled": split_pane_enabled,
-            "tab_zoom_milli": self.tab_zoom_milli,
             "split_pane_windows": self.split_pane_windows,
         });
         serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())

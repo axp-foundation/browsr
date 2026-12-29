@@ -4,13 +4,13 @@
 
 [caps]
 max_total_file_lines = 1500
-browsr_bin_non_test_loc = 13613
+browsr_bin_non_test_loc = 13569
 clippy_allow_non_test_total = 588
 
 # Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).
 # Each value is the maximum allowed total line count.
 [total_file_lines_legacy]
-"crates/browsr-bin/src/desktop_control.rs" = 1570
+"crates/browsr-bin/src/desktop_control.rs" = 1563
 "crates/browsr-engine-core/src/css/anim_eval.rs" = 2046
 "crates/browsr-engine-core/src/css/cascade.rs" = 1529
 "crates/browsr-engine-core/src/css/cascade_decl.rs" = 1741
@@ -39,7 +39,6 @@ clippy_allow_non_test_total = 588
 
 # Legacy zoom/settings mutation sites in shell/ui/bin scheduled for removal (shrink-only counts).
 [mutation_legacy]
-"crates/browsr-bin/src/desktop_settings.rs" = 2
 "crates/browsr-bin/src/shell_chrome_renderer.rs" = 2
 "crates/browsr-shell/src/app_input/shortcuts.rs" = 2
 "crates/browsr-shell/src/internal_pages/actions_control.rs" = 11

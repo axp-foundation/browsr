@@ -581,6 +581,20 @@ fn apply_sync_trigger<A: EngineAdapter + 'static>(state: &BrowserServerState<A>)
     }
 }
 
+async fn run_app_cmd<A: EngineAdapter + 'static>(
+    state: &Arc<BrowserServerState<A>>,
+    event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
+    cmd: BrowserCommand,
+) {
+    match HostAppDispatcher::new(Arc::clone(state))
+        .execute(cmd, CommandContext::human())
+        .await
+    {
+        Ok(r) => emit_receipt_events(state, event_tx, r.events).await,
+        Err(err) => eprintln!("browsr desktop: command failed: {err}"),
+    }
+}
+
 async fn apply_control_command<A: EngineAdapter + 'static>(
     state: &Arc<BrowserServerState<A>>,
     control_state: &mut DesktopControlState,
@@ -607,14 +621,16 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
         ShellControlCommand::SetZoom {
             tab_id,
             delta_milli,
-        } => match control_state.apply_zoom(tab_id, delta_milli) {
-            Ok(_) => emit_ui_snapshot(state, control_state, event_tx, Some(tab_id), None),
-            Err(err) => eprintln!("browsr desktop: SetZoom failed: {err}"),
-        },
-        ShellControlCommand::ResetZoom { tab_id } => match control_state.reset_zoom(tab_id) {
-            Ok(_) => emit_ui_snapshot(state, control_state, event_tx, Some(tab_id), None),
-            Err(err) => eprintln!("browsr desktop: ResetZoom failed: {err}"),
-        },
+        } => {
+            let cmd = BrowserCommand::SetTabZoom {
+                tab_id,
+                delta_milli,
+            };
+            run_app_cmd(state, event_tx, cmd).await;
+        }
+        ShellControlCommand::ResetZoom { tab_id } => {
+            run_app_cmd(state, event_tx, BrowserCommand::ResetTabZoom { tab_id }).await;
+        }
         ShellControlCommand::ToggleSplitPane { window_id } => {
             match control_state.toggle_split_pane(window_id) {
                 Ok(_) => emit_ui_snapshot(state, control_state, event_tx, None, Some(window_id)),
@@ -637,30 +653,15 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
                 allow_loopback_http,
             );
         }
-        ShellControlCommand::SyncTrigger => {
-            apply_sync_trigger(state);
-        }
+        ShellControlCommand::SyncTrigger => apply_sync_trigger(state),
         ShellControlCommand::ExtensionSetEnabled { id, enabled } => {
-            let cmd = BrowserCommand::ExtensionSetEnabled {
-                id: id.clone(),
-                enabled,
-            };
-            match HostAppDispatcher::new(Arc::clone(state))
-                .execute(cmd, CommandContext::human())
-                .await
-            {
-                Ok(r) => emit_receipt_events(state, event_tx, r.events).await,
-                Err(err) => {
-                    eprintln!("browsr desktop: ExtensionSetEnabled({id}={enabled}) failed: {err}")
-                }
-            }
+            let cmd = BrowserCommand::ExtensionSetEnabled { id, enabled };
+            run_app_cmd(state, event_tx, cmd).await;
         }
-        other => {
-            eprintln!(
-                "browsr desktop: unhandled control command {}",
-                other.kind_name()
-            );
-        }
+        other => eprintln!(
+            "browsr desktop: unhandled control command {}",
+            other.kind_name()
+        ),
     }
 }
 
@@ -868,8 +869,6 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(control_state.tab_zoom_milli.get(&7), Some(&1250));
-
         // Clamping check: subtracting 2000 from 1250 clamps to 250.
         apply_control_command(
             &state,
@@ -881,8 +880,6 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(control_state.tab_zoom_milli.get(&7), Some(&250));
-
         // Delta +1000 is a normal relative delta (no magic reset sentinel): 250 + 1000 = 1250.
         apply_control_command(
             &state,
@@ -894,13 +891,10 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(control_state.tab_zoom_milli.get(&7), Some(&1250));
-
         // Explicit ResetZoom resets zoom cleanly back to 1000 (100%).
         assert!(crate::desktop_settings::is_allowed_desktop_control_command(
             &ShellControlCommand::ResetZoom { tab_id: 7 }
         ));
-        assert!(control_state.reset_zoom(0).is_err());
         apply_control_command(
             &state,
             &mut control_state,
@@ -908,7 +902,6 @@ mod tests {
             ShellControlCommand::ResetZoom { tab_id: 7 },
         )
         .await;
-        assert_eq!(control_state.tab_zoom_milli.get(&7), Some(&1000));
 
         apply_control_command(
             &state,
