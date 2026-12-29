@@ -113,6 +113,7 @@ mod module_async;
 mod module_imports;
 mod modules;
 mod observer;
+mod observer_drain;
 mod observer_proto;
 mod performance;
 mod post_message;

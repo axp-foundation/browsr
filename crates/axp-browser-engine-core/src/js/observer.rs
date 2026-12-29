@@ -5,8 +5,6 @@ use std::any::Any;
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
 use crate::dom::NO_NODE;
-use crate::error::CoreEngineError;
-use crate::js::backend::WatchdogTimer;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_index::FxHashMap;
 use crate::js::dom_ranges::build_dom_rect;
@@ -15,8 +13,8 @@ pub(crate) use crate::js::dom_ranges::{
 };
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, define_method, define_readonly_prop, get_prop, get_this_data,
-    get_vm_data, get_vm_data_mut, install_host_data_object, js_null, js_num, js_str, js_undef,
-    pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    get_vm_data, get_vm_data_mut, install_host_data_object, js_num, js_undef,
+    make_resolved_promise, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
@@ -86,6 +84,8 @@ impl HostData for ObserverGcRoots {
 pub(crate) struct ObserverStore {
     pub(crate) entries: Vec<ObserverEntry>,
     gc_root: Option<Handle>,
+    notify_fn: Option<Handle>,
+    pub(super) notify_queued: bool,
 }
 
 /// `MutationObserver.prototype` of a realm.
@@ -144,7 +144,7 @@ pub(crate) fn install_mutation_observer(vm: &mut Vm, window: Handle) -> EcmaResu
     Ok(())
 }
 
-fn get_or_build_observer_object(vm: &mut Vm, id: u64) -> EcmaResult<Handle> {
+pub(super) fn get_or_build_observer_object(vm: &mut Vm, id: u64) -> EcmaResult<Handle> {
     let root = get_vm_data::<ObserverStore>(vm).and_then(|s| s.gc_root);
     let proto = crate::js::internal_roots::get_realm_state::<ObserverProto>(vm).map(|p| p.0);
     if let Some(root) = root
@@ -610,39 +610,112 @@ pub(crate) fn record_mutation(vm: &mut Vm, record: MutationRecordData) {
         return;
     };
 
-    let Some(store) = get_vm_data_mut::<ObserverStore>(vm) else {
-        return;
-    };
-    for entry in &mut store.entries {
-        if !entry.active
-            || entry.records.len() >= max_records
-            || !record_kind_matches(entry, record.record_type)
-        {
-            continue;
-        }
-        if record.record_type == "attributes"
-            && let Some(ref filter) = entry.attribute_filter
-            && !record
-                .attribute_name
-                .as_deref()
-                .is_some_and(|n| filter.iter().any(|f| f == n))
-        {
-            continue;
-        }
-        let Some(ref target) = entry.target else {
-            continue;
+    let mut pushed = false;
+    {
+        let Some(store) = get_vm_data_mut::<ObserverStore>(vm) else {
+            return;
         };
-        if *target == record.target
-            || (entry.subtree && ancestors.contains(&(target.slot, target.generation)))
-        {
-            entry.records.push(record.clone());
+        for entry in &mut store.entries {
+            if !entry.active
+                || entry.records.len() >= max_records
+                || !record_kind_matches(entry, record.record_type)
+            {
+                continue;
+            }
+            if record.record_type == "attributes"
+                && let Some(ref filter) = entry.attribute_filter
+                && !record
+                    .attribute_name
+                    .as_deref()
+                    .is_some_and(|n| filter.iter().any(|f| f == n))
+            {
+                continue;
+            }
+            let Some(ref target) = entry.target else {
+                continue;
+            };
+            if *target == record.target
+                || (entry.subtree && ancestors.contains(&(target.slot, target.generation)))
+            {
+                entry.records.push(record.clone());
+                pushed = true;
+            }
         }
+    }
+    if pushed {
+        schedule_mutation_microtask(vm);
+    }
+}
+
+/// Return whether any active `MutationObserver` has queued, undelivered records.
+pub(crate) fn has_pending_mutation_records(vm: &Vm) -> bool {
+    get_vm_data::<ObserverStore>(vm)
+        .is_some_and(|s| s.entries.iter().any(|e| e.active && !e.records.is_empty()))
+}
+
+/// Return whether a `MutationObserver` delivery microtask is already queued on the VM.
+pub(crate) fn mutation_microtask_queued(vm: &Vm) -> bool {
+    get_vm_data::<ObserverStore>(vm).is_some_and(|s| s.notify_queued)
+}
+
+fn notify_mutation_observers_cb(
+    vm: &mut Vm,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    if let Some(store) = get_vm_data_mut::<ObserverStore>(vm) {
+        store.notify_queued = false;
+    }
+    let _ = drain_mutation_observers(vm, None);
+    Ok(js_undef())
+}
+
+fn schedule_mutation_microtask(vm: &mut Vm) {
+    if get_vm_data::<ObserverStore>(vm).is_some_and(|s| s.notify_queued) {
+        return;
+    }
+    if let Some(store) = get_vm_data_mut::<ObserverStore>(vm) {
+        store.notify_queued = true;
+    }
+    let notify_fn = match get_vm_data::<ObserverStore>(vm).and_then(|s| s.notify_fn) {
+        Some(h) => h,
+        None => {
+            let Some(h) = vm
+                .alloc_host_method(Box::new(notify_mutation_observers_cb))
+                .ok()
+                .and_then(|v| v.as_handle())
+            else {
+                if let Some(store) = get_vm_data_mut::<ObserverStore>(vm) {
+                    store.notify_queued = false;
+                }
+                return;
+            };
+            pin_internal_gc_root(vm, h);
+            if let Some(store) = get_vm_data_mut::<ObserverStore>(vm) {
+                store.notify_fn = Some(h);
+            }
+            h
+        }
+    };
+    let queued = (|| -> EcmaResult<()> {
+        let p = make_resolved_promise(vm, js_undef())?;
+        let then_fn = vm.get_property(p, "then")?;
+        let _ = vm.call_value(then_fn, p, &[JsValue::from_handle(notify_fn)])?;
+        Ok(())
+    })();
+    if queued.is_err()
+        && let Some(store) = get_vm_data_mut::<ObserverStore>(vm)
+    {
+        store.notify_queued = false;
     }
 }
 
 fn has_active_observer(vm: &Vm, pred: impl Fn(&ObserverEntry) -> bool) -> bool {
-    get_vm_data::<ObserverStore>(vm)
-        .is_some_and(|s| s.entries.iter().any(|e| e.active && e.target.is_some() && pred(e)))
+    get_vm_data::<ObserverStore>(vm).is_some_and(|s| {
+        s.entries
+            .iter()
+            .any(|e| e.active && e.target.is_some() && pred(e))
+    })
 }
 
 /// Return whether any active `MutationObserver` is watching `"childList"` records.
@@ -666,7 +739,10 @@ pub(crate) fn record_attribute_mutation(vm: &mut Vm, target: ElementHandle, attr
             record_type: "attributes",
             target,
             attribute_name: Some(attr_name.to_ascii_lowercase()),
-            added_nodes: vec![], removed_nodes: vec![], previous_sibling: None, next_sibling: None,
+            added_nodes: vec![],
+            removed_nodes: vec![],
+            previous_sibling: None,
+            next_sibling: None,
         },
     );
 }
@@ -704,99 +780,8 @@ pub(crate) fn record_child_list_mutation_with_siblings(
     );
 }
 
-fn build_record_array(vm: &mut Vm, records: Vec<MutationRecordData>) -> EcmaResult<JsValue> {
-    let mut items = Vec::with_capacity(records.len());
-    for rec in records {
-        let added = elem_nodes_array(vm, rec.added_nodes)?;
-        let removed = elem_nodes_array(vm, rec.removed_nodes)?;
-        let attr_val = rec
-            .attribute_name
-            .as_deref()
-            .map_or_else(|| Ok(js_null()), |n| js_str(vm, n))?;
-        let target_val = JsValue::from_handle(make_element_object(rec.target, vm)?);
-        let type_val = js_str(vm, rec.record_type)?;
-        let obj = alloc_object(vm)?;
-        crate::js::idl_core_ctors::set_instance_proto(vm, obj, "MutationRecord");
-        define_readonly_prop(vm, obj, "type", type_val)?;
-        define_readonly_prop(vm, obj, "target", target_val)?;
-        define_readonly_prop(vm, obj, "attributeName", attr_val)?;
-        define_readonly_prop(vm, obj, "addedNodes", added)?;
-        define_readonly_prop(vm, obj, "removedNodes", removed)?;
-        let prev_val = match rec.previous_sibling {
-            Some(h) => JsValue::from_handle(make_element_object(h, vm)?),
-            None => js_null(),
-        };
-        let next_val = match rec.next_sibling {
-            Some(h) => JsValue::from_handle(make_element_object(h, vm)?),
-            None => js_null(),
-        };
-        define_readonly_prop(vm, obj, "previousSibling", prev_val)?;
-        define_readonly_prop(vm, obj, "nextSibling", next_val)?;
-        items.push(JsValue::from_handle(obj));
-    }
-    Ok(JsValue::from_handle(alloc_array(vm, items)?))
-}
-
-fn elem_nodes_array(vm: &mut Vm, nodes: Vec<ElementHandle>) -> EcmaResult<JsValue> {
-    let mut vals = Vec::with_capacity(nodes.len());
-    for h in nodes {
-        vals.push(JsValue::from_handle(make_element_object(h, vm)?));
-    }
-    Ok(JsValue::from_handle(alloc_array(vm, vals)?))
-}
-
-/// Drain pending `MutationObserver` records into registered callbacks up to `max_observer_drains`.
-pub(crate) fn drain_mutation_observers(
-    vm: &mut Vm,
-    watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
-    let max_drains = with_bridge(vm, |state| state.limits.max_observer_drains)
-        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-    for _ in 0..max_drains {
-        if let Some(wd) = watchdog {
-            wd.check()?;
-        }
-        let pending = {
-            let Some(store) = get_vm_data_mut::<ObserverStore>(vm) else {
-                return Ok(());
-            };
-            let Some(entry) = store
-                .entries
-                .iter_mut()
-                .find(|e| e.active && !e.records.is_empty())
-            else {
-                return Ok(());
-            };
-            let records = std::mem::take(&mut entry.records);
-            (entry.id, entry.owner_doc_id, entry.callback, records)
-        };
-        let (observer_id, owner_doc_id, callback, records) = pending;
-        let mark = save_gc_roots(vm);
-        push_gc_root(vm, callback);
-        let res = (|| -> Result<(), CoreEngineError> {
-            let records_val = build_record_array(vm, records)
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-            push_gc_root(vm, records_val);
-            let observer_val = JsValue::from_handle(
-                get_or_build_observer_object(vm, observer_id)
-                    .map_err(|e| CoreEngineError::Script(e.to_string()))?,
-            );
-            push_gc_root(vm, observer_val);
-            let _ = call_in_doc(
-                vm,
-                owner_doc_id,
-                callback,
-                js_undef(),
-                &[records_val, observer_val],
-            )
-            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-            Ok(())
-        })();
-        restore_gc_roots(vm, mark);
-        res?;
-    }
-    Ok(())
-}
+use super::observer_drain::build_record_array;
+pub(crate) use super::observer_drain::drain_mutation_observers;
 
 #[cfg(test)]
 mod tests {
@@ -909,6 +894,48 @@ mod tests {
             .find(|s| s.attr("id") == Some("out"))
             .expect("out div");
         assert_eq!(dom.text_content(out_slot.slot_index), "1");
+    }
+
+    #[test]
+    fn mutation_observer_flushes_before_subsequent_promise_microtask() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><body><div id="t"></div><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var called = 0;
+                var log = [];
+                var t = document.getElementById("t");
+                var out = document.getElementById("out");
+                var mo = new MutationObserver(function () {
+                    called += 1;
+                });
+                mo.observe(t, { attributes: true });
+                t.style.height = "100px";
+                Promise.resolve().then(function () {
+                    log.push("p1:" + called);
+                    t.style.cssText = "height:100px";
+                    Promise.resolve().then(function () {
+                        log.push("p2:" + called);
+                        out.textContent = log.join(",");
+                    });
+                });
+                "#,
+                JsLimits::default(),
+                Some("http://127.0.0.1:8080/index.html"),
+                None,
+                &cache,
+            )
+            .expect("eval MutationObserver microtask order");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out_slot.slot_index), "p1:1,p2:2");
     }
 
     #[test]

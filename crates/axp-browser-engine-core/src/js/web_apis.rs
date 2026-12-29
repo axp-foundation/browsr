@@ -26,7 +26,10 @@ use crate::js::history::install_history_api;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 use crate::js::iframe_lifecycle::{drain_unhandled_rejections, with_doc_context};
 use crate::js::location::install_location_api;
-use crate::js::observer::{drain_mutation_observers, record_attribute_mutation};
+use crate::js::observer::{
+    drain_mutation_observers, has_pending_mutation_records, mutation_microtask_queued,
+    record_attribute_mutation,
+};
 use crate::js::performance::install_performance_api;
 use crate::js::realtime::install_realtime_apis;
 use crate::js::xhr::install_xml_http_request;
@@ -600,8 +603,24 @@ fn invoke_timer_callback(
         report_timer_error(vm, entry.doc_id, &err.to_string());
     }
     drain_unhandled_rejections(vm, entry.doc_id);
-    let _ = vm.drain_microtasks();
-    let call_res = drain_mutation_observers(vm, watchdog);
+    let mut call_res = Ok(());
+    for _ in 0..8 {
+        if has_pending_mutation_records(vm)
+            && !mutation_microtask_queued(vm)
+            && let Err(err) = drain_mutation_observers(vm, watchdog)
+        {
+            call_res = Err(err);
+            break;
+        }
+        let _ = vm.drain_microtasks();
+        if let Err(err) = drain_mutation_observers(vm, watchdog) {
+            call_res = Err(err);
+            break;
+        }
+        if !has_pending_mutation_records(vm) {
+            break;
+        }
+    }
     let _ = vm.drain_microtasks();
     restore_gc_roots(vm, mark);
     call_res
