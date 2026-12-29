@@ -15,12 +15,7 @@ use crate::css::{
 };
 use std::collections::HashMap;
 
-const DEFAULT_COLOR: Color = Color {
-    r: 0,
-    g: 0,
-    b: 0,
-    a: 255,
-};
+const DEFAULT_COLOR: Color = Color { r: 0, g: 0, b: 0, a: 255 };
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn serialize_computed_style(
@@ -35,8 +30,7 @@ pub(super) fn serialize_computed_style(
         ordered_keys.push(k.to_owned());
         props.insert(k.to_owned(), v);
     };
-    let box_w = parse_px_f64(&resolved_width);
-    let box_h = parse_px_f64(&resolved_height);
+    let (box_w, box_h) = transform_box_size(s, &resolved_width, &resolved_height);
     lookup_box_style_prop(s, resolved_width, resolved_height, &mut push);
     for (k, v) in [
         ("margin-top", s.margin.top),
@@ -60,10 +54,7 @@ pub(super) fn serialize_computed_style(
         ),
     );
     push("row-gap", format_gap(s.row_gap, s.row_gap_is_normal));
-    push(
-        "column-gap",
-        format_gap(s.column_gap, s.column_gap_is_normal),
-    );
+    push("column-gap", format_gap(s.column_gap, s.column_gap_is_normal));
     push(
         "interpolate-size",
         if s.interpolate_size_allow_keywords {
@@ -134,10 +125,7 @@ fn finalize_color_and_emphasis_defaults(
             .get("text-emphasis-color")
             .map_or(cur.as_str(), String::as_str);
         ordered_keys.push("text-emphasis".to_owned());
-        props.insert(
-            "text-emphasis".to_owned(),
-            format!("{emp_style} {emp_color}"),
-        );
+        props.insert("text-emphasis".to_owned(), format!("{emp_style} {emp_color}"));
     }
 }
 
@@ -275,10 +263,7 @@ fn lookup_wave1_border_and_outline_props(s: &ComputedStyle, push: &mut impl FnMu
     );
     push("border-top-style", sides.top.style.as_str().to_owned());
     push("border-right-style", sides.right.style.as_str().to_owned());
-    push(
-        "border-bottom-style",
-        sides.bottom.style.as_str().to_owned(),
-    );
+    push("border-bottom-style", sides.bottom.style.as_str().to_owned());
     push("border-left-style", sides.left.style.as_str().to_owned());
     push(
         "border-top-color",
@@ -327,10 +312,7 @@ fn lookup_wave1_border_and_outline_props(s: &ComputedStyle, push: &mut impl FnMu
         format_px(if ow <= 0.0 { 0.0 } else { ow.floor().max(1.0) }),
     );
     push("outline-style", s.outline.style.as_str().to_owned());
-    push(
-        "outline-color",
-        format_color(s.outline.color.unwrap_or(cur)),
-    );
+    push("outline-color", format_color(s.outline.color.unwrap_or(cur)));
     push("outline-offset", format_outline_offset(s.outline.offset));
     push("box-shadow", format_box_shadows(&s.box_shadows));
 }
@@ -750,6 +732,17 @@ fn format_gap(n: f32, is_normal: bool) -> String {
     }
 }
 
+fn transform_box_size(s: &ComputedStyle, rw: &str, rh: &str) -> (f64, f64) {
+    let (w, h) = (parse_px_f64(rw), parse_px_f64(rh));
+    if s.border_box_sizing {
+        return (w, h);
+    }
+    let [bt, br, bb, bl] = s.border_sides.used_widths();
+    let px = s.padding.left.max(0.0) + s.padding.right.max(0.0) + bl + br;
+    let py = s.padding.top.max(0.0) + s.padding.bottom.max(0.0) + bt + bb;
+    (w + f64::from(px), h + f64::from(py))
+}
+
 fn parse_px_f64(value: &str) -> f64 {
     value
         .trim()
@@ -794,4 +787,57 @@ fn format_grid_tracks(tracks: &[GridTrack]) -> String {
         }
     };
     tracks.iter().map(map_track).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::{BorderSide, BorderSideStyle, BoxEdges, TransformOrigin};
+
+    #[test]
+    fn transform_origin_uses_border_box_for_keywords() {
+        let mut s = ComputedStyle {
+            padding: BoxEdges {
+                top: 10.0,
+                right: 20.0,
+                bottom: 30.0,
+                left: 10.0,
+            },
+            transform_origin: TransformOrigin {
+                x: Length::Percent(100.0),
+                y: Length::Percent(50.0),
+                z: 0.0,
+            },
+            ..ComputedStyle::default()
+        };
+        s.border_sides.left = BorderSide {
+            width: 5.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        s.border_sides.right = BorderSide {
+            width: 5.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        let data = serialize_computed_style(&s, "100px".to_owned(), "40px".to_owned(), None);
+        assert_eq!(
+            data.props.get("transform-origin").map(String::as_str),
+            Some("140px 40px")
+        );
+
+        s.border_box_sizing = true;
+        let bbox = serialize_computed_style(&s, "100px".to_owned(), "40px".to_owned(), None);
+        assert_eq!(
+            bbox.props.get("transform-origin").map(String::as_str),
+            Some("100px 20px")
+        );
+
+        s.transform_origin.x = Length::Percent(0.0);
+        let left = serialize_computed_style(&s, "100px".to_owned(), "40px".to_owned(), None);
+        assert_eq!(
+            left.props.get("transform-origin").map(String::as_str),
+            Some("0px 20px")
+        );
+    }
 }
