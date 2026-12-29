@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, LineHeight, Position, StyleMap, TextAlign, WhiteSpace};
+use crate::css::{ComputedStyle, LineHeight, StyleMap, TextAlign, WhiteSpace};
 use crate::layout::text_measure::resolve_line_height_px;
 use crate::layout::tree::InlineRun;
 use crate::shaping_metrics::VariableAxisConfig;
@@ -12,9 +12,9 @@ use crate::text_shaping::TextDirection;
 use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
-    InlineCloseData, InlineItem, InlineSpanTracker, flush_inline_cb_oof,
+    InlineCb, InlineCloseData, InlineItem, InlineSpanTracker, flush_inline_cb_oof,
     font_ascent_descent_for_ref, make_br_item, merge_text_decoration,
-    resolve_inline_baseline_shift, resolve_inline_container_style,
+    resolve_inline_baseline_shift, resolve_inline_container_style, route_inline_oof,
 };
 use super::inline_metrics::{
     LineStrut, attach_inline_floats, compute_justify_extra, compute_line_metrics, emit_text_items,
@@ -23,7 +23,8 @@ use super::inline_metrics::{
 };
 use super::memo::LayoutMemo;
 use super::positioned_fc::{
-    OutOfFlowEntry, is_abs_containing_block, place_and_record_float, resolve_relative_offset,
+    OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, place_and_record_float,
+    resolve_relative_offset,
 };
 use super::sizing::resolve_float_side;
 use super::tree::{BoxId, BoxKind, BoxTree};
@@ -198,7 +199,7 @@ enum InlineEntry<'a> {
         &'a ComputedStyle,
         crate::css::TextDecoration,
         f32,
-        Option<(BoxId, u32)>,
+        InlineCb,
         (f32, f32),
     ),
     Close(InlineCloseData),
@@ -228,7 +229,7 @@ fn collect_inline_items(
         .children(parent_id)
         .iter()
         .rev()
-        .map(|&cid| InlineEntry::Visit(cid, inherited, root_dec, 0.0, None, (0.0, 0.0)))
+        .map(|&cid| InlineEntry::Visit(cid, inherited, root_dec, 0.0, (None, None), (0.0, 0.0)))
         .collect();
 
     while let Some(entry) = stack.pop() {
@@ -318,7 +319,7 @@ fn emit_inline_box_item<'a>(
     is_vertical: bool,
     dec: crate::css::TextDecoration,
     parent_shift: f32,
-    cb_inline: Option<(BoxId, u32)>,
+    cb_inline: InlineCb,
     rel_offset: (f32, f32),
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
@@ -373,7 +374,10 @@ fn emit_inline_box_item<'a>(
                 && cnode.pseudo.is_none()
             {
                 if is_abs_containing_block(cstyle) {
-                    next_cb = Some((cid, dom_slot));
+                    next_cb.0 = Some((cid, dom_slot));
+                }
+                if is_fixed_containing_block(cstyle) {
+                    next_cb.1 = Some((cid, dom_slot));
                 }
                 let (mut open, close) =
                     make_inline_open_close(cid, dom_slot, cstyle, space, shift, is_vertical, fonts);
@@ -419,31 +423,6 @@ fn emit_inline_box_item<'a>(
                 ));
             }
         }
-    }
-}
-
-fn route_inline_oof(
-    cid: BoxId,
-    pos: Position,
-    cb_inline: Option<(BoxId, u32)>,
-    inline_oof: &mut Vec<(BoxId, u32, OutOfFlowEntry)>,
-    out_oof: &mut Vec<OutOfFlowEntry>,
-) -> Option<usize> {
-    let entry = OutOfFlowEntry {
-        box_id: cid,
-        position: pos,
-        static_x: 0.0,
-        static_y: 0.0,
-    };
-    if pos == Position::Absolute
-        && let Some((cb_id, cb_slot)) = cb_inline
-    {
-        inline_oof.push((cb_id, cb_slot, entry));
-        None
-    } else {
-        let oof_idx = out_oof.len();
-        out_oof.push(entry);
-        Some(oof_idx)
     }
 }
 

@@ -4,7 +4,8 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 
 use crate::css::{
-    ComputedStyle, StyleMap, TextDecoration, TextDecorationStyle, VerticalAlign, Visibility,
+    ComputedStyle, Position, StyleMap, TextDecoration, TextDecorationStyle, VerticalAlign,
+    Visibility,
 };
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineElementFragment, LayoutBox, Rect};
@@ -576,6 +577,38 @@ pub(super) fn resolve_inline_container_style<'a>(
     tree.node_style(node, styles, default_style)
 }
 
+/// Active inline containing blocks: `(abs_cb, fixed_cb)`.
+pub(super) type InlineCb = (Option<(BoxId, u32)>, Option<(BoxId, u32)>);
+
+/// Route an out-of-flow descendant of an inline box to its inline containing block when applicable.
+pub(super) fn route_inline_oof(
+    cid: BoxId,
+    pos: Position,
+    cb_inline: InlineCb,
+    inline_oof: &mut Vec<(BoxId, u32, OutOfFlowEntry)>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+) -> Option<usize> {
+    let entry = OutOfFlowEntry {
+        box_id: cid,
+        position: pos,
+        static_x: 0.0,
+        static_y: 0.0,
+    };
+    let target_cb = match pos {
+        Position::Absolute => cb_inline.0,
+        Position::Fixed => cb_inline.1,
+        _ => None,
+    };
+    if let Some((cb_id, cb_slot)) = target_cb {
+        inline_oof.push((cb_id, cb_slot, entry));
+        None
+    } else {
+        let oof_idx = out_oof.len();
+        out_oof.push(entry);
+        Some(oof_idx)
+    }
+}
+
 /// Lay out out-of-flow boxes whose containing block is a positioned inline element.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_inline_cb_oof(
@@ -871,5 +904,51 @@ mod tests {
         );
         assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::Bottom), 40.0);
         assert_eq!(target_y(VerticalAlign::Bottom, VerticalAlign::Bottom), 40.0);
+    }
+
+    #[test]
+    fn filtered_inline_is_containing_block_for_fixed_descendant() {
+        for prop in ["filter: blur(0)", "backdrop-filter: blur(0)"] {
+            let html = format!(
+                r#"<!doctype html><style>
+                body {{ margin: 0; }}
+                .c {{ font-size: 20px; line-height: 20px; width: 300px; }}
+                .ib {{ border: 5px solid; padding: 2px 3px; }}
+                .fx {{ position: fixed; left: 0; top: 0; width: 100%; height: 100%; }}
+                </style>
+                <div class="c">XX <span id="ib" class="ib" style="{prop}">XX<i id="fx" class="fx"></i>XX</span></div>"#
+            );
+            let dom = parse_html_chunked(&html);
+            let styles = crate::css::compute_styles(&dom);
+            let ib = find_by_id(&dom, "ib");
+            let fx = find_by_id(&dom, "fx");
+            let tree = compute_layout(&dom, &styles, vp());
+            let ib_rect = tree.bounding_client_rect(ib, 0.0, 0.0).expect("ib rect");
+            let fx_rect = tree.bounding_client_rect(fx, 0.0, 0.0).expect("fx rect");
+            assert!(
+                (fx_rect.x - (ib_rect.x + 5.0)).abs() < 0.5,
+                "{prop}: expected fx.x={} near ib.x+5={}",
+                fx_rect.x,
+                ib_rect.x + 5.0
+            );
+            assert!(
+                (fx_rect.y - (ib_rect.y + 5.0)).abs() < 0.5,
+                "{prop}: expected fx.y={} near ib.y+5={}",
+                fx_rect.y,
+                ib_rect.y + 5.0
+            );
+            assert!(
+                (fx_rect.width - (ib_rect.width - 10.0)).abs() < 0.5,
+                "{prop}: expected fx.w={} near ib.w-10={}",
+                fx_rect.width,
+                ib_rect.width - 10.0
+            );
+            assert!(
+                (fx_rect.height - (ib_rect.height - 10.0)).abs() < 0.5,
+                "{prop}: expected fx.h={} near ib.h-10={}",
+                fx_rect.height,
+                ib_rect.height - 10.0
+            );
+        }
     }
 }
