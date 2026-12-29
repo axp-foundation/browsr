@@ -671,7 +671,8 @@ pub(super) fn resolve_frame_position(
         fragment.width,
         fragment.height,
     );
-    let is_fixed = node_style.position == Position::Fixed;
+    let is_fixed = node_style.position == Position::Fixed
+        && !super::positioned_fc::has_fixed_cb_dom_ancestor(dom, dom_slot, styles);
     let (mut abs_x, mut abs_y) = if is_fixed {
         (placed_x + tx, placed_y + ty)
     } else {

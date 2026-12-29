@@ -908,23 +908,30 @@ mod tests {
 
     #[test]
     fn filtered_inline_is_containing_block_for_fixed_descendant() {
-        for prop in ["filter: blur(0)", "backdrop-filter: blur(0)"] {
-            let html = format!(
-                r#"<!doctype html><style>
-                body {{ margin: 0; }}
-                .c {{ font-size: 20px; line-height: 20px; width: 300px; }}
-                .ib {{ border: 5px solid; padding: 2px 3px; }}
-                .fx {{ position: fixed; left: 0; top: 0; width: 100%; height: 100%; }}
-                </style>
-                <div class="c">XX <span id="ib" class="ib" style="{prop}">XX<i id="fx" class="fx"></i>XX</span></div>"#
-            );
-            let dom = parse_html_chunked(&html);
-            let styles = crate::css::compute_styles(&dom);
-            let ib = find_by_id(&dom, "ib");
-            let fx = find_by_id(&dom, "fx");
-            let tree = compute_layout(&dom, &styles, vp());
+        let html = r#"<!doctype html><style>
+            .c { font-size: 20px; line-height: 20px; width: 300px; }
+            .ib { border: 5px solid; padding: 2px 3px; }
+            .fx { position: fixed; left: 0; top: 0; width: 100%; height: 100%; }
+            </style>
+            <div class="c">XX <span id="ib1" class="ib" style="filter: blur(0)">XX<i id="fx1" class="fx"></i>XX</span></div>
+            <div class="c">XX <span id="ib2" class="ib" style="backdrop-filter: blur(0)">XX<i id="fx2" class="fx"></i>XX</span></div>"#;
+        let dom = parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, vp());
+        let mut prev_fx_y = None;
+        for (prop, ib_id, fx_id) in [
+            ("filter", "ib1", "fx1"),
+            ("backdrop-filter", "ib2", "fx2"),
+        ] {
+            let ib = find_by_id(&dom, ib_id);
+            let fx = find_by_id(&dom, fx_id);
             let ib_rect = tree.bounding_client_rect(ib, 0.0, 0.0).expect("ib rect");
             let fx_rect = tree.bounding_client_rect(fx, 0.0, 0.0).expect("fx rect");
+            assert!(
+                ib_rect.x >= 8.0,
+                "{prop}: expected default 8px body margin on ib.x, got {}",
+                ib_rect.x
+            );
             assert!(
                 (fx_rect.x - (ib_rect.x + 5.0)).abs() < 0.5,
                 "{prop}: expected fx.x={} near ib.x+5={}",
@@ -948,6 +955,24 @@ mod tests {
                 "{prop}: expected fx.h={} near ib.h-10={}",
                 fx_rect.height,
                 ib_rect.height - 10.0
+            );
+            if let Some(py) = prev_fx_y {
+                assert!(
+                    fx_rect.y > py + 10.0,
+                    "{prop}: second fixed box y={} should be below first y={}",
+                    fx_rect.y,
+                    py
+                );
+            }
+            prev_fx_y = Some(fx_rect.y);
+            let hit = tree.hit_test_point(
+                ib_rect.x + ib_rect.width * 0.5,
+                ib_rect.y + ib_rect.height * 0.5,
+            );
+            assert_eq!(
+                hit,
+                crate::layout::HitTestOutcome::Hit { slot_index: fx },
+                "{prop}: expected hit test to return {fx_id} (slot {fx}), got {hit:?}"
             );
         }
     }

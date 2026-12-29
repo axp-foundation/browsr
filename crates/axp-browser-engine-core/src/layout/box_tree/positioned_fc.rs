@@ -621,6 +621,19 @@ pub(super) fn is_fixed_containing_block(style: &ComputedStyle) -> bool {
         || style.contain_paint
 }
 
+/// Return `true` when any DOM ancestor of `dom_slot` establishes a fixed-positioning containing block.
+#[must_use]
+pub(super) fn has_fixed_cb_dom_ancestor(dom: &crate::dom::SlabDom, dom_slot: Option<u32>, styles: &StyleMap) -> bool {
+    let mut cur = dom_slot.and_then(|s| dom.get(s)).map_or(crate::dom::NO_NODE, |n| n.parent);
+    for _ in 0..256 {
+        if cur == crate::dom::NO_NODE { break; }
+        if styles.get(&cur).is_some_and(is_fixed_containing_block) { return true; }
+        let Some(node) = dom.get(cur) else { break; };
+        cur = node.parent;
+    }
+    false
+}
+
 /// Return `true` when `style` establishes an absolute-positioning containing block.
 #[must_use]
 pub(super) fn is_abs_containing_block(style: &ComputedStyle) -> bool {
