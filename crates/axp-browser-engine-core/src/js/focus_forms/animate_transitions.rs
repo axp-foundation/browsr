@@ -631,12 +631,32 @@ pub(crate) fn document_get_animations(
         .into_iter()
         .map(JsValue::from_handle)
         .collect();
-    let dom_ptr = with_doc_dom(vm, doc_id, |state| &state.dom as *const _ as usize).ok();
-    if let Some(ptr) = dom_ptr {
-        for snap in active_transitions_for_dom(ptr) {
+    let env = current_media_env(vm);
+    let adopted = active_adopted_css_for_doc(vm, doc_id);
+    let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
+    let snapshots = with_doc_dom(vm, doc_id, |state| {
+        let dom = &state.dom;
+        let _ = crate::css::compute_styles_with_media_and_extra(dom, &env, &extra);
+        let ptr = dom as *const _ as usize;
+        let is_live = |slot: u32, generation: u32| {
+            dom.is_connected(slot) && dom.get_checked(slot, generation).is_some()
+        };
+        let transitions: Vec<_> = active_transitions_for_dom(ptr)
+            .into_iter()
+            .filter(|s| is_live(s.slot_index, s.generation))
+            .collect();
+        let animations: Vec<_> = active_css_animations_for_dom(ptr)
+            .into_iter()
+            .filter(|s| is_live(s.slot_index, s.generation))
+            .collect();
+        (transitions, animations)
+    })
+    .ok();
+    if let Some((transitions, animations)) = snapshots {
+        for snap in transitions {
             items.push(wrap_css_transition(vm, doc_id, snap)?);
         }
-        for snap in active_css_animations_for_dom(ptr) {
+        for snap in animations {
             items.push(wrap_css_animation(vm, doc_id, snap)?);
         }
     }

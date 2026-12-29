@@ -451,6 +451,20 @@ pub(super) fn four_sides_longhands(shorthand: &str) -> Option<[&'static str; 4]>
         ])
     } else if shorthand.eq_ignore_ascii_case("margin") {
         Some(["margin-top", "margin-right", "margin-bottom", "margin-left"])
+    } else if shorthand.eq_ignore_ascii_case("border-color") {
+        Some([
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ])
+    } else if shorthand.eq_ignore_ascii_case("border-width") {
+        Some([
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ])
     } else {
         None
     }
@@ -503,15 +517,18 @@ pub(super) fn get_four_sides_shorthand(css: &str, key: &str, names: [&str; 4]) -
             continue;
         }
         if k.eq_ignore_ascii_case(key) {
-            if !crate::css::validate_property_value(k, v) {
-                continue;
-            }
             if let Some(pairs) = expand_four_sides_inline(k, v) {
-                for (i, (_, pv)) in pairs.into_iter().enumerate() {
-                    if vals[i].is_none() {
-                        vals[i] = Some(pv);
-                    }
+                if !pairs
+                    .iter()
+                    .all(|(lh, lv)| crate::css::validate_property_value(lh, lv))
+                {
+                    continue;
                 }
+                for (i, (_, pv)) in pairs.into_iter().enumerate() {
+                    vals[i].get_or_insert(pv);
+                }
+            } else if !crate::css::validate_property_value(k, v) {
+                continue;
             } else if vals.iter().all(Option::is_none) {
                 return v.to_owned();
             }
@@ -619,6 +636,14 @@ pub(super) fn logical_pair_longhands(shorthand: &str) -> Option<(&'static str, &
         Some(("margin-block-start", "margin-block-end"))
     } else if shorthand.eq_ignore_ascii_case("margin-inline") {
         Some(("margin-inline-start", "margin-inline-end"))
+    } else if shorthand.eq_ignore_ascii_case("border-inline-color") {
+        Some(("border-inline-start-color", "border-inline-end-color"))
+    } else if shorthand.eq_ignore_ascii_case("border-block-color") {
+        Some(("border-block-start-color", "border-block-end-color"))
+    } else if shorthand.eq_ignore_ascii_case("border-inline-width") {
+        Some(("border-inline-start-width", "border-inline-end-width"))
+    } else if shorthand.eq_ignore_ascii_case("border-block-width") {
+        Some(("border-block-start-width", "border-block-end-width"))
     } else {
         None
     }
@@ -970,5 +995,41 @@ mod tests {
                 "{prop}: {input}"
             );
         }
+    }
+
+    #[test]
+    fn serializes_border_color_and_width_four_sides_shorthands() {
+        assert_eq!(
+            get_four_sides_shorthand(
+                "border-color: rgb(1, 1, 1) rgb(2, 2, 2) rgb(3, 3, 3) rgb(4, 4, 4)",
+                "border-color",
+                four_sides_longhands("border-color").unwrap()
+            ),
+            "rgb(1, 1, 1) rgb(2, 2, 2) rgb(3, 3, 3) rgb(4, 4, 4)"
+        );
+        assert_eq!(
+            get_four_sides_shorthand(
+                "border-width: 1px 2px 3px 4px",
+                "border-width",
+                four_sides_longhands("border-width").unwrap()
+            ),
+            "1px 2px 3px 4px"
+        );
+        assert_eq!(
+            get_four_sides_shorthand(
+                "border-color: rgb(1, 1, 1) not-a-color",
+                "border-color",
+                four_sides_longhands("border-color").unwrap()
+            ),
+            ""
+        );
+        assert_eq!(
+            get_four_sides_shorthand(
+                "border-width: 1px -2px",
+                "border-width",
+                four_sides_longhands("border-width").unwrap()
+            ),
+            ""
+        );
     }
 }

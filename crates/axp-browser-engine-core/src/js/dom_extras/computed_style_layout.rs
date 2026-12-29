@@ -25,19 +25,13 @@ fn has_calc_size_prop(style: &ComputedStyle, key: &str) -> bool {
         })
 }
 
-type CbLayoutInfo = (
-    bool,
-    crate::layout::Rect,
-    Option<(u32, crate::layout::Rect, f32)>,
-);
-
 fn extract_cb_info(
     dom: &crate::dom::SlabDom,
     tree: &crate::layout::LayoutTree,
     slot: u32,
     style: &ComputedStyle,
     b: &crate::layout::LayoutBox,
-) -> Option<CbLayoutInfo> {
+) -> Option<CbInfo> {
     (style.position != Position::Static).then(|| {
         let is_rel_or_sticky = matches!(style.position, Position::Relative | Position::Sticky);
         let cb_slot = if style.position == Position::Fixed {
@@ -59,7 +53,7 @@ struct ResolvedLayout {
     width: Option<String>,
     height: Option<String>,
     grid_tpl: Option<(Option<String>, Option<String>)>,
-    cb_info: Option<CbLayoutInfo>,
+    cb_info: Option<CbInfo>,
     auto_margin_pair: Option<(u32, Rect, Rect)>,
 }
 
@@ -294,6 +288,37 @@ fn apply_percent_padding_values(
             &resolved[3],
         ),
     );
+    let vert = style.writing_mode.is_vertical();
+    let rtl = style.direction == Some(crate::text_shaping::TextDirection::Rtl);
+    let bs = match (vert, style.writing_mode.is_block_rtl()) {
+        (true, true) => 1,
+        (true, false) => 3,
+        (false, _) => 0,
+    };
+    let is = match (vert, style.writing_mode.is_inline_reversed() ^ rtl) {
+        (true, true) => 2,
+        (true, false) => 0,
+        (false, true) => 1,
+        (false, false) => 3,
+    };
+    let (be, ie) = ((bs + 2) % 4, (is + 2) % 4);
+    for (k, i) in [
+        ("padding-block-start", bs),
+        ("padding-block-end", be),
+        ("padding-inline-start", is),
+        ("padding-inline-end", ie),
+    ] {
+        data.props.insert(k.to_owned(), resolved[i].clone());
+    }
+    let pair = |a: usize, b: usize| {
+        if resolved[a] == resolved[b] {
+            resolved[a].clone()
+        } else {
+            format!("{} {}", resolved[a], resolved[b])
+        }
+    };
+    data.props.insert("padding-block".to_owned(), pair(bs, be));
+    data.props.insert("padding-inline".to_owned(), pair(is, ie));
 }
 
 fn is_abs_containing_block(s: &ComputedStyle) -> bool {

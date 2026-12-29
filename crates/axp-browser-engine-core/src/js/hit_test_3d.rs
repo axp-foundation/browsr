@@ -76,7 +76,7 @@ fn inv_mat3(m: [f64; 9]) -> Option<[f64; 9]> {
     ])
 }
 
-/// Test whether document-space point `(px, py)` hits local rect `[0, w] x [0, h]`
+/// Test whether document-space point `(px, py)` hits local rect `[0, w) x [0, h)`
 /// transformed by column-major 4x4 matrix `m`. Returns `Some(z_ndc)` on hit.
 fn hit_test_plane(m: &[f64; 16], w: f64, h: f64, px: f64, py: f64) -> Option<f64> {
     // 2D homography induced by z = 0: [sx, sy, sw]^T = H * [lx, ly, 1]^T (row-major).
@@ -94,7 +94,7 @@ fn hit_test_plane(m: &[f64; 16], w: f64, h: f64, px: f64, py: f64) -> Option<f64
     }
     let lx = u / t;
     let ly = v / t;
-    if lx < 0.0 || lx > w || ly < 0.0 || ly > h {
+    if lx < 0.0 || lx >= w || ly < 0.0 || ly >= h {
         return None;
     }
     let sw = m[3] * lx + m[7] * ly + m[15];
@@ -318,5 +318,15 @@ mod tests {
         assert_eq!(hit(154.0, 61.0), Some("green"));
         assert_eq!(hit(76.0, 154.0), Some("green"));
         assert_eq!(hit(154.0, 160.0), Some("green"));
+    }
+
+    #[test]
+    fn hit_test_plane_uses_half_open_right_and_bottom_bounds() {
+        let m = translate_mat4(108.0, 208.0);
+        assert!(hit_test_plane(&m, 50.0, 50.0, 108.0, 208.0).is_some());
+        assert!(hit_test_plane(&m, 50.0, 50.0, 157.0, 257.0).is_some());
+        assert!(hit_test_plane(&m, 50.0, 50.0, 158.0, 257.0).is_none());
+        assert!(hit_test_plane(&m, 50.0, 50.0, 157.0, 258.0).is_none());
+        assert!(hit_test_plane(&m, 50.0, 50.0, 158.0, 258.0).is_none());
     }
 }

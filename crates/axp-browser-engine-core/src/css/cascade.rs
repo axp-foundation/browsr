@@ -70,7 +70,6 @@ pub fn compute_styles_with_media(dom: &SlabDom, env: &MediaEnv) -> StyleMap {
 
 /// Compute cascaded styles for every live node in `dom` against `env`, parsing
 /// `extra_css` stylesheets after in-document `<style>` elements without cloning `dom`.
-#[cfg(test)]
 #[must_use]
 pub fn compute_styles_with_media_and_extra(
     dom: &SlabDom,

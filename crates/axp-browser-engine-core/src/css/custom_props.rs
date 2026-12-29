@@ -52,17 +52,22 @@ impl CustomPropScope {
         self.id
     }
 
-    /// Look up the effective value of `key`, walking from this scope to ancestors.
-    #[must_use]
-    pub fn get(&self, key: &str) -> Option<&str> {
+    /// Look up `(canonical_key, value)` for `key`, walking from this scope to ancestors.
+    fn get_entry(&self, key: &str) -> Option<(&str, &str)> {
         let mut current = Some(self);
         while let Some(scope) = current {
-            if let Some(entry) = scope.own.get(key) {
-                return entry.as_deref();
+            if let Some((k, v)) = scope.own.get_key_value(key) {
+                return v.as_deref().map(|val| (k.as_ref(), val));
             }
             current = scope.parent.as_deref();
         }
         None
+    }
+
+    /// Look up the effective value of `key`, walking from this scope to ancestors.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.get_entry(key).map(|(_, val)| val)
     }
 
     /// Materialize all effective `(name, value)` pairs from this scope and its ancestors.
@@ -127,6 +132,11 @@ pub(crate) fn contains_var_call(value: &str) -> bool {
     find_var_call(value).is_some()
 }
 
+/// Return `true` if `value` contains an ASCII case-insensitive `ident(` call.
+pub(crate) fn contains_ident_call(value: &str) -> bool {
+    find_ident_call(value).is_some()
+}
+
 /// Pre-parse `var(--name[, fallback])` calls in `value` once at parse time.
 ///
 /// Malformed syntax is encoded as [`VarPart::Invalid`] at the exact position
@@ -154,7 +164,10 @@ fn parse_var_template_inner(input: &str, depth: usize) -> Arc<[VarPart]> {
         let inner = &rest[args_start..args_start + close_rel];
         let (raw_name, fallback) = split_first_top_level_comma(inner);
         let name = raw_name.trim();
-        if !name.starts_with("--") || name.len() <= 2 {
+        let valid_name = (name.starts_with("--") && name.len() > 2)
+            || contains_ident_call(name)
+            || contains_var_call(name);
+        if !valid_name {
             parts.push(VarPart::Invalid);
             return Arc::from(parts);
         }
@@ -194,18 +207,21 @@ fn resolve_template_into<'a>(
     for part in parts {
         match part {
             VarPart::Invalid => return None,
-            VarPart::Text(text) => push_bounded(out, text.as_ref())?,
+            VarPart::Text(text) => {
+                if contains_ident_call(text.as_ref()) {
+                    resolve_into(text.as_ref(), props, active, depth, remaining_steps, out)?;
+                } else {
+                    push_bounded(out, text.as_ref())?;
+                }
+            }
             VarPart::Ref { name, fallback } => {
                 if *remaining_steps == 0 {
                     return None;
                 }
                 *remaining_steps -= 1;
-                let key = name.as_ref();
-                if depth >= MAX_VAR_DEPTH || active.contains(&key) {
-                    return None;
-                }
-                if let Some(raw_val) = props.and_then(|scope| scope.get(key)) {
-                    active.push(key);
+                let entry = lookup_var_entry(name.as_ref(), props, active, depth, remaining_steps)?;
+                if let Some((canon_key, raw_val)) = entry {
+                    active.push(canon_key);
                     let res = resolve_into(raw_val, props, active, depth + 1, remaining_steps, out);
                     active.pop();
                     res?;
@@ -228,7 +244,7 @@ pub(crate) fn resolve_var_references(
     value: &str,
     props: Option<&CustomPropScope>,
 ) -> Option<String> {
-    if !contains_var_call(value) {
+    if !contains_var_call(value) && !contains_ident_call(value) {
         return Some(value.to_owned());
     }
     let mut out = String::with_capacity(value.len().min(MAX_VAR_OUTPUT_BYTES));
@@ -236,6 +252,119 @@ pub(crate) fn resolve_var_references(
     let mut remaining_steps = MAX_VAR_STEPS;
     resolve_into(value, props, &mut active, 0, &mut remaining_steps, &mut out)?;
     Some(out)
+}
+
+fn lookup_var_entry<'a>(
+    raw_name: &'a str,
+    props: Option<&'a CustomPropScope>,
+    active: &mut Vec<&'a str>,
+    depth: usize,
+    remaining_steps: &mut usize,
+) -> Option<Option<(&'a str, &'a str)>> {
+    let is_dyn = contains_ident_call(raw_name) || contains_var_call(raw_name);
+    let buf;
+    let name = if is_dyn {
+        let mut tmp = String::new();
+        resolve_into(raw_name, props, active, depth, remaining_steps, &mut tmp)?;
+        buf = tmp.trim().to_owned();
+        buf.as_str()
+    } else {
+        raw_name
+    };
+    if !name.starts_with("--") || name.len() <= 2 {
+        return is_dyn.then_some(None);
+    }
+    if depth >= MAX_VAR_DEPTH || active.contains(&name) {
+        return None;
+    }
+    Some(props.and_then(|scope| scope.get_entry(name)))
+}
+
+fn find_next_subst(s: &str) -> Option<(usize, bool)> {
+    match (find_var_call(s), find_ident_call(s)) {
+        (Some(v), Some(i)) if i < v => Some((i, true)),
+        (Some(v), _) => Some((v, false)),
+        (None, Some(i)) => Some((i, true)),
+        (None, None) => None,
+    }
+}
+
+fn push_ident_tokens_simple(src: &str, out: &mut String) -> Option<()> {
+    use cssparser::{Parser, Token};
+    let mut parser = Parser::new(src);
+    while !parser.is_exhausted() {
+        match parser.next().ok()? {
+            Token::QuotedString(s) => out.push_str(s.as_ref()),
+            Token::Ident(s) => out.push_str(s.as_ref()),
+            Token::Number { value, .. } if value.is_finite() => {
+                out.push_str(&super::units::format_finite_css_num(*value));
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+fn eval_ident_fn<'a>(
+    inner: &'a str,
+    props: Option<&'a CustomPropScope>,
+    active: &mut Vec<&'a str>,
+    depth: usize,
+    remaining_steps: &mut usize,
+) -> Option<String> {
+    use cssparser::{ParseError, Parser, Token};
+
+    if depth > MAX_VAR_DEPTH || *remaining_steps == 0 {
+        return None;
+    }
+    *remaining_steps -= 1;
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut parser = Parser::new(trimmed);
+    while !parser.is_exhausted() {
+        let start = parser.position();
+        let tok = parser.next().ok()?.clone();
+        match tok {
+            Token::QuotedString(s) => out.push_str(s.as_ref()),
+            Token::Ident(s) => out.push_str(s.as_ref()),
+            Token::Number { value, .. } if value.is_finite() => {
+                out.push_str(&super::units::format_finite_css_num(value));
+            }
+            Token::Function(fname) => {
+                let is_ident = fname.eq_ignore_ascii_case("ident");
+                let is_var = fname.eq_ignore_ascii_case("var");
+                let _ = parser.parse_nested_block(|n| {
+                    while n.next().is_ok() {}
+                    Ok::<_, ParseError<()>>(())
+                });
+                let slice = parser.slice_from(start);
+                if is_ident {
+                    let close_rel = find_matching_paren(slice.get(6..)?)?;
+                    let val = eval_ident_fn(
+                        &slice[6..6 + close_rel],
+                        props,
+                        active,
+                        depth + 1,
+                        remaining_steps,
+                    )?;
+                    out.push_str(&val);
+                } else if is_var {
+                    let mut buf = String::new();
+                    resolve_into(slice, props, active, depth + 1, remaining_steps, &mut buf)?;
+                    push_ident_tokens_simple(&buf, &mut out)?;
+                } else {
+                    let ctx = super::units::LengthContext::default();
+                    let n = super::units::parse_number_with_ctx(slice, &ctx)?;
+                    out.push_str(&super::units::format_finite_css_num(n));
+                }
+            }
+            _ => return None,
+        }
+    }
+    (!out.is_empty() && out.len() <= MAX_VAR_OUTPUT_BYTES).then_some(out)
 }
 
 fn resolve_into<'a>(
@@ -247,26 +376,25 @@ fn resolve_into<'a>(
     out: &mut String,
 ) -> Option<()> {
     let mut rest = input;
-    while let Some(var_pos) = find_var_call(rest) {
+    while let Some((pos, is_ident)) = find_next_subst(rest) {
         if *remaining_steps == 0 {
             return None;
         }
         *remaining_steps -= 1;
-        push_bounded(out, &rest[..var_pos])?;
-        let args_start = var_pos + 4;
+        push_bounded(out, &rest[..pos])?;
+        let args_start = pos + if is_ident { 6 } else { 4 };
         let close_rel = find_matching_paren(&rest[args_start..])?;
         let inner = &rest[args_start..args_start + close_rel];
+        if is_ident {
+            let val = eval_ident_fn(inner, props, active, depth + 1, remaining_steps)?;
+            push_bounded(out, &val)?;
+            rest = &rest[args_start + close_rel + 1..];
+            continue;
+        }
         let (raw_name, fallback) = split_first_top_level_comma(inner);
-        let name = raw_name.trim();
-        if !name.starts_with("--") || name.len() <= 2 {
-            return None;
-        }
-        if depth >= MAX_VAR_DEPTH || active.contains(&name) {
-            return None;
-        }
-
-        if let Some(raw_val) = props.and_then(|scope| scope.get(name)) {
-            active.push(name);
+        let entry = lookup_var_entry(raw_name.trim(), props, active, depth, remaining_steps)?;
+        if let Some((canon_key, raw_val)) = entry {
+            active.push(canon_key);
             let res = resolve_into(raw_val, props, active, depth + 1, remaining_steps, out);
             active.pop();
             res?;
@@ -293,63 +421,41 @@ fn push_bounded(out: &mut String, chunk: &str) -> Option<()> {
 }
 
 fn find_var_call(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let len = bytes.len();
-    if len < 4 {
-        return None;
-    }
-    if !bytes.contains(&b'"') && !bytes.contains(&b'\'') {
-        let mut idx = 3usize;
-        while idx < len {
-            if bytes[idx] == b'('
-                && (bytes[idx - 3] | 0x20) == b'v'
-                && (bytes[idx - 2] | 0x20) == b'a'
-                && (bytes[idx - 1] | 0x20) == b'r'
-                && (idx == 3 || !is_ident_char(bytes[idx - 4]))
-            {
-                return Some(idx - 3);
-            }
-            idx += 1;
-        }
-        return None;
-    }
-    find_var_call_quoted(bytes)
+    find_fn_call(s, b"var")
 }
 
-fn find_var_call_quoted(bytes: &[u8]) -> Option<usize> {
-    let len = bytes.len();
-    let mut idx = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    while idx < len {
+fn find_ident_call(s: &str) -> Option<usize> {
+    find_fn_call(s, b"ident")
+}
+
+fn matches_fn_name_at(bytes: &[u8], start: usize, name: &[u8]) -> bool {
+    name.iter()
+        .enumerate()
+        .all(|(i, &ch)| (bytes[start + i] | 0x20) == ch)
+        && (start == 0 || !is_ident_char(bytes[start - 1]))
+}
+
+fn find_fn_call(s: &str, name: &[u8]) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let n = name.len();
+    if bytes.len() <= n {
+        return None;
+    }
+    let has_quote = bytes.contains(&b'"') || bytes.contains(&b'\'');
+    let (mut idx, mut quote, mut escaped) = (if has_quote { 0 } else { n }, None::<u8>, false);
+    while idx < bytes.len() {
         let b = bytes[idx];
         if escaped {
             escaped = false;
-            idx += 1;
-            continue;
-        }
-        if let Some(q) = quote {
-            if b == b'\\' {
-                escaped = true;
-            } else if b == q {
+        } else if let Some(q) = quote {
+            escaped = b == b'\\';
+            if b == q {
                 quote = None;
             }
-            idx += 1;
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
+        } else if b == b'"' || b == b'\'' {
             quote = Some(b);
-            idx += 1;
-            continue;
-        }
-        if b == b'('
-            && idx >= 3
-            && (bytes[idx - 3] | 0x20) == b'v'
-            && (bytes[idx - 2] | 0x20) == b'a'
-            && (bytes[idx - 1] | 0x20) == b'r'
-            && (idx == 3 || !is_ident_char(bytes[idx - 4]))
-        {
-            return Some(idx - 3);
+        } else if b == b'(' && idx >= n && matches_fn_name_at(bytes, idx - n, name) {
+            return Some(idx - n);
         }
         idx += 1;
     }
@@ -483,7 +589,7 @@ pub(super) fn collect_custom_props<'a>(
             {
                 return;
             }
-            if decl.has_var {
+            if decl.has_var || contains_ident_call(raw_val) {
                 has_var_in_delta = true;
             }
             Some(Arc::clone(&decl.value))
@@ -525,17 +631,11 @@ fn resolve_delta_var_values(
     delta: &mut FxHashMap<Arc<str>, Option<Arc<str>>>,
 ) {
     let (cyclic_names, has_intra_delta_edge) = find_cyclic_custom_props(delta);
-    let owned_scope = if has_intra_delta_edge {
-        for cyclic_name in cyclic_names {
-            delta.insert(cyclic_name, None);
-        }
-        Some(CustomPropScope::new(parent_props.cloned(), delta.clone()))
-    } else {
-        for cyclic_name in cyclic_names {
-            delta.insert(cyclic_name, None);
-        }
-        None
-    };
+    for cyclic_name in cyclic_names {
+        delta.insert(cyclic_name, None);
+    }
+    let owned_scope =
+        has_intra_delta_edge.then(|| CustomPropScope::new(parent_props.cloned(), delta.clone()));
     let lookup_scope = owned_scope
         .as_deref()
         .or_else(|| parent_props.map(Arc::as_ref));
@@ -544,7 +644,7 @@ fn resolve_delta_var_values(
         let Some(raw) = val.as_deref() else {
             continue;
         };
-        if !contains_var_call(raw) {
+        if !contains_var_call(raw) && !contains_ident_call(raw) {
             continue;
         }
         out.clear();
@@ -578,6 +678,9 @@ fn find_cyclic_custom_props(
         };
         if !contains_var_call(raw) {
             continue;
+        }
+        if contains_ident_call(raw) {
+            has_intra_delta_edge = true;
         }
         refs.clear();
         collect_top_level_var_refs(raw, &mut refs);
@@ -929,5 +1032,75 @@ mod tests {
                 "mismatch for {case:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolves_ident_function_in_custom_props_and_var_names() {
+        let map = props(&[("--target", "PASS"), ("--prefix", "--")]);
+        assert_eq!(
+            resolve_var_references("ident(\"x\")", Some(&map)).as_deref(),
+            Some("x")
+        );
+        assert_eq!(
+            resolve_var_references("var(ident(\"--target\"))", Some(&map)).as_deref(),
+            Some("PASS")
+        );
+        assert_eq!(
+            resolve_var_references("var(ident(var(--prefix) \"target\"))", Some(&map)).as_deref(),
+            Some("PASS")
+        );
+        assert_eq!(
+            resolve_var_references("var(ident(\"bad\"))", Some(&map)),
+            None
+        );
+        assert_eq!(
+            resolve_var_references("var(ident(\"bad\"), PASS)", Some(&map)).as_deref(),
+            Some("PASS")
+        );
+        let tpl = parse_var_template("var(ident(\"--target\"))");
+        assert_eq!(
+            resolve_var_template(&tpl, Some(&map)).as_deref(),
+            Some("PASS")
+        );
+        let tpl_fb = parse_var_template("var(ident(\"bad\"), PASS)");
+        assert_eq!(
+            resolve_var_template(&tpl_fb, Some(&map)).as_deref(),
+            Some("PASS")
+        );
+
+        let reg = PropertyRegistry::default();
+        let make_decl = |p: &str, v: &str| {
+            let has_var = contains_var_call(v);
+            Declaration {
+                property: Arc::from(p),
+                value: Arc::from(v),
+                normalized_value: Arc::from(v),
+                important: false,
+                has_var,
+                var_template: has_var.then(|| parse_var_template(v)),
+                wide: crate::css::types::CssWideKeyword::None,
+                flags: crate::css::types::DeclFlags::from_bits(
+                    crate::css::types::DeclFlags::IS_CUSTOM,
+                ),
+                longhand_id: crate::css::types::NO_LONGHAND,
+            }
+        };
+        let decls = [
+            make_decl("--myprop3", "PASS"),
+            make_decl(
+                "--var-with-ident-fn",
+                "var(ident(\"--myprop\" calc(3 * sign(1em - 1px))), FAIL2)",
+            ),
+        ];
+        let scope = collect_custom_props(
+            None,
+            &reg,
+            decls.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .expect("same-scope ident() resolution");
+        assert_eq!(scope.get("--var-with-ident-fn"), Some("PASS"));
     }
 }

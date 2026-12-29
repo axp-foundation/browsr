@@ -256,18 +256,18 @@ fn ancestor_chain(tree: &BoxTree, target: BoxId) -> Option<Vec<BoxId>> {
     Some(chain)
 }
 
-fn match_next_placed<'a>(
-    children: &'a [PlacedChild],
+fn find_next_placed_chain_idx(
+    children: &[PlacedChild],
     chain: &[BoxId],
     chain_idx: usize,
-) -> Option<(usize, &'a PlacedChild)> {
+) -> Option<(usize, usize)> {
     // Prefer the deepest ancestor-chain match so hoisted out-of-flow boxes
     // (position: fixed / absolute) are followed directly instead of descending
     // into an intermediate in-flow ancestor.
     for idx in (chain_idx + 1..chain.len()).rev() {
         let candidate = chain[idx];
-        if let Some(child) = children.iter().find(|c| c.box_id == candidate) {
-            return Some((idx, child));
+        if let Some(first_pos) = children.iter().position(|c| c.box_id == candidate) {
+            return Some((idx, first_pos));
         }
     }
     None
@@ -388,7 +388,7 @@ fn find_inline_run_geom(
 ///
 /// Walks the `BoxTree` ancestor path in `O(depth)` steps, handling hoisted out-of-flow
 /// boxes (`position: absolute` / `fixed`), `position: relative`, `position: sticky`,
-/// `transform` translations, and inline element fragments.
+/// `transform` translations, multi-column fragmented slices, and inline element fragments.
 #[must_use]
 pub fn query_fragment_geometry(
     tree: &BoxTree,
@@ -416,31 +416,64 @@ pub fn query_fragment_geometry(
             })
         }),
     };
-    let mut current = root;
-    let mut chain_idx = 0usize;
-    let mut place = Place::of_page(viewport);
-    let mut scrolling = ScrollWalk::new(page_overflow(dom, styles));
-    let (mut parent_slot, mut offset_parent) = (None, None);
-    let mut pct_base_w = viewport.width;
+    let initial = NodeScope {
+        abs_x: 0.0,
+        abs_y: 0.0,
+        my_slot: None,
+        offset_parent: None,
+        pct_base_w: viewport.width,
+        moves_with_page: false,
+        scrolled: (0.0, 0.0),
+        #[cfg(test)]
+        layer: HitLayer::Normal,
+        #[cfg(test)]
+        z_index: 0,
+    };
+    query_from_placed(
+        tree,
+        root,
+        &chain,
+        0,
+        dom_slot,
+        target_id,
+        initial,
+        Place::of_page(viewport),
+        &ctx,
+        &mut ScrollWalk::new(page_overflow(dom, styles)),
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn query_from_placed(
+    tree: &BoxTree,
+    mut current: &PlacedChild,
+    chain: &[BoxId],
+    mut chain_idx: usize,
+    dom_slot: u32,
+    target_id: BoxId,
+    mut parent: NodeScope,
+    mut place: Place,
+    ctx: &GeomCtx<'_>,
+    scrolling: &mut ScrollWalk,
+) -> Option<FragmentBoxGeom> {
     loop {
         let node = tree.get(current.box_id)?;
-        let node_style = tree.node_style(node, styles, &ctx.default_style);
+        let node_style = tree.node_style(node, ctx.styles, &ctx.default_style);
         let pos = step_frame_position(
             current,
             place,
-            parent_slot,
-            offset_parent,
+            parent.my_slot,
+            parent.offset_parent,
             node,
             node_style,
-            &ctx,
-            &mut scrolling,
+            ctx,
+            scrolling,
         );
-        let (border, padding) = resolve_box_edges(node_style, viewport, pct_base_w);
+        let (border, padding) = resolve_box_edges(node_style, ctx.viewport, parent.pct_base_w);
         let my_slot = node
             .dom_slot
             .filter(|_| node.pseudo.is_none())
-            .or(parent_slot);
+            .or(parent.my_slot);
 
         if current.box_id == target_id {
             return Some(FragmentBoxGeom {
@@ -452,8 +485,8 @@ pub fn query_fragment_geometry(
                 },
                 border,
                 padding,
-                parent_slot,
-                offset_parent_slot: offset_parent,
+                parent_slot: parent.my_slot,
+                offset_parent_slot: parent.offset_parent,
                 is_fixed: pos.is_fixed,
                 is_sticky: pos.is_sticky,
                 moves_with_page: pos.inner.moves_with_page,
@@ -461,24 +494,12 @@ pub fn query_fragment_geometry(
             });
         }
 
-        let next_pct_w = child_pct_base_width(&current.fragment, border, padding);
-        if let Some((next_idx, next_child)) =
-            match_next_placed(&current.fragment.children, &chain, chain_idx)
-        {
-            current = next_child;
-            chain_idx = next_idx;
-            place = pos.inner;
-            parent_slot = my_slot;
-            offset_parent = pos.next_offset_parent;
-            pct_base_w = next_pct_w;
-            continue;
-        }
         let scope = NodeScope {
             abs_x: pos.inner.parent.x,
             abs_y: pos.inner.parent.y,
             my_slot,
             offset_parent: pos.next_offset_parent,
-            pct_base_w: next_pct_w,
+            pct_base_w: child_pct_base_width(&current.fragment, border, padding),
             moves_with_page: pos.inner.moves_with_page,
             scrolled: pos.inner.scrolled_within(),
             #[cfg(test)]
@@ -486,8 +507,70 @@ pub fn query_fragment_geometry(
             #[cfg(test)]
             z_index: 0,
         };
-        return find_inline_geom_in_fragment(&current.fragment, dom_slot, scope, &ctx);
+        let children = &current.fragment.children;
+        let Some((next_idx, first_pos)) = find_next_placed_chain_idx(children, chain, chain_idx)
+        else {
+            return find_inline_geom_in_fragment(&current.fragment, dom_slot, scope, ctx);
+        };
+        let candidate = chain[next_idx];
+        let has_more = children[first_pos + 1..]
+            .iter()
+            .any(|c| c.box_id == candidate);
+        if !has_more {
+            current = &children[first_pos];
+            chain_idx = next_idx;
+            parent = scope;
+            place = pos.inner;
+            continue;
+        }
+        return merge_matching_slices(
+            tree,
+            &children[first_pos..],
+            candidate,
+            chain,
+            next_idx,
+            dom_slot,
+            target_id,
+            scope,
+            pos.inner,
+            ctx,
+            scrolling,
+        );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_matching_slices(
+    tree: &BoxTree,
+    children: &[PlacedChild],
+    candidate: BoxId,
+    chain: &[BoxId],
+    next_idx: usize,
+    dom_slot: u32,
+    target_id: BoxId,
+    scope: NodeScope,
+    place: Place,
+    ctx: &GeomCtx<'_>,
+    scrolling: &mut ScrollWalk,
+) -> Option<FragmentBoxGeom> {
+    let mut merged: Option<FragmentBoxGeom> = None;
+    for child in children {
+        if child.box_id != candidate {
+            continue;
+        }
+        if let Some(geom) = query_from_placed(
+            tree, child, chain, next_idx, dom_slot, target_id, scope, place, ctx, scrolling,
+        ) {
+            merged = Some(match merged {
+                None => geom,
+                Some(mut acc) => {
+                    acc.bounds = acc.bounds.union(&geom.bounds);
+                    acc
+                }
+            });
+        }
+    }
+    merged
 }
 
 /// Query just the document-space border-box [`Rect`] for a single `dom_slot`
@@ -712,5 +795,55 @@ mod tests {
         let top = |id| layout.get(find_by_id(&dom, id)).expect("box").bounds.y;
         assert_eq!(top("head"), 3.0);
         assert_eq!(top("side"), 154.0);
+    }
+
+    #[test]
+    fn query_fragment_geometry_unions_inline_slices_in_multicol() {
+        let html = r#"<!doctype html><body style="margin:0;padding:0">
+            <div style="columns:3;column-fill:auto;column-gap:10px;width:320px;height:50px;font-size:8px;line-height:16px">
+                p<br>ppp
+                <span id="outer">
+                    <span id="middle">
+                        <span id="inner1">pppp pppp</span>
+                        <span id="inner2">pppp pppp</span>
+                    </span>
+                    pppp pppp pppp pppp pppp pppp pppp pppp
+                </span>
+            </div>
+        </body>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport::default();
+        let box_tree = build_box_tree(&dom, &styles);
+        let root_placed = layout_box_tree(&box_tree, &styles, ConstraintSpace::from_viewport(vp))
+            .expect("root fragment");
+        let layout_tree = fragment_to_layout_tree(&box_tree, &root_placed, &dom, &styles, vp);
+
+        let outer_slot = find_by_id(&dom, "outer");
+        let outer = query_fragment_geometry(&box_tree, &root_placed, &dom, &styles, vp, outer_slot)
+            .unwrap_or_else(|| panic!("direct geom missing for #outer"));
+        assert!(
+            outer.bounds.width >= 200.0 && outer.bounds.height > 16.0,
+            "expected #outer to union slices across columns, got {:?}",
+            outer.bounds
+        );
+        for id in ["middle", "inner1", "inner2"] {
+            let slot = find_by_id(&dom, id);
+            let direct = query_fragment_geometry(&box_tree, &root_placed, &dom, &styles, vp, slot)
+                .unwrap_or_else(|| panic!("direct geom missing for #{id}"));
+            let expected = layout_tree
+                .get(slot)
+                .unwrap_or_else(|| panic!("layout box missing for #{id}"))
+                .bounds;
+            assert!(
+                direct.bounds.width > 0.0 && direct.bounds.height > 0.0,
+                "expected non-empty rect for #{id}, got {:?}",
+                direct.bounds
+            );
+            assert!(
+                expected.width > 0.0 && expected.height > 0.0,
+                "expected non-empty layout box for #{id}, got {expected:?}"
+            );
+        }
     }
 }

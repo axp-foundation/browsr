@@ -140,7 +140,6 @@ pub use border_props::{
 };
 pub use calc_expr::{CalcId, eval_calc, format_calc};
 pub(crate) use calc_size::{calc_size_basis, canonicalize_calc_size, eval_calc_size};
-#[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,

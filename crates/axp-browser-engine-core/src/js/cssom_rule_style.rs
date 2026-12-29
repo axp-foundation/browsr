@@ -32,9 +32,13 @@ impl RuleStyleData {
             if i > 0 {
                 out.push(' ');
             }
+            let (val, important) = strip_important(v);
             out.push_str(k);
             out.push_str(": ");
-            out.push_str(v);
+            out.push_str(val);
+            if important {
+                out.push_str(" !important");
+            }
             out.push(';');
         }
         out
@@ -46,10 +50,24 @@ impl RuleStyleData {
             .iter()
             .rev()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map_or("", |(_, v)| v.as_str())
+            .map_or("", |(_, v)| strip_important(v).0)
+    }
+
+    fn get_priority(&self, name: &str) -> &str {
+        let key = name.trim();
+        self.decls
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .filter(|(_, v)| strip_important(v).1)
+            .map_or("", |_| "important")
     }
 
     fn set_value(&mut self, name: &str, value: &str) {
+        self.set_value_with_priority(name, value, false);
+    }
+
+    fn set_value_with_priority(&mut self, name: &str, value: &str, important: bool) {
         let key = name.trim();
         let val = value.trim();
         if key.is_empty() {
@@ -63,12 +81,15 @@ impl RuleStyleData {
         if !is_custom && !crate::css::validate_property_value(key, val) {
             return;
         }
-        let stored_val = if is_custom {
+        let mut stored_val = if is_custom {
             val.to_owned()
         } else {
             crate::js::dom_extras::canonicalize_decimal_token(key, val)
                 .unwrap_or_else(|| val.to_owned())
         };
+        if important {
+            stored_val.push_str(" !important");
+        }
         let stored_key = if is_custom {
             key.to_owned()
         } else {
@@ -107,9 +128,23 @@ fn ensure_rule_style_handler(vm: &mut Vm) -> EcmaResult<Handle> {
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(rule_style_proxy_get))?;
     define_method(vm, handler, "set", Box::new(rule_style_proxy_set))?;
+    define_method(vm, handler, "has", Box::new(rule_style_proxy_has))?;
     crate::js::internal_roots::pin_realm_gc_root(vm, handler);
     crate::js::internal_roots::set_realm_state(vm, RuleStyleHandlerRoot(handler));
     Ok(handler)
+}
+
+fn strip_important(raw: &str) -> (&str, bool) {
+    let t = raw.trim();
+    const IMP: &str = "important";
+    if let Some(rest_len) = t.len().checked_sub(IMP.len())
+        && t.get(rest_len..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(IMP))
+        && let Some(head) = t[..rest_len].trim_end().strip_suffix('!')
+    {
+        return (head.trim_end(), true);
+    }
+    (t, false)
 }
 
 fn parse_declarations(css: &str) -> Vec<(String, String)> {
@@ -175,6 +210,7 @@ pub(super) fn build_rule_style_decl(vm: &mut Vm, css: &str) -> EcmaResult<Handle
     )?;
     define_accessor(vm, target, "length", Some(Box::new(rs_get_length)), None)?;
     define_method(vm, target, "getPropertyValue", Box::new(rs_get_prop))?;
+    define_method(vm, target, "getPropertyPriority", Box::new(rs_get_priority))?;
     define_method(vm, target, "setProperty", Box::new(rs_set_prop))?;
     define_method(vm, target, "removeProperty", Box::new(rs_remove_prop))?;
     define_method(vm, target, "item", Box::new(rs_item))?;
@@ -207,7 +243,13 @@ fn rule_style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
     let prop = arg_str(vm, args, 1);
     if matches!(
         prop.as_str(),
-        "getPropertyValue" | "setProperty" | "removeProperty" | "item" | "length" | "cssText"
+        "getPropertyValue"
+            | "getPropertyPriority"
+            | "setProperty"
+            | "removeProperty"
+            | "item"
+            | "length"
+            | "cssText"
     ) {
         return get_prop(vm, target_obj, &prop);
     }
@@ -262,6 +304,54 @@ fn rule_style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
     Ok(js_bool(true))
 }
 
+fn rule_style_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let Some(target_obj) = target.as_handle() else {
+        return Ok(js_bool(false));
+    };
+    let key_val = arg(args, 1);
+    if let Some(h) = key_val.as_handle()
+        && h.kind() == HeapKind::Symbol
+    {
+        let Some(sym) = vm.heap.symbol(h) else {
+            return Ok(js_bool(false));
+        };
+        let sym_key = format!("\u{0001}__sym_{}", sym.id);
+        let has = vm
+            .heap
+            .get_own_property(target_obj, &sym_key, &vm.shapes)
+            .is_some();
+        return Ok(js_bool(has));
+    }
+    let prop = arg_str(vm, args, 1);
+    if matches!(
+        prop.as_str(),
+        "getPropertyValue"
+            | "getPropertyPriority"
+            | "setProperty"
+            | "removeProperty"
+            | "item"
+            | "length"
+            | "cssText"
+    ) {
+        return Ok(js_bool(true));
+    }
+    if !prop.is_empty()
+        && prop.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(idx) = prop.parse::<usize>()
+    {
+        let in_bounds = vm
+            .host_data::<RuleStyleData>(target_obj)
+            .is_some_and(|d| idx < d.decls.len());
+        return Ok(js_bool(in_bounds));
+    }
+    Ok(js_bool(
+        vm.heap
+            .get_own_property(target_obj, &prop, &vm.shapes)
+            .is_some(),
+    ))
+}
+
 fn rs_get_css_text(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let css = rule_style_data(vm, this)
         .map(RuleStyleData::serialize)
@@ -290,11 +380,32 @@ fn rs_get_prop(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
     js_str(vm, &val)
 }
 
+fn rs_get_priority(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let name = arg_str(vm, args, 0);
+    let prio = rule_style_data(vm, this)
+        .map(|d| d.get_priority(&name).to_owned())
+        .unwrap_or_default();
+    js_str(vm, &prio)
+}
+
 fn rs_set_prop(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let name = arg_str(vm, args, 0);
     let val = arg_str(vm, args, 1);
+    let raw_prio = if args.len() > 2 {
+        arg_str(vm, args, 2)
+    } else {
+        String::new()
+    };
+    let prio = raw_prio.trim();
+    let important = if prio.is_empty() {
+        false
+    } else if prio.eq_ignore_ascii_case("important") {
+        true
+    } else {
+        return Ok(js_undef());
+    };
     if let Some(data) = rule_style_data_mut(vm, this) {
-        data.set_value(&name, &val);
+        data.set_value_with_priority(&name, &val, important);
     }
     Ok(js_undef())
 }
@@ -350,5 +461,37 @@ mod tests {
         data.set_value("width", "0px");
         data.set_value("width", "1.px");
         assert_eq!(data.get_value("width"), "0px");
+    }
+
+    #[test]
+    fn rule_style_strips_important_and_reports_priority() {
+        let data = RuleStyleData::from_css(
+            "color: green !important; --x: red!IMPORTANT; background: blue ! important; opacity: 1;",
+        );
+        assert_eq!(data.get_value("color"), "green");
+        assert_eq!(data.get_priority("color"), "important");
+        assert_eq!(data.get_value("--x"), "red");
+        assert_eq!(data.get_priority("--x"), "important");
+        assert_eq!(data.get_value("background"), "blue");
+        assert_eq!(data.get_priority("background"), "important");
+        assert_eq!(data.get_value("opacity"), "1");
+        assert_eq!(data.get_priority("opacity"), "");
+        assert_eq!(data.get_priority("missing"), "");
+        assert_eq!(
+            data.serialize(),
+            "color: green !important; --x: red !important; background: blue !important; opacity: 1;"
+        );
+
+        let mut mutable = RuleStyleData::from_css("--var2:red!important;");
+        assert_eq!(mutable.serialize(), "--var2: red !important;");
+        assert_eq!(mutable.get_value("--var2"), "red");
+        assert_eq!(mutable.get_priority("--var2"), "important");
+        mutable.set_value_with_priority("--var2", "pink", true);
+        assert_eq!(mutable.serialize(), "--var2: pink !important;");
+        assert_eq!(mutable.get_value("--var2"), "pink");
+        assert_eq!(mutable.get_priority("--var2"), "important");
+        mutable.set_value_with_priority("--var2", "blue", false);
+        assert_eq!(mutable.serialize(), "--var2: blue;");
+        assert_eq!(mutable.get_priority("--var2"), "");
     }
 }
