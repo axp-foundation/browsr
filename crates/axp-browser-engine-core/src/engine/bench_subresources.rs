@@ -311,11 +311,27 @@ fn scan_dom_node_for_subresources(
         tag.eq_ignore_ascii_case("iframe"),
         tag.eq_ignore_ascii_case("img"),
     );
-    let (has_inline_style, is_nomodule) = (slot.attr("style").is_some(), slot.attr("nomodule").is_some());
+    let (has_inline_style, is_nomodule) = (
+        slot.attr("style").is_some(),
+        slot.attr("nomodule").is_some(),
+    );
     let (slot_index, generation) = (slot.slot_index, slot.generation);
-    let srcdoc_sb = is_iframe.then(|| slot.attr("srcdoc").map(|s| (slot.attr("sandbox").map(str::to_owned), s.to_owned()))).flatten();
-    let src_opt = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let raw_type = if is_script && src_opt.is_none() { slot.attr("type").map(str::trim).unwrap_or("").to_owned() } else { String::new() };
+    let srcdoc_sb = is_iframe
+        .then(|| {
+            slot.attr("srcdoc")
+                .map(|s| (slot.attr("sandbox").map(str::to_owned), s.to_owned()))
+        })
+        .flatten();
+    let src_opt = slot
+        .attr("src")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let raw_type = if is_script && src_opt.is_none() {
+        slot.attr("type").map(str::trim).unwrap_or("").to_owned()
+    } else {
+        String::new()
+    };
     let sandbox_opaque = is_iframe && crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0;
     if has_inline_style {
         super::subresource_hints::scan_inline_style_images(frame, idx, max_hints);
@@ -748,45 +764,24 @@ pub(super) fn parse_fetch_subresource_meta(
 }
 
 pub(super) fn subresource_url_header(headers: &[(String, String)]) -> Option<String> {
-    headers.iter().find_map(|(name, value)| {
-        let is_url_hdr = name.eq_ignore_ascii_case("x-axp-url")
-            || name.eq_ignore_ascii_case("content-location")
-            || name.eq_ignore_ascii_case("location");
-        let trimmed = value.trim();
-        (is_url_hdr && !trimmed.is_empty()).then(|| trimmed.to_owned())
+    headers.iter().find_map(|(n, v)| {
+        let ok = n.eq_ignore_ascii_case("x-axp-url") || n.eq_ignore_ascii_case("content-location") || n.eq_ignore_ascii_case("location");
+        (ok && !v.trim().is_empty()).then(|| v.trim().to_owned())
     })
 }
 
-fn has_document_hint(
-    hints: &[WireSubresourceHint],
-    base_url: &str,
-    src: &str,
-    resolved: &str,
-    iframe_slot: Option<u32>,
-) -> bool {
-    let target = strip_url_fragment(resolved);
-    let src_no_frag = strip_url_fragment(src);
+fn has_document_hint(hints: &[WireSubresourceHint], base: &str, src: &str, resolved: &str, slot: Option<u32>) -> bool {
+    let (target, src_nf) = (strip_url_fragment(resolved), strip_url_fragment(src));
     hints.iter().any(|h| {
-        if h.kind != WireSubresourceKind::Document {
-            return false;
-        }
-        if let (Some(want), Some(have)) = (iframe_slot, h.iframe_slot) {
-            return want == have;
-        }
-        strip_url_fragment(&h.raw_url) == src_no_frag
-            || strip_url_fragment(&resolve_url_against_base(base_url, &h.raw_url)) == target
+        if h.kind != WireSubresourceKind::Document { return false; }
+        if let (Some(w), Some(s)) = (slot, h.iframe_slot) { return w == s; }
+        strip_url_fragment(&h.raw_url) == src_nf || strip_url_fragment(&resolve_url_against_base(base, &h.raw_url)) == target
     })
 }
 
-pub(super) fn record_turn_subresource_hints(
-    frame: &mut FrameState,
-    outcome: &crate::js::JsRunOutcome,
-    max_hints: usize,
-) {
-    append_missing_module_hints(frame, &outcome.missing_module_urls, max_hints);
-    frame
-        .queued_fetches
-        .extend(outcome.pending_fetches.iter().cloned());
+pub(super) fn record_turn_subresource_hints(frame: &mut FrameState, out: &crate::js::JsRunOutcome, max: usize) {
+    append_missing_module_hints(frame, &out.missing_module_urls, max);
+    frame.queued_fetches.extend(out.pending_fetches.iter().cloned());
 }
 
 #[cfg(test)]

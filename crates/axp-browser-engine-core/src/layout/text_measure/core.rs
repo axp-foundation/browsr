@@ -174,8 +174,10 @@ fn measure_line_width_with_direction_and_axes(
         let weight = axes.weight.round().clamp(100.0, 900.0) as u16;
         let italic = axes.italic != 0.0;
         #[allow(clippy::type_complexity)]
-        let mut fb_cache: std::collections::HashMap<char, Option<(std::sync::Arc<[u8]>, FontId)>> =
-            std::collections::HashMap::new();
+        let mut fb_cache: std::collections::HashMap<
+            char,
+            Option<(std::sync::Arc<[u8]>, FontId)>,
+        > = std::collections::HashMap::new();
         let mut resolve_fb = |ch: char| {
             if let Some(cached) = fb_cache.get(&ch) {
                 return cached.clone();
