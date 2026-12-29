@@ -100,7 +100,8 @@ pub(super) fn event_source_ctor(
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let url = validate_url(vm, &arg_str(vm, args, 0), &["http", "https"], "EventSource")?;
+    let url = arg_str(vm, args, 0);
+    let url = validate_url(vm, &url, &["http", "https"], "EventSource")?;
     let with_credentials = arg(args, 1)
         .as_handle()
         .and_then(|h| {

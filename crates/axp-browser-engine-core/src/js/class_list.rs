@@ -7,6 +7,7 @@ use ecmar::{EcmaError, EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::NodeSlot;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     EcmarWrapperCache, MAX_ELEMENT_WRAPPERS, StatelessMethodFn, WrapperCacheKey, alloc_array,
     alloc_object_with_proto, arg, arg_str, define_stateless_accessor, define_stateless_method,
@@ -14,8 +15,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_attribute_mutation;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 /// Backing reference stored as [`HostData`] on `DOMTokenList` objects.
 #[derive(Clone, Debug)]
@@ -146,10 +146,13 @@ pub(crate) fn ensure_dom_token_list_proto(vm: &mut Vm) -> EcmaResult<Handle> {
     crate::js::internal_roots::pin_realm_gc_root(vm, proto);
     crate::js::internal_roots::set_realm_state(vm, DomTokenListProto(proto));
     let methods: &[(&str, StatelessMethodFn)] = &[
-        ("add", class_list_add),
-        ("remove", class_list_remove),
-        ("toggle", crate::js::class_list_proxy::class_list_toggle),
-        ("replace", class_list_replace),
+        ("add", reacting!(class_list_add)),
+        ("remove", reacting!(class_list_remove)),
+        (
+            "toggle",
+            reacting!(crate::js::class_list_proxy::class_list_toggle),
+        ),
+        ("replace", reacting!(class_list_replace)),
         ("contains", class_list_contains),
         ("item", class_list_item),
         ("supports", crate::js::class_list_proxy::token_list_supports),
@@ -216,7 +219,7 @@ pub(super) fn require_token_list_handle_pub(vm: &Vm, this: JsValue) -> EcmaResul
 fn require_token_list_handle(vm: &Vm, this: JsValue) -> EcmaResult<TokenListHandle> {
     if let Some(tl) = get_this_data::<TokenListHandle>(vm, this) {
         let h = &tl.element;
-        let live = with_doc_dom(vm, h.doc_id, |state| {
+        let live = read_doc_dom(vm, h.doc_id, |state| {
             state.dom.get_checked(h.slot, h.generation).is_some()
         })?;
         if live {
@@ -323,7 +326,7 @@ pub(super) fn read_token_list_attr<R>(
     if let Some(tl) = get_this_data::<TokenListHandle>(vm, this) {
         let h = &tl.element;
         let attr = tl.attr;
-        return with_doc_dom(vm, h.doc_id, |state| {
+        return read_doc_dom(vm, h.doc_id, |state| {
             state
                 .dom
                 .get_checked(h.slot, h.generation)
@@ -332,7 +335,7 @@ pub(super) fn read_token_list_attr<R>(
         .ok_or_else(|| type_error("stale or removed DOM element handle"));
     }
     let handle = require_live_handle(vm, this)?;
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let raw = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -410,12 +413,10 @@ fn check_and_set_token_attr(
     let old_val = is_tracked
         .then(|| node.attr(attr).map(str::to_owned))
         .flatten();
-    if joined.is_empty() {
-        let _ = node.remove_attr(attr);
-        if is_tracked {
-            dom.note_index_attr_change(slot, attr, old_val, None);
-        }
-    } else if is_tracked {
+    if joined.is_empty() && node.attr(attr).is_none() {
+        return Ok(());
+    }
+    if is_tracked {
         node.set_attr(attr, joined.clone());
         dom.note_index_attr_change(slot, attr, old_val, Some(joined));
     } else {
@@ -459,7 +460,6 @@ fn token_list_set_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRes
             state.dom_mutated = true;
         }
     })?;
-    record_attribute_mutation(vm, handle, attr);
     Ok(js_undef())
 }
 
@@ -503,6 +503,7 @@ fn class_list_add(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
                     .any(|existing| existing == token)
         });
         if !has_new {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let mut out = String::with_capacity(raw.len() + total_bytes);
@@ -529,9 +530,7 @@ fn class_list_add(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
         }
         Ok(true)
     })?;
-    if outcome? {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    outcome?;
     Ok(js_undef())
 }
 
@@ -563,6 +562,7 @@ fn class_list_remove(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
             .split_ascii_whitespace()
             .any(|existing| removals.iter().any(|r| r == existing))
         {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let mut out = String::with_capacity(raw.len());
@@ -577,9 +577,7 @@ fn class_list_remove(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         }
         Ok(true)
     })?;
-    if outcome? {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    outcome?;
     Ok(js_undef())
 }
 
@@ -641,14 +639,12 @@ fn class_list_replace(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
         }
         Ok((true, true))
     })?;
-    let (replaced, changed) = outcome?;
-    if changed {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    let (replaced, _) = outcome?;
     Ok(js_bool(replaced))
 }
 
 fn class_list_contains(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let args = &crate::js::web_apis::string_args(vm, args, &[0])?;
     let token = crate::js::web_apis::arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
@@ -663,7 +659,7 @@ pub(super) fn class_list_snapshot(vm: &Vm, this: JsValue) -> EcmaResult<Vec<Stri
     let tl = require_token_list_handle(vm, this)?;
     let handle = tl.element;
     let attr = tl.attr;
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)

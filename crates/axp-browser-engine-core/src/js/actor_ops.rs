@@ -563,6 +563,19 @@ fn execute_tick_or_click_command(
     }
 }
 
+/// Return the autoplay state of `vm`. It exists before the page plays media for the first time.
+fn autoplay_state(vm: &mut ecmar::Vm) -> Option<&mut crate::js::autoplay::AutoplayState> {
+    crate::js::ecmar_rt::init_vm_data(vm, crate::js::autoplay::AutoplayState::default());
+    crate::js::ecmar_rt::get_vm_data_mut(vm)
+}
+
+/// Record in `vm` that the user interacted with the page at `now_ms`.
+pub(super) fn record_activation(vm: &mut ecmar::Vm, now_ms: u64) {
+    if let Some(state) = autoplay_state(vm) {
+        state.record_user_activation(now_ms);
+    }
+}
+
 fn execute_control_command(
     realm: &mut FrameJsRealm,
     _epoch: &mut u64,
@@ -570,19 +583,16 @@ fn execute_control_command(
 ) -> TurnReply {
     match cmd {
         RealmCommand::RecordUserActivation { now_ms } => {
-            if let Some(r) = realm.realm.as_mut()
-                && let Some(ap) = crate::js::ecmar_rt::get_vm_data_mut::<
-                    crate::js::autoplay::AutoplayState,
-                >(r.vm_mut())
-            {
-                ap.record_user_activation(now_ms);
+            if let Some(r) = realm.realm.as_mut() {
+                record_activation(r.vm_mut(), now_ms);
+            } else {
+                realm.pending_activation_ms = Some(now_ms);
             }
         }
+        RealmCommand::StartWithFocus { element } => realm.pending_focus = Some(element),
         RealmCommand::SetAutoplayOverride { origin, decision } => {
             if let Some(r) = realm.realm.as_mut()
-                && let Some(ap) = crate::js::ecmar_rt::get_vm_data_mut::<
-                    crate::js::autoplay::AutoplayState,
-                >(r.vm_mut())
+                && let Some(ap) = autoplay_state(r.vm_mut())
             {
                 ap.site_overrides.insert(origin, decision);
             }

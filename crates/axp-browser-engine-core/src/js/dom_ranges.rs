@@ -6,13 +6,14 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::js::dom_bridge::{cache_element_wrapper, evict_element_wrappers};
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::dom_extras::validate_document_child_insert;
 use crate::js::dom_insert_helpers::clone_node_across_docs;
 use crate::js::ecmar_rt::{
-    StatelessMethodFn, alloc_array, alloc_object_with_proto, arg, arg_f64,
-    define_stateless_accessor, define_stateless_method, get_this_data, install_host_data_object,
-    js_null, range_error, type_error,
+    StatelessMethodFn, alloc_object_with_proto, arg, arg_f64, define_stateless_accessor,
+    define_stateless_method, get_this_data, install_host_data_object, js_null, range_error,
+    type_error,
 };
 use crate::js::element::{
     ElementHandle, collect_subtree_handles, is_ancestor_or_too_deep, make_element_object,
@@ -27,7 +28,7 @@ use crate::js::focus_forms::{
     range_set_end_before, range_set_end_spec, range_set_start_after, range_set_start_before,
     range_set_start_spec, range_surround_contents, range_to_string, register_live_range,
 };
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -217,7 +218,7 @@ pub(crate) fn build_dom_rect(vm: &mut Vm, x: f64, y: f64, w: f64, h: f64) -> Ecm
 }
 
 /// Internal range boundary state shared between `Range` and `Selection`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RangeInner {
     pub(crate) start_container: Option<ElementHandle>,
     pub(crate) start_offset: usize,
@@ -283,7 +284,7 @@ pub(crate) fn utf16_offset_to_byte(s: &str, utf16_idx: usize) -> usize {
 }
 
 pub(crate) fn clamp_node_offset(vm: &Vm, handle: &ElementHandle, raw: usize) -> usize {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         node_max_offset(&state.dom, handle.slot)
     })
     .map_or(0, |max| raw.min(max))
@@ -369,17 +370,20 @@ pub(crate) fn install_range_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
         ("collapse", range_collapse),
         ("detach", range_detach),
         ("cloneContents", range_clone_contents),
-        ("extractContents", range_extract_contents),
-        ("deleteContents", range_delete_contents),
-        ("insertNode", range_insert_node),
-        ("surroundContents", range_surround_contents),
+        ("extractContents", reacting!(range_extract_contents)),
+        ("deleteContents", reacting!(range_delete_contents)),
+        ("insertNode", reacting!(range_insert_node)),
+        ("surroundContents", reacting!(range_surround_contents)),
         ("cloneRange", range_clone_range),
         ("compareBoundaryPoints", range_compare_boundary_points),
         ("comparePoint", range_compare_point),
         ("isPointInRange", range_is_point_in_range),
         ("intersectsNode", range_intersects_node),
-        ("getBoundingClientRect", range_get_client_rect),
-        ("getClientRects", range_get_client_rects),
+        (
+            "getBoundingClientRect",
+            crate::js::range_rects::range_bounding_client_rect,
+        ),
+        ("getClientRects", crate::js::range_rects::range_client_rects),
         (
             "createContextualFragment",
             crate::js::dom_html_insert::range_create_contextual_fragment,
@@ -443,14 +447,6 @@ pub(crate) fn update_range(
     Ok(())
 }
 
-fn is_range_collapsed(r: &RangeInner) -> bool {
-    match (&r.start_container, &r.end_container) {
-        (None, None) => true,
-        (Some(s), Some(e)) => s == e && r.start_offset == r.end_offset,
-        _ => false,
-    }
-}
-
 /// Convert an [`ElementHandle`] to JS, returning the live `document` object for document slots.
 pub(crate) fn node_handle_to_js(vm: &mut Vm, h: ElementHandle) -> EcmaResult<JsValue> {
     let is_doc = with_doc_dom(vm, h.doc_id, |s| h.slot == s.dom.document_slot()).unwrap_or(false);
@@ -489,20 +485,6 @@ fn range_get_common_ancestor(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
         })
     })?;
     found.map_or_else(|| Ok(js_null()), |h| node_handle_to_js(vm, h))
-}
-
-fn range_get_client_rect(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let (w, h) = if read_range(vm, this).is_ok_and(|r| is_range_collapsed(&r)) {
-        (0.0, 0.0)
-    } else {
-        (100.0, 16.0)
-    };
-    Ok(JsValue::from_handle(build_dom_rect(vm, 0.0, 0.0, w, h)?))
-}
-
-fn range_get_client_rects(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let rect = range_get_client_rect(vm, this, args)?;
-    Ok(JsValue::from_handle(alloc_array(vm, vec![rect])?))
 }
 
 /// Native `document.createRange()` returning a Range backed by live DOM state.

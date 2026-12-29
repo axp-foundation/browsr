@@ -538,7 +538,7 @@ pub(super) fn get_four_sides_shorthand(css: &str, key: &str, names: [&str; 4]) -
         }
     };
     let mut vals: [Option<(SideVal, bool)>; 4] = [None, None, None, None];
-    for part in css.split(';').rev() {
+    for part in crate::css::split_declarations(css).rev() {
         let Some((k, raw_v)) = part.trim().split_once(':') else {
             continue;
         };
@@ -726,7 +726,7 @@ fn get_pair_shorthand(
     format: fn(&str, &str) -> String,
 ) -> String {
     let (mut start, mut end) = (None::<String>, None::<String>);
-    for part in css.split(';').rev() {
+    for part in crate::css::split_declarations(css).rev() {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
         };

@@ -11,7 +11,7 @@ use crate::js::ecmar_rt::{
     arg_f64, arg_str, get_this_data, js_null, js_num, js_str, js_undef, set_prop,
     throw_dom_exception, type_error,
 };
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 const MAX_STORAGE_KEYS: usize = 256;
 const MAX_STORAGE_VALUE_BYTES: usize = 65_536;
@@ -268,8 +268,8 @@ fn storage_write_args(
     key_idx: usize,
     val_idx: usize,
 ) -> EcmaResult<()> {
-    let key = arg_str_cow(vm, args, key_idx).into_owned();
-    let val = arg_str_cow(vm, args, val_idx).into_owned();
+    let key = arg_str(vm, args, key_idx);
+    let val = arg_str(vm, args, val_idx);
     storage_write_kv(vm, storage_area, is_local, &key, &val)
 }
 
@@ -302,6 +302,7 @@ fn storage_get_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
     else {
         return Err(type_error("invalid Storage receiver"));
     };
+    let args = &string_args(vm, args, &[0])?;
     let key_cow = arg_str_cow(vm, args, 0);
     let lookup = with_bridge(vm, |state| {
         if state.active_doc_is_opaque() {

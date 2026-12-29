@@ -13,7 +13,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 use crate::js::web_apis::queue_timer_task;
 
 use super::canvas::{
@@ -64,7 +64,7 @@ fn ensure_to_blob_queue(vm: &mut Vm) -> EcmaResult<Handle> {
 }
 
 fn canvas_dims(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<(u32, u32)>> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         if !node.tag().is_some_and(|t| t.eq_ignore_ascii_case("canvas")) {
             return None;
@@ -75,7 +75,7 @@ fn canvas_dims(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<(u32, u32)>
     })
 }
 
-fn normalize_export_mime(vm: &Vm, args: &[JsValue], idx: usize) -> &'static str {
+fn normalize_export_mime(vm: &mut Vm, args: &[JsValue], idx: usize) -> &'static str {
     if arg(args, idx).is_undefined() {
         return "image/png";
     }

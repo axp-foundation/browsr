@@ -318,35 +318,6 @@ fn split_at_rule(prelude: &str) -> Option<(String, &str)> {
     Some((rest[..end].to_ascii_lowercase(), rest[end..].trim()))
 }
 
-fn split_css_declarations(body: &str) -> Vec<&str> {
-    let bytes = body.as_bytes();
-    let mut out = Vec::new();
-    let (mut start, mut i, mut quote, mut paren) = (0usize, 0usize, None, 0usize);
-    while i < bytes.len() {
-        if advance_quoted(bytes, &mut i, &mut quote) {
-            continue;
-        }
-        match bytes[i] {
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b';' if paren == 0 => {
-                let seg = body[start..i].trim();
-                if !seg.is_empty() {
-                    out.push(seg);
-                }
-                start = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    let tail = body[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
 fn parse_px_value(raw: &str) -> Option<f32> {
     raw.trim()
         .strip_suffix("px")
@@ -580,7 +551,7 @@ fn walk_pseudo_rules(css: &str, ctx: &PseudoRuleCtx<'_>, data: &mut ComputedStyl
         if !matched {
             continue;
         }
-        for decl in split_css_declarations(body) {
+        for decl in crate::css::split_declarations(body) {
             let Some((prop, val)) = decl.split_once(':') else {
                 continue;
             };

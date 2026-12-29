@@ -11,41 +11,19 @@ use crate::error::HostError;
 /// Maximum collision suffix tried when deduplicating download filenames.
 const MAX_COLLISION_ATTEMPTS: u32 = 999;
 
-/// Resolve the default download directory from an optional user setting or OS environment.
-///
-/// Precedence:
-/// 1. `configured` if `Some` and non-empty after trimming.
-/// 2. `$XDG_DOWNLOAD_DIR` if set and non-empty.
-/// 3. `$HOME/Downloads` or `$USERPROFILE/Downloads` if set and non-empty.
-/// 4. `std::env::temp_dir().join("browsr-downloads")`.
+/// Longest file name in bytes that leaves room for a number and the marks of an unfinished file.
+const MAX_NAME_BYTES: usize = 255 - "Unfinished  (999).part".len();
+
+/// Longest ending of a file name in bytes that stays complete when the name is too long.
+const MAX_ENDING_BYTES: usize = 32;
+
+/// Return the absolute path `configured`, or the download directory of the person.
 #[must_use]
 pub fn resolve_default_download_dir(configured: Option<&str>) -> PathBuf {
-    if let Some(raw) = configured {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if let Some(xdg) = non_empty_env("XDG_DOWNLOAD_DIR") {
-        return PathBuf::from(xdg);
-    }
-    if let Some(home) = non_empty_env("HOME") {
-        return PathBuf::from(home).join("Downloads");
-    }
-    if let Some(profile) = non_empty_env("USERPROFILE") {
-        return PathBuf::from(profile).join("Downloads");
-    }
-    std::env::temp_dir().join("browsr-downloads")
-}
-
-fn non_empty_env(name: &str) -> Option<String> {
-    let val = std::env::var(name).ok()?;
-    let trimmed = val.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
+    configured
+        .map(|dir| PathBuf::from(dir.trim()))
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(axp_browser_proto::default_download_dir)
 }
 
 /// Verify that `path` is not a symlink, returning `Ok(exists)`.
@@ -82,16 +60,24 @@ pub fn allocate_unique_part_path(
     sanitized_name: &str,
 ) -> Result<(PathBuf, PathBuf), HostError> {
     ensure_download_dir_safe(dir)?;
-    let (stem, ext) = split_stem_and_ext(sanitized_name);
+    allocate_unique_part_path_in(dir, sanitized_name)
+}
+
+fn allocate_unique_part_path_in(
+    dir: &Path,
+    sanitized_name: &str,
+) -> Result<(PathBuf, PathBuf), HostError> {
+    let (stem, ext) = shortened(sanitized_name);
 
     for attempt in 0..=MAX_COLLISION_ATTEMPTS {
         let candidate = if attempt == 0 {
-            sanitized_name.to_owned()
+            format!("{stem}{ext}")
         } else {
             format!("{stem} ({attempt}){ext}")
         };
         let dest_path = dir.join(&candidate);
-        let part_path = dir.join(format!("{candidate}.part"));
+        // A save dialog completes a name to a file that starts with it. This one does not.
+        let part_path = dir.join(format!("Unfinished {candidate}.part"));
 
         let dest_exists = verify_path_not_symlink(&dest_path)?;
         let _ = verify_path_not_symlink(&part_path)?;
@@ -124,7 +110,61 @@ pub fn allocate_unique_part_path(
     )))
 }
 
-fn split_stem_and_ext(name: &str) -> (&str, &str) {
+/// Move the finished file `part` to `dest`, also to another file system.
+pub(super) fn move_file(part: &Path, dest: &Path) -> std::io::Result<()> {
+    match fs::rename(part, dest) {
+        Err(err) if err.kind() == ErrorKind::CrossesDevices => {}
+        result => return result,
+    }
+    // The copy gets its name when it is complete, so `dest` is never half a file.
+    let copy = reserve_part_path(dest).map_err(std::io::Error::other)?;
+    let moved = fs::copy(part, &copy).and_then(|_| fs::rename(&copy, dest));
+    if moved.is_err() {
+        remove_part_file_if_present(&copy);
+        return moved;
+    }
+    fs::remove_file(part)
+}
+
+/// Return the directory and the name of `dest`, the place that the person chose.
+///
+/// Rejects a directory, a symlink, and a parent that is not a real directory.
+pub(super) fn check_chosen_path(dest: &Path) -> Result<(&Path, &str), HostError> {
+    let refuse = |reason: &str| {
+        HostError::InvalidInput(format!("cannot save to {}: {reason}", dest.display()))
+    };
+    let name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| refuse("the path has no file name"))?;
+    let dir = dest
+        .parent()
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .ok_or_else(|| refuse("the directory does not exist"))?;
+    if verify_path_not_symlink(dest)? && !dest.is_file() {
+        return Err(refuse("the path is not a file"));
+    }
+    Ok((dir, name))
+}
+
+/// Reserve a `.part` file next to `dest`, the place that the person chose.
+pub(crate) fn reserve_part_path(dest: &Path) -> Result<PathBuf, HostError> {
+    let (dir, name) = check_chosen_path(dest)?;
+    let (_, part) = allocate_unique_part_path_in(dir, &format!("{name}.saving"))?;
+    Ok(part)
+}
+
+/// Return the stem and the ending of `name`, with a stem that is short enough for the file system.
+fn shortened(name: &str) -> (&str, &str) {
+    let (stem, ext) = match split_stem_and_ext(name) {
+        (_, ext) if ext.len() > MAX_ENDING_BYTES => (name, ""),
+        parts => parts,
+    };
+    let end = stem.floor_char_boundary(MAX_NAME_BYTES - ext.len());
+    (&stem[..end], ext)
+}
+
+pub(super) fn split_stem_and_ext(name: &str) -> (&str, &str) {
     match name.rsplit_once('.') {
         Some((stem, _ext)) if !stem.is_empty() => {
             let dot_pos = stem.len();
@@ -236,21 +276,40 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_keeps_its_ending_and_fits_the_file_system() {
+        let dir = temp_test_dir("long");
+        for name in [
+            format!("{}.pdf", "é".repeat(125)),
+            format!("a.{}", "b".repeat(253)),
+        ] {
+            for number in 0..2 {
+                let (dest, part) = allocate_unique_part_path(&dir, &name).expect("name");
+                fs::write(&dest, b"done").expect("write");
+                let dest = dest.display().to_string();
+                assert_eq!(dest.contains(" (1)"), number == 1, "{dest}");
+                assert_eq!(dest.ends_with(".pdf"), name.ends_with(".pdf"), "{dest}");
+                assert!(part.exists());
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn collision_deduplication_is_atomic_and_sequential() {
         let dir = temp_test_dir("dedup");
         let (d0, p0) = allocate_unique_part_path(&dir, "report.pdf").expect("alloc 0");
         assert_eq!(d0, dir.join("report.pdf"));
-        assert_eq!(p0, dir.join("report.pdf.part"));
+        assert_eq!(p0, dir.join("Unfinished report.pdf.part"));
 
         let (d1, p1) = allocate_unique_part_path(&dir, "report.pdf").expect("alloc 1");
         assert_eq!(d1, dir.join("report (1).pdf"));
-        assert_eq!(p1, dir.join("report (1).pdf.part"));
+        assert_eq!(p1, dir.join("Unfinished report (1).pdf.part"));
 
         // Completing d0 should still skip d0 and allocate (2).
         fs::write(&d0, b"done").expect("write d0");
         let (d2, p2) = allocate_unique_part_path(&dir, "report.pdf").expect("alloc 2");
         assert_eq!(d2, dir.join("report (2).pdf"));
-        assert_eq!(p2, dir.join("report (2).pdf.part"));
+        assert_eq!(p2, dir.join("Unfinished report (2).pdf.part"));
 
         #[cfg(unix)]
         {
@@ -279,7 +338,7 @@ mod tests {
         symlink(&target, &link_dest).expect("symlink dest");
         assert!(allocate_unique_part_path(&dir, "file.bin").is_err());
 
-        let link_part = dir.join("other.bin.part");
+        let link_part = dir.join("Unfinished other.bin.part");
         symlink(&target, &link_part).expect("symlink part");
         assert!(allocate_unique_part_path(&dir, "other.bin").is_err());
 

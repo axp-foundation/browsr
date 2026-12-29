@@ -88,13 +88,36 @@ impl LayoutTree {
         } else {
             (b.bounds.x, b.bounds.y)
         };
+        let (scrolled_x, scrolled_y) = self.scrolled_within(slot, b.offset_parent_slot);
         Some(OffsetMetrics {
-            offset_top: offset_top.round(),
-            offset_left: offset_left.round(),
+            offset_top: (offset_top + scrolled_y).round(),
+            offset_left: (offset_left + scrolled_x).round(),
             offset_width: b.bounds.width.round(),
             offset_height: b.bounds.height.round(),
             offset_parent_slot: b.offset_parent_slot,
         })
+    }
+
+    /// Return how far the elements around `slot`, up to `outer`, scrolled it.
+    fn scrolled_within(&self, slot: u32, outer: Option<u32>) -> (f32, f32) {
+        let mut moved = (0.0, 0.0);
+        for (area_slot, area) in self.scroll_areas_around(slot) {
+            // Areas around `outer` move both elements.
+            if outer.is_some_and(|o| {
+                area_slot != o
+                    && self
+                        .scroll_areas_around(o)
+                        .iter()
+                        .any(|(slot, _)| *slot == area_slot)
+            }) {
+                break;
+            }
+            if area_slot != slot {
+                moved.0 += area.offset.0;
+                moved.1 += area.offset.1;
+            }
+        }
+        moved
     }
 
     /// Return `clientTop`, `clientLeft`, `clientWidth`, and `clientHeight` for `slot`.
@@ -165,6 +188,12 @@ impl LayoutTree {
     /// Return `scrollWidth` and `scrollHeight` for `slot`, accounting for overflowing descendants.
     #[must_use]
     pub fn scroll_metrics(&self, slot: u32) -> Option<ScrollMetrics> {
+        if let Some(area) = self.scroll_area(slot) {
+            return Some(ScrollMetrics {
+                scroll_width: area.content.0,
+                scroll_height: area.content.1,
+            });
+        }
         let b = self.get(slot)?;
         let [bt, br, bb, bl] = box_border_widths(b);
         let origin_x = b.bounds.x + bl;
@@ -213,7 +242,9 @@ impl LayoutTree {
                 if bottom.is_finite() && bottom > max_h {
                     max_h = bottom;
                 }
-                if index.first_child(child.slot_index).is_some() {
+                if index.first_child(child.slot_index).is_some()
+                    && self.scroll_area(child.slot_index).is_none()
+                {
                     stack.push((child.slot_index, depth + 1));
                 }
             }
@@ -485,6 +516,9 @@ mod tests {
                 .scroll_width,
             1000.0
         );
+        let mixed = find_slot_by_id(&dom, "vis_hid");
+        let mixed = styles.get(&mixed).expect("style");
+        assert_eq!(mixed.overflow_x, crate::css::Overflow::Auto);
         assert_eq!(
             layout
                 .scroll_metrics(find_slot_by_id(&dom, "vis_auto"))

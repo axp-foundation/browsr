@@ -1,8 +1,6 @@
 //! Benchmark-mode limits, spec-ordered external/defer/module script execution,
 //! event-loop ticking, CSS-selector clicking, and text querying for [`CoreRenderer`].
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axp_browser_ipc::{
@@ -137,6 +135,41 @@ impl CoreRenderer {
         self.tick_frame_with_raf(frame_id, advance_ms, true)
     }
 
+    /// Run a turn of the document `document_epoch`. A page that replaced it keeps its own turn, so
+    /// nobody takes its first requests and navigations by mistake.
+    pub(super) fn tick_document(
+        &mut self,
+        frame_id: u64,
+        document_epoch: Option<u64>,
+        advance_ms: u64,
+        run_raf: bool,
+    ) -> Result<RendererToHost, CoreEngineError> {
+        let frame = self
+            .frames
+            .get(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        if document_epoch.is_none_or(|epoch| epoch == frame.document_epoch) {
+            return self.tick_frame_with_raf(frame_id, advance_ms, run_raf);
+        }
+        Ok(RendererToHost::TickFrameResult {
+            frame_id,
+            pending_subresources: Vec::new(),
+            pending_timers: 0,
+            pending_raf: 0,
+            mutation_seq: frame.mutation_seq,
+            next_due_ms: None,
+            needs_paint: false,
+            last_script_error: None,
+            navigation: None,
+            cancelled_fetch_ids: Vec::new(),
+            cookie_writes: Vec::new(),
+            child_storage_writes: Vec::new(),
+            outbound_cross_process_messages: Vec::new(),
+            realtime_commands: Vec::new(),
+            idb_ops: Vec::new(),
+        })
+    }
+
     /// Advance a frame's event loop, draining due timers and optionally one `rAF` wave.
     pub(super) fn tick_frame_with_raf(
         &mut self,
@@ -150,6 +183,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        let frame_times = frame.before_animation_frame(advance_ms);
 
         let (
             mut pending_timers,
@@ -196,17 +230,11 @@ impl CoreRenderer {
         }
 
         super::bench_subresources::append_missing_module_hints(frame, &missing_modules, max_hints);
-        let agent_srcdocs = discover_dynamic_dom_subresources(frame, max_hints);
-        if !agent_srcdocs.is_empty() {
-            super::agent_routing::finalize_agent_srcdoc_iframes(
-                frame,
-                agent_srcdocs,
-                limits,
-                &self.fetch_cache,
-                &mut self.local_storage_by_origin,
-                &mut self.pending_fetch_meta,
-            );
-        }
+        self.request_added_resources(frame_id);
+        let frame = self
+            .frames
+            .get_mut(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         let has_ready_iframes = frame
             .pending_iframes
             .values()
@@ -221,11 +249,18 @@ impl CoreRenderer {
         let _ = self.drain_ready_dynamic_scripts(frame_id, limits);
         self.expire_stale_font_waits(frame_id);
         let _ = self.try_fire_load_event(frame_id);
-        if self.refresh_iframe_sizes(frame_id) {
+        self.apply_autofocus(frame_id);
+        if self.refresh_iframe_sizes(frame_id) || self.restore_page_scroll(frame_id) {
             next_due_ms = Some(0);
         }
+        let animations_due_ms = self
+            .frames
+            .get_mut(&frame_id)
+            .and_then(|frame| frame.after_animation_frame(&frame_times, run_raf));
+        let next_due_ms = next_due_ms.into_iter().chain(animations_due_ms).min();
         self.build_tick_frame_result(
             frame_id,
+            advance_ms,
             max_hints,
             pending_timers,
             pending_raf,
@@ -235,10 +270,30 @@ impl CoreRenderer {
         )
     }
 
+    /// Request the images, scripts, style sheets and iframes that script added to `frame_id`.
+    pub(super) fn request_added_resources(&mut self, frame_id: u64) {
+        let limits = self.active_js_limits();
+        let max_hints = self.max_subresource_hints();
+        let Some(frame) = self.frames.get_mut(&frame_id) else {
+            return;
+        };
+        let agent_srcdocs = discover_dynamic_dom_subresources(frame, max_hints);
+        if !agent_srcdocs.is_empty() {
+            super::agent_routing::finalize_agent_srcdoc_iframes(
+                frame,
+                agent_srcdocs,
+                limits,
+                &self.fetch_cache,
+                &mut self.local_storage_by_origin,
+                &mut self.pending_fetch_meta,
+            );
+        }
+    }
+
     fn expire_stale_font_waits(&mut self, frame_id: u64) {
         let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
             if frame.pending_font_urls.is_empty() && frame.pending_stylesheet_urls.is_empty() {
-                frame.font_wait_ticks = 0;
+                frame.style_waits.font_ticks = 0;
                 return false;
             }
             let has_queued = frame.pending_tick_subresources.iter().any(|h| {
@@ -248,14 +303,14 @@ impl CoreRenderer {
                 )
             });
             if has_queued {
-                frame.font_wait_ticks = 0;
+                frame.style_waits.font_ticks = 0;
                 return false;
             }
-            frame.font_wait_ticks = frame.font_wait_ticks.saturating_add(1);
-            if frame.font_wait_ticks >= 2 {
+            frame.style_waits.font_ticks = frame.style_waits.font_ticks.saturating_add(1);
+            if frame.style_waits.font_ticks >= 2 {
                 frame.pending_font_urls.clear();
                 frame.pending_stylesheet_urls.clear();
-                frame.font_wait_ticks = 0;
+                frame.style_waits.font_ticks = 0;
                 return true;
             }
             false
@@ -269,6 +324,7 @@ impl CoreRenderer {
     fn build_tick_frame_result(
         &mut self,
         frame_id: u64,
+        advance_ms: u64,
         max_hints: usize,
         pending_timers: u32,
         pending_raf: u32,
@@ -280,10 +336,11 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        let pending_subresources = super::frame_state::drain_subresource_hints(
+        let mut pending_subresources = super::frame_state::drain_subresource_hints(
             &mut frame.pending_tick_subresources,
             max_hints,
         );
+        super::request_referrer::stamp_referrers(frame, &mut pending_subresources);
         let commands_wait =
             frame.pending_realtime_commands.len() > axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK;
         let next_due_ms = if commands_wait || !frame.pending_tick_subresources.is_empty() {
@@ -291,12 +348,18 @@ impl CoreRenderer {
         } else {
             next_due_ms
         };
+        let caret = frame.blink_caret(advance_ms);
+        let next_due_ms = match (next_due_ms, caret.next_due_ms) {
+            (Some(page), Some(caret)) => Some(page.min(caret)),
+            (page, caret) => page.or(caret),
+        };
         let navigation = frame.pending_navigation.take();
         let cancelled_fetch_ids = std::mem::take(&mut frame.pending_cancelled_fetch_ids);
         let cookie_writes = std::mem::take(&mut frame.pending_cookie_writes);
         let mut child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
-        let outbound_cross_process_messages =
+        let mut outbound_cross_process_messages =
             std::mem::take(&mut frame.pending_cross_process_messages);
+        super::history_steps::announce_steps(frame, &mut outbound_cross_process_messages);
         let idb_ops = {
             let n = frame
                 .pending_idb_ops
@@ -323,6 +386,7 @@ impl CoreRenderer {
             pending_raf,
             mutation_seq,
             next_due_ms,
+            needs_paint: caret.needs_paint,
             last_script_error,
             navigation,
             cancelled_fetch_ids,
@@ -368,6 +432,7 @@ impl CoreRenderer {
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         frame.pending_navigation = None;
+        super::frame_state_scripts::start_page_actor(frame);
         let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let turn_state = take_turn_state(frame, local_storage);
@@ -380,6 +445,7 @@ impl CoreRenderer {
         let actor = frame
             .js_actor
             .get_or_insert_with(|| JsRealmActor::new(epoch));
+        actor.start_with_user_activation(crate::js::monotonic_now_ms());
         let (returned, outcome, clicked, err) = actor.click_selector(
             turn_state,
             selector.to_owned(),
@@ -395,11 +461,12 @@ impl CoreRenderer {
             frame.last_script_error = Some(error.to_string());
         }
         finish_turn_outcome(frame, &outcome, max_hints);
-        discover_dynamic_dom_subresources(frame, max_hints);
         let navigation = frame.pending_navigation.take();
+        let last_script_error = frame.last_script_error.clone();
+        self.request_added_resources(frame_id);
         Ok(RendererToHost::ClickSelectorResult {
             clicked,
-            last_script_error: frame.last_script_error.clone(),
+            last_script_error,
             navigation,
         })
     }
@@ -417,24 +484,16 @@ impl CoreRenderer {
         if frame.styles_dirty {
             frame.recompute_styles();
         }
-        let frame_addr = std::ptr::from_ref(frame) as usize;
         let doc_epoch = frame.document_epoch;
         let root_epoch = frame.dom.mutation_epoch();
-        if let Some(hit) = QUERY_TEXT_CACHE.with(|cache| {
-            cache
-                .borrow()
-                .get(&(frame_id, selector.to_owned()))
-                .filter(|entry| {
-                    entry.frame_addr == frame_addr
-                        && entry.document_epoch == doc_epoch
-                        && entry.root_epoch == root_epoch
-                        && entry.url == frame.url
-                })
-                .map(|entry| (entry.found, entry.text.clone()))
+        if let Some(entry) = frame.query_texts.get(selector).filter(|entry| {
+            entry.document_epoch == doc_epoch
+                && entry.root_epoch == root_epoch
+                && entry.url == frame.url
         }) {
             return Ok(RendererToHost::QuerySelectorTextResult {
-                found: hit.0,
-                text: hit.1,
+                found: entry.found,
+                text: entry.text.clone(),
             });
         }
         let Ok(list) = parse_selector_cached(selector) else {
@@ -444,24 +503,21 @@ impl CoreRenderer {
             });
         };
         let (found, text) = find_selector_text(&frame.dom, Some(&frame.styles), &list);
-        QUERY_TEXT_CACHE.with(|cache| {
-            let mut map = cache.borrow_mut();
-            let key = (frame_id, selector.to_owned());
-            if map.len() >= MAX_QUERY_TEXT_CACHE_ENTRIES && !map.contains_key(&key) {
-                map.clear();
-            }
-            map.insert(
-                key,
-                QueryTextCacheEntry {
-                    frame_addr,
-                    document_epoch: doc_epoch,
-                    root_epoch,
-                    url: frame.url.clone(),
-                    found,
-                    text: text.clone(),
-                },
-            );
-        });
+        if frame.query_texts.len() >= MAX_QUERY_TEXT_CACHE_ENTRIES
+            && !frame.query_texts.contains_key(selector)
+        {
+            frame.query_texts.clear();
+        }
+        frame.query_texts.insert(
+            selector.to_owned(),
+            QueryTextCacheEntry {
+                document_epoch: doc_epoch,
+                root_epoch,
+                url: frame.url.clone(),
+                found,
+                text: text.clone(),
+            },
+        );
         Ok(RendererToHost::QuerySelectorTextResult { found, text })
     }
 
@@ -610,20 +666,20 @@ impl CoreRenderer {
             &fetch_cache,
             local_storage,
         );
-        discover_dynamic_dom_subresources(frame, max_hints);
         let mut writes = diff_local_storage(&before_storage, local_storage);
+        self.request_added_resources(frame_id);
         writes.extend(self.drain_ready_dynamic_scripts(frame_id, limits));
         writes
     }
 }
 
 const MAX_QUERY_TEXT_CACHE_ENTRIES: usize = 64;
-struct QueryTextCacheEntry {
-    frame_addr: usize,
+/// Answer to one text query, valid while the document stays the same.
+#[derive(Debug)]
+pub(super) struct QueryTextCacheEntry {
     document_epoch: u64,
     root_epoch: u64,
     url: String,
     found: bool,
     text: Option<String>,
 }
-thread_local! { static QUERY_TEXT_CACHE: RefCell<HashMap<(u64, String), QueryTextCacheEntry>> = RefCell::new(HashMap::new()); }

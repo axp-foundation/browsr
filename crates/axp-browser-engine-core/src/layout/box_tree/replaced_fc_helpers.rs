@@ -1,14 +1,18 @@
 //! Replaced element out-of-flow orchestration, `<textarea>` runs, `<button>` layout, and length
 //! limit helpers.
 
-use crate::css::{ComputedStyle, Display, Length, StyleMap, eval_calc};
+use crate::css::{ComputedStyle, Display, Length, StyleMap, WhiteSpace, eval_calc};
+use crate::layout::FieldFont;
+use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, flush_deferred_oof};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
+use super::inline_boxes::font_ascent_descent_for_ref;
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, shift_oof_entries};
 use super::replaced_fc::layout_replaced_box;
 use super::tree::{BoxId, BoxTree};
+use crate::layout::tree::InlineRun;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_replaced_with_oof(
@@ -55,6 +59,14 @@ pub(super) fn layout_replaced_with_oof(
     frag
 }
 
+/// Lines of a `<textarea>`, and the baselines of the first and the last one.
+#[derive(Default)]
+pub(super) struct TextAreaLines {
+    pub(super) runs: Vec<InlineRun>,
+    pub(super) first_baseline: Option<f32>,
+    pub(super) last_baseline: Option<f32>,
+}
+
 pub(super) fn build_textarea_inline_runs(
     tree: &BoxTree,
     box_id: BoxId,
@@ -62,87 +74,80 @@ pub(super) fn build_textarea_inline_runs(
     edges: BoxEdgesResolved,
     content_w: f32,
     fonts: FontContext<'_>,
-) -> (
-    Vec<crate::layout::tree::InlineRun>,
-    Option<f32>,
-    Option<f32>,
-) {
-    let raw_opt = tree.textarea_text(box_id);
+) -> TextAreaLines {
+    let content_w = content_w.max(0.0);
+    let content = tree.textarea_text(box_id);
+    let text = content.map_or("", |content| content.text.as_str());
     let dom_slot = tree.get(box_id).and_then(|n| n.dom_slot);
+    let keeps_lines = content.is_some_and(|content| content.is_unwrapped)
+        || matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap);
+    let is_rtl = style.direction == Some(TextDirection::Rtl);
+    let view = f64::from(content_w);
+    let left = edges.border[3] + edges.padding[3];
+    let top = edges.border[0] + edges.padding[0];
     let axes =
         crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let pad_x = edges.border[3] + edges.padding[3];
-    let pad_y = edges.border[0] + edges.padding[0];
-    let mut runs = Vec::new();
-    let mut first_baseline = None;
-    let mut last_baseline = None;
-    let sample = raw_opt.unwrap_or(" ");
-    fonts.with_font(style, sample, |font, font_id| {
-        let lh = crate::layout::text_measure::resolve_line_height_px(
-            font,
-            style.font_size,
-            axes,
-            style.line_height,
-        )
-        .max(style.font_size);
-        let (ascent, descent) =
-            super::inline_boxes::font_ascent_descent_for_ref(font, style.font_size, axes);
-        let above_baseline = (lh - (ascent + descent).max(0.0)) * 0.5 + ascent;
-        let mut line_count = 0usize;
-        if let (Some(raw), Some(dom_slot)) = (raw_opt, dom_slot) {
-            let mut y = pad_y;
-            for line in raw.split('\n') {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                if !line.is_empty() {
-                    let expanded = crate::layout::text_measure::normalize_whitespace_cow(
-                        line,
-                        crate::css::WhiteSpace::Pre,
-                        false,
-                    );
-                    let w = crate::layout::text_measure::measure_line_width_identified(
-                        font,
-                        font_id,
-                        &expanded,
-                        style.font_size,
-                        axes,
-                    )
-                    .min(content_w.max(0.0));
-                    runs.push(crate::layout::tree::InlineRun {
-                        slot_index: dom_slot,
-                        text: expanded.into_owned(),
-                        x: pad_x,
-                        y,
-                        width: w.max(0.0),
-                        height: lh,
-                        background: None,
-                        color: style.color,
-                        font_size: style.font_size,
-                        font_weight: style.font_weight,
-                        font_italic: style.font_italic,
-                        font_stretch: style.font_stretch,
-                        opacity: style.opacity,
-                        text_decoration: crate::css::TextDecoration::default(),
-                    });
-                }
-                y += lh;
-                line_count += 1;
+    let mut out = TextAreaLines::default();
+    let sample = if text.is_empty() { " " } else { text };
+    fonts.with_font(style, sample, |font, _| {
+        let (ascent, descent) = font_ascent_descent_for_ref(font, style.font_size, axes);
+        let is_masked = style.webkit_text_security;
+        let font = FieldFont::new(font, Some(style), style.font_size, 1.0, is_masked);
+        let line_height = font.line_height as f32;
+        let lines = font.lines(text, (!keeps_lines).then_some(view.max(1.0)));
+        let last = lines.len().saturating_sub(1);
+        let mut y = top;
+        for (index, line) in lines.into_iter().enumerate() {
+            let line = &text[line];
+            // An empty line at the end scrolls into view too.
+            if let Some(slot_index) = dom_slot
+                && content.is_some()
+                && (!line.is_empty() || index == last)
+            {
+                // Spaces at the end of a wrapped line hang over the edge.
+                let width = if keeps_lines {
+                    font.width(line)
+                } else {
+                    font.width(line.trim_end_matches(' ')).min(view)
+                };
+                let x = if is_rtl && width > view {
+                    view - width
+                } else {
+                    style.text_align.resolve_offset_x(view, width, is_rtl)
+                };
+                out.runs.push(InlineRun {
+                    slot_index,
+                    text: font.shown(line),
+                    x: left + x as f32,
+                    y,
+                    width: width as f32,
+                    height: line_height,
+                    background: None,
+                    color: style.color,
+                    font_size: style.font_size,
+                    font_weight: style.font_weight,
+                    font_italic: style.font_italic,
+                    font_stretch: style.font_stretch,
+                    opacity: style.opacity,
+                    text_decoration: crate::css::TextDecoration::default(),
+                });
             }
+            y += line_height;
         }
-        if style.writing_mode.is_vertical() {
-            let block_rtl = style.writing_mode.is_block_rtl();
-            first_baseline = Some(if block_rtl {
-                pad_x + content_w - lh * 0.5
+        let (first, end) = if style.writing_mode.is_vertical() {
+            let first = if style.writing_mode.is_block_rtl() {
+                content_w - line_height * 0.5
             } else {
-                pad_x + lh * 0.5
-            });
-            last_baseline = Some(pad_x + content_w * 0.5);
+                line_height * 0.5
+            };
+            (left + first, left + content_w * 0.5)
         } else {
-            let lines = line_count.max(1);
-            first_baseline = Some(pad_y + above_baseline);
-            last_baseline = Some(pad_y + (lines - 1) as f32 * lh + above_baseline);
-        }
+            let first = top + (line_height - (ascent + descent).max(0.0)) * 0.5 + ascent;
+            (first, first + last as f32 * line_height)
+        };
+        (out.first_baseline, out.last_baseline) = (Some(first), Some(end));
     });
-    (runs, first_baseline, last_baseline)
+    out
 }
 
 #[allow(clippy::too_many_arguments)]

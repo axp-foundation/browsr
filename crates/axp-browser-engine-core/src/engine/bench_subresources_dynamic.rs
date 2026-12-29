@@ -12,7 +12,9 @@ use super::bench_subresources::{
     is_modulepreload_rel, is_stylesheet_rel, restore_turn_state, should_skip_subresource_src,
     take_turn_state,
 };
-use super::frame_state::{FrameState, append_pending_fetch_hints, apply_turn_side_effects};
+use super::frame_state::{
+    FrameState, append_pending_fetch_hints, apply_turn_side_effects, queue_turn_messages,
+};
 use super::script_manifest::MAX_MODULE_GRAPH_SCRIPTS;
 use super::subresource_ingest::resolve_url_against_base;
 use super::subresource_ingest_helpers::find_matching_dynamic_tag_slots;
@@ -118,6 +120,7 @@ fn queue_dynamic_stylesheet_hint(
         .seen_subresource_urls
         .insert(format!("stylesheet:{slot_index}:{generation}:{resolved}"))
     {
+        frame.style_waits.sheets.push((slot_index, generation));
         newly_found.push(WireSubresourceHint::get(
             WireSubresourceKind::Stylesheet,
             resolved,
@@ -266,11 +269,9 @@ pub(super) fn dispatch_slots_event_on_frame(
     origin: &str,
     pending_fetch_meta: &mut PendingFetchMetaMap,
 ) {
+    frame.completed_script_slots.extend(&script_slots);
     if script_slots.is_empty() || frame.js_actor.is_none() {
         return;
-    }
-    for &pair in &script_slots {
-        frame.completed_script_slots.insert(pair);
     }
     let frame_url = frame.url.clone();
     let raf_mode = frame.js_raf_mode;
@@ -298,6 +299,7 @@ pub(super) fn dispatch_slots_event_on_frame(
         match dispatch_res {
             Ok(outcome) => {
                 apply_turn_side_effects(frame, &outcome);
+                queue_turn_messages(frame, &outcome);
                 append_pending_fetch_hints(
                     &mut frame.pending_tick_subresources,
                     &outcome.pending_fetches,
@@ -481,9 +483,10 @@ fn run_one_agent_script(
         let before_ls = agent.local_storage.clone();
         if let Some(src) = source.filter(|s| !s.trim().is_empty()) {
             let turn_state = super::agent_routing::take_agent_turn_state(agent, parent_tree);
-            let (returned, eval_res) = agent.actor.eval_script(
+            let (returned, eval_res) = agent.actor.eval_script_with_current(
                 turn_state,
                 src.to_owned(),
+                Some((slot_idx, slot_gen)),
                 child_limits,
                 Some(doc_url.clone()),
                 Arc::clone(fetch_cache),

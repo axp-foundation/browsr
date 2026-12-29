@@ -40,7 +40,7 @@ use crate::file_dialog::{
 };
 use crate::gpu::GpuSharedContext;
 use crate::gpu::sdf::SceneDrawList;
-use crate::interaction::{PendingFileDialogKind, UiInteractionState};
+use crate::interaction::UiInteractionState;
 use crate::model::ShellState;
 use crate::settings_writer::SettingsWriter;
 use crate::shell::layout::ShellLayout;
@@ -58,6 +58,8 @@ pub struct ShellApp {
     pub(super) window_manager: WindowManager,
     file_dialog: Box<dyn FileDialogBackend>,
     pub(super) dialog_cancellation: Arc<FileDialogCancellation>,
+    /// Directory of the last file that the person saved with a dialog.
+    pub(super) last_save_dir: Option<PathBuf>,
     pub(super) clipboard: SystemClipboard,
     pub(super) shared_gpu: Option<Arc<GpuSharedContext>>,
     pub(super) windows: HashMap<WindowId, WindowCtx>,
@@ -69,7 +71,7 @@ pub struct ShellApp {
     pub(super) canceled_targets: Arc<Mutex<CanceledTargets>>,
     pub(super) pending_commands: PendingCommandTracker,
     pub(super) control_outcomes: Arc<Mutex<VecDeque<ControlCommandOutcome>>>,
-    settings_writer: Option<SettingsWriter>,
+    pub(super) settings_writer: Option<SettingsWriter>,
     pub(super) settings_errors: Arc<Mutex<VecDeque<String>>>,
     pub(super) a11y_actions: Arc<Mutex<VecDeque<(WindowId, accesskit::ActionRequest)>>>,
     transport_state: TransportState,
@@ -82,12 +84,15 @@ pub struct ShellApp {
     last_layout: Option<ShellLayout>,
     dirty: DirtyFlags,
     last_upload_skipped: bool,
-    interaction: UiInteractionState,
+    pub(super) interaction: UiInteractionState,
     pub(super) system_dark: bool,
     pub(super) ime_preedit_active: bool,
     pub(super) last_a11y_tree: Option<(u64, accesskit::TreeUpdate)>,
     pub(super) pending_inputs: Vec<ViewerInputEvent>,
+    pub(super) page_input: crate::app_input::PageInputState,
     pub(super) page_area: Option<super::page_area::SentPageArea>,
+    pub(super) page_focus: super::page_focus::PageFocus,
+    pub(super) page_buttons: super::page_mouse::PageButtons,
     pub(super) next_dialog_request_id: u64,
     pub(super) host_revision: u64,
     pub(super) render_pass_count: u64,
@@ -145,6 +150,7 @@ impl ShellApp {
             window_manager,
             file_dialog: Box::new(OsFileDialogBackend),
             dialog_cancellation: Arc::new(FileDialogCancellation::new()),
+            last_save_dir: None,
             clipboard: SystemClipboard::new_graceful(),
             shared_gpu: None,
             windows: HashMap::new(),
@@ -174,7 +180,10 @@ impl ShellApp {
             ime_preedit_active: false,
             last_a11y_tree: None,
             pending_inputs: Vec::new(),
+            page_input: crate::app_input::PageInputState::default(),
             page_area: None,
+            page_focus: Default::default(),
+            page_buttons: Default::default(),
             next_dialog_request_id: 1,
             host_revision: 0,
             render_pass_count: 0,
@@ -322,6 +331,7 @@ impl ShellApp {
         for cmd in self.state.drain_control_commands() {
             self.send_control_command(cmd);
         }
+        self.queue_page_focus();
         flush_sideband_inputs(self.sideband.as_ref(), &mut self.pending_inputs);
     }
 
@@ -460,9 +470,11 @@ impl ShellApp {
             layout_revision: 1,
             last_layout: None,
             last_cursor: CursorIcon::Default,
+            hides_cursor: false,
             last_pointer_phys: (0.0, 0.0),
             redraw_scheduled: false,
             visible: false,
+            occluded: false,
             focused: true,
             pending_physical_size: None,
             last_ime_allowed: false,
@@ -580,15 +592,16 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
                     ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::A11Y));
                 }
             }
-            UserEventOutcome::CursorChanged(icon) => {
+            UserEventOutcome::CopyText { text, is_selection } => {
+                self.keep_copied_text(&text, is_selection);
+            }
+            UserEventOutcome::PasteSelection => self.paste_selection(),
+            UserEventOutcome::AskDownloadPlace => self.ask_next_download_place(),
+            UserEventOutcome::PageMenu(menu) => self.show_page_menu(&menu),
+            UserEventOutcome::CursorChanged(cursor) => {
                 for ctx in self.windows.values_mut() {
-                    ctx.interaction.renderer_cursor = icon;
-                    let (cx, cy) = ctx.transform.physical_to_css(
-                        ctx.last_pointer_phys.0 as f32,
-                        ctx.last_pointer_phys.1 as f32,
-                    );
-                    let next = ctx.interaction.desired_cursor_icon((cx, cy));
-                    ctx.sync_cursor(next);
+                    ctx.interaction.renderer_cursor = cursor;
+                    ctx.refresh_cursor();
                 }
             }
             UserEventOutcome::WakeAsyncFeedback => {
@@ -646,6 +659,7 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_page_focus();
         if self.skipped_present_retry {
             self.skipped_present_retry = false;
             let interval = self
@@ -691,70 +705,7 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
             }
             event_loop.set_control_flow(ControlFlow::Wait);
         }
-    }
-}
-
-impl ShellApp {
-    fn handle_file_dialog_result(&mut self, request_id: u64, path: Option<PathBuf>) {
-        let mut matched_kind = None;
-        for ctx in self.windows.values_mut() {
-            if ctx.interaction.active_dialog_request == Some(request_id) {
-                ctx.interaction.active_dialog_request = None;
-                matched_kind = Some(
-                    ctx.interaction
-                        .active_dialog_kind
-                        .take()
-                        .unwrap_or(PendingFileDialogKind::ChangeDownloadDir),
-                );
-                break;
-            }
-        }
-        if matched_kind.is_none() && self.interaction.active_dialog_request == Some(request_id) {
-            self.interaction.active_dialog_request = None;
-            matched_kind = Some(
-                self.interaction
-                    .active_dialog_kind
-                    .take()
-                    .unwrap_or(PendingFileDialogKind::ChangeDownloadDir),
-            );
-        }
-        let (Some(kind), Some(chosen_path)) = (matched_kind, path) else {
-            return;
-        };
-        match kind {
-            PendingFileDialogKind::ChangeDownloadDir => {
-                self.state.settings.download_dir = Some(chosen_path.to_string_lossy().into_owned());
-                persist_shell_settings_async(&self.state, self.settings_writer.as_ref());
-                for ctx in self.windows.values_mut() {
-                    ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::A11Y));
-                }
-            }
-            PendingFileDialogKind::SavePage => {
-                let (title, url) = self
-                    .state
-                    .active_tab()
-                    .map(|tab| (tab.title.clone(), tab.url.clone()))
-                    .unwrap_or_else(|| ("Saved Page".to_owned(), "about:blank".to_owned()));
-                let html = crate::file_dialog::build_saved_page_html(
-                    &title,
-                    &url,
-                    &self.state.devtools.snapshot,
-                );
-                let err_sink = Arc::clone(&self.settings_errors);
-                let wake = Arc::clone(&self.wake_proxy);
-                let _ = std::thread::Builder::new()
-                    .name("axp-save-page-write".to_owned())
-                    .spawn(move || {
-                        if let Err(err) = write_saved_page_atomic(&chosen_path, html.as_bytes()) {
-                            err_sink
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .push_back(format!("Save page failed: {err}"));
-                            wake_event_loop(&wake);
-                        }
-                    });
-            }
-        }
+        self.schedule_drag_step(event_loop);
     }
 }
 

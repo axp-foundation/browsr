@@ -199,7 +199,7 @@ pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
         "flood-color" => Some("rgb(0, 0, 0)"),
         "flood-opacity" => Some("1"),
         "lighting-color" => Some("rgb(255, 255, 255)"),
-        "clip" => Some("auto"),
+        "clip" | "scrollbar-color" | "scrollbar-width" => Some("auto"),
         "clip-rule" => Some("nonzero"),
         "mask-clip" => Some("border-box"),
         "mask-composite" => Some("add"),
@@ -227,7 +227,9 @@ pub(super) fn apply_masking_computed_prop(
         "clip-rule" => matches!(normalized_value, "nonzero" | "evenodd"),
         "mask-type" => matches!(normalized_value, "luminance" | "alpha"),
         "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
-        | "mask-size" => super::validate_property_value(property, normalized_value),
+        | "mask-size" | "scrollbar-color" | "scrollbar-width" => {
+            super::validate_property_value(property, normalized_value)
+        }
         _ => return,
     };
     if valid {
@@ -262,6 +264,7 @@ pub(super) fn is_wave_computed_non_inherited(property: &str) -> bool {
             | "lighting-color"
             | "initial-letters"
             | "initial-sizing"
+            | "scrollbar-width"
             | "reading-order"
             | "text-box-trim"
     )
@@ -275,6 +278,7 @@ pub(super) fn is_wave_computed_inherited(property: &str) -> bool {
             | "text-indent"
             | "initial-letters-align"
             | "initial-letters-wrap"
+            | "scrollbar-color"
     )
 }
 

@@ -127,7 +127,7 @@ pub(super) fn serialize_font_feature_values_rule(raw: &str) -> Option<(String, S
 }
 
 fn parse_feature_block(kind: &str, body: &str, entries: &mut Vec<(String, String)>) {
-    for decl in body.split(';') {
+    for decl in crate::css::split_declarations(body) {
         let Some((raw_name, raw_val)) = decl.trim().split_once(':') else {
             continue;
         };

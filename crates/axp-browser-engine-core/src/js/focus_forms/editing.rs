@@ -2,77 +2,27 @@
 //! `execCommand`), per-realm clipboard buffer, and text-control selection state
 //! (`selectionStart`, `selectionEnd`, `setSelectionRange`, `select`).
 
-use ecmar::{EcmaResult, Handle, JsValue, Vm};
+use ecmar::{EcmaResult, JsValue, Vm};
+use unicode_segmentation::UnicodeSegmentation;
 
-use super::dom_tools::SelectionState;
-use super::dom_tools::attach_range_rect_methods;
+use super::clipboard::{ClipboardKind, command_target, copy_or_cut, read_clipboard_text};
 use super::focus::active_element_for_doc;
-pub(super) use super::input_selection::evict_doc_input_selection;
 use super::input_selection::{
-    get_input_selection, install_input_selection_apis, is_editable_text_control,
-    is_text_control_slot, node_value_string, read_text_control_len, set_input_selection, utf16_len,
-    utf16_to_byte,
+    get_input_selection, is_editable_text_control, is_text_control_slot, node_value_string,
+    read_text_control_len, set_input_selection, utf16_len, utf16_to_byte,
 };
-use super::range_ops::range_delete_contents;
-use super::selection::ensure_selection_root;
-use crate::dom::{NO_NODE, NodeKind, SlabDom};
-use crate::js::dom_ranges::{RangeInner, make_range_object, read_range};
-use crate::js::ecmar_rt::{
-    arg_str, define_method, get_vm_data, get_vm_data_mut, js_bool, set_vm_data,
-};
+use super::selection::{active_selection_range, set_selection_range};
+use crate::dom::{NO_NODE, SlabDom, TextSelection};
+use crate::field_undo::FieldState;
+use crate::js::dom_ranges::RangeInner;
+use crate::js::ecmar_rt::{arg_str, js_bool};
 use crate::js::element::ElementHandle;
-use crate::js::events::dispatch_event_with_options;
-use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe::{read_doc_dom, read_doc_id, with_doc_dom};
+use crate::js::rich_edit::{
+    EditCommand, command_named, cut_selection, exec_edit, fire_field_input, is_edit_command,
+    is_enabled,
+};
 use crate::js::web_apis::find_first_matching;
-
-/// Per-realm in-memory clipboard buffer shared by `execCommand("copy"|"cut"|"paste")`.
-#[derive(Debug, Default)]
-pub(crate) struct ClipboardBuffer(pub(crate) String);
-
-const SUPPORTED_COMMANDS: [&str; 9] = [
-    "inserttext",
-    "delete",
-    "forwarddelete",
-    "selectall",
-    "copy",
-    "cut",
-    "paste",
-    "insertlinebreak",
-    "inserthtml",
-];
-
-/// Read the current per-realm clipboard text.
-pub(crate) fn read_clipboard_text(vm: &Vm) -> String {
-    get_vm_data::<ClipboardBuffer>(vm).map_or_else(String::new, |c| c.0.clone())
-}
-
-/// Write text into the per-realm clipboard buffer.
-pub(crate) fn write_clipboard_text(vm: &mut Vm, text: String) {
-    if let Some(buf) = get_vm_data_mut::<ClipboardBuffer>(vm) {
-        buf.0 = text;
-    } else {
-        set_vm_data(vm, ClipboardBuffer(text));
-    }
-}
-
-/// Install editing command APIs and text-control selection accessors.
-pub(super) fn install_editing_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResult<()> {
-    crate::js::ecmar_rt::init_vm_data(vm, ClipboardBuffer::default());
-    define_method(
-        vm,
-        doc,
-        "queryCommandSupported",
-        Box::new(document_query_command_supported),
-    )?;
-    define_method(
-        vm,
-        doc,
-        "queryCommandEnabled",
-        Box::new(document_query_command_enabled),
-    )?;
-    define_method(vm, doc, "execCommand", Box::new(document_exec_command))?;
-    install_input_selection_apis(vm, el_proto)
-}
 
 fn is_slot_content_editable(dom: &SlabDom, start_slot: u32) -> bool {
     let mut cur = start_slot;
@@ -96,38 +46,11 @@ fn is_slot_content_editable(dom: &SlabDom, start_slot: u32) -> bool {
     false
 }
 
-fn range_is_collapsed(inner: &RangeInner) -> bool {
-    inner.start_container == inner.end_container && inner.start_offset == inner.end_offset
-}
-
-fn insert_child_pos(dom: &mut SlabDom, parent: u32, pos: usize, child: u32) {
-    let ref_child = dom
-        .get(parent)
-        .and_then(|n| n.children.get(pos).copied())
-        .unwrap_or(NO_NODE);
-    if ref_child == NO_NODE {
-        dom.append_child(parent, child);
-    } else {
-        dom.insert_before(parent, child, ref_child);
-    }
-}
-
-fn active_selection_range(vm: &mut Vm) -> EcmaResult<Option<(JsValue, RangeInner)>> {
-    let root = ensure_selection_root(vm)?;
-    let first = vm
-        .host_data::<SelectionState>(root)
-        .and_then(|s| s.ranges.first().copied());
-    let Some(rv) = first else {
-        return Ok(None);
-    };
-    Ok(read_range(vm, rv).ok().map(|inner| (rv, inner)))
-}
-
 fn is_dom_range_editable(vm: &Vm, inner: &RangeInner) -> EcmaResult<bool> {
     let Some(ref container) = inner.start_container else {
         return Ok(false);
     };
-    with_doc_dom(vm, container.doc_id, |state| {
+    read_doc_dom(vm, container.doc_id, |state| {
         state
             .dom
             .get_checked(container.slot, container.generation)
@@ -136,21 +59,15 @@ fn is_dom_range_editable(vm: &Vm, inner: &RangeInner) -> EcmaResult<bool> {
     })
 }
 
-fn is_supported(cmd: &str) -> bool {
-    SUPPORTED_COMMANDS.contains(&cmd)
-}
-
 /// Native `document.queryCommandSupported(commandId)`.
 pub(crate) fn document_query_command_supported(
     vm: &mut Vm,
-    this: JsValue,
+    _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let cmd = arg_str(vm, args, 0).to_ascii_lowercase();
-    if !is_supported(&cmd) {
-        return crate::js::exec_command::document_query_command_supported(vm, this, args);
-    }
-    Ok(js_bool(true))
+    let is_page_command = matches!(cmd.as_str(), "selectall" | "copy" | "cut" | "paste");
+    Ok(js_bool(is_page_command || is_edit_command(&cmd)))
 }
 
 fn query_command_context(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<(bool, bool, bool, bool)> {
@@ -173,10 +90,10 @@ fn query_command_context(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<(bool, 
         }
         _ => false,
     };
-    let dom_sel = active_selection_range(vm)?;
+    let dom_sel = active_selection_range(vm);
     let (dom_non_empty, dom_editable) = match dom_sel {
-        Some((_, ref inner)) => (
-            !range_is_collapsed(inner),
+        Some(ref inner) => (
+            inner.start_container != inner.end_container || inner.start_offset != inner.end_offset,
             is_dom_range_editable(vm, inner)?,
         ),
         None => (false, false),
@@ -202,303 +119,129 @@ pub(crate) fn document_query_command_enabled(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let cmd = arg_str(vm, args, 0).to_ascii_lowercase();
-    if !is_supported(&cmd) {
-        return crate::js::exec_command::document_query_command_enabled(vm, this, args);
-    }
     let doc_id = read_doc_id(vm, this);
-    let (editable, has_selection, can_select_all, _) = query_command_context(vm, doc_id)?;
+    let (editable, has_selection, can_select_all, is_field) = query_command_context(vm, doc_id)?;
     let enabled = match cmd.as_str() {
         "copy" => has_selection,
         "cut" => has_selection && editable,
         "selectall" => can_select_all,
-        "inserttext" | "delete" | "forwarddelete" | "paste" | "insertlinebreak" | "inserthtml" => {
-            editable
-        }
-        _ => false,
+        "paste" => editable,
+        name if is_field => editable && FIELD_COMMANDS.contains(&name),
+        name => is_edit_command(name) && is_enabled(vm, doc_id, name)?,
     };
     Ok(js_bool(enabled))
 }
 
-fn replace_input_selection(
-    vm: &mut Vm,
-    h: &ElementHandle,
-    replacement: &str,
-    delete_dir: Option<i8>,
-) -> EcmaResult<bool> {
-    let Some((old_val, editable)) = with_doc_dom(vm, h.doc_id, |state| {
-        is_text_control_slot(&state.dom, h.slot, h.generation).then(|| {
-            (
-                node_value_string(&state.dom, h),
-                is_editable_text_control(&state.dom, h),
-            )
+/// Commands that change the text of a field.
+const FIELD_COMMANDS: &[&str] = &[
+    "inserttext",
+    "insertlinebreak",
+    "insertparagraph",
+    "inserthtml",
+    "delete",
+    "forwarddelete",
+    "undo",
+    "redo",
+];
+
+/// Return the bytes that a command replaces when nothing is selected.
+fn deleted_range(value: &str, caret: usize, command: &EditCommand) -> (usize, usize) {
+    match command {
+        EditCommand::Delete { forward: false, .. } => {
+            let last = value[..caret].graphemes(true).next_back();
+            (caret - last.map_or(0, str::len), caret)
+        }
+        EditCommand::Delete { forward: true, .. } => {
+            let first = value[caret..].graphemes(true).next();
+            (caret, caret + first.map_or(0, str::len))
+        }
+        _ => (caret, caret),
+    }
+}
+
+/// Run `command` on the text of the field `h`. Return whether it did something.
+fn edit_field(vm: &mut Vm, h: &ElementHandle, command: &EditCommand) -> EcmaResult<bool> {
+    let Some((old, is_multiline)) = with_doc_dom(vm, h.doc_id, |state| {
+        is_editable_text_control(&state.dom, h).then(|| {
+            let tag = state.dom.get(h.slot).and_then(|node| node.tag());
+            let is_multiline = tag.is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"));
+            (node_value_string(&state.dom, h), is_multiline)
         })
     })?
     else {
         return Ok(false);
     };
-    if !editable {
-        return Ok(false);
-    }
-    let old_len = utf16_len(&old_val);
-    let (mut start, mut end) = get_input_selection(vm, h, old_len);
-    if start == end {
-        if delete_dir == Some(-1) && start > 0 {
-            let b = utf16_to_byte(&old_val, start);
-            if let Some(prev) = old_val[..b].chars().next_back() {
-                start = start.saturating_sub(prev.len_utf16());
-            }
-        } else if delete_dir == Some(1) && end < old_len {
-            let b = utf16_to_byte(&old_val, end);
-            if let Some(next) = old_val[b..].chars().next() {
-                end = end.saturating_add(next.len_utf16());
-            }
-        }
-    }
-    let s_byte = utf16_to_byte(&old_val, start);
-    let e_byte = utf16_to_byte(&old_val, end);
-    let mut new_val = String::with_capacity(old_val.len() + replacement.len());
-    new_val.push_str(&old_val[..s_byte]);
-    new_val.push_str(replacement);
-    new_val.push_str(&old_val[e_byte..]);
-    let new_len = utf16_len(&new_val);
-    let new_caret = start.saturating_add(utf16_len(replacement));
-    with_doc_dom(vm, h.doc_id, |state| {
-        if state.dom.set_value(h.slot, new_val) {
-            state.dom_mutated = true;
-        }
-    })?;
-    set_input_selection(vm, h, new_caret, new_caret, new_len);
-    let _ = dispatch_event_with_options(h.clone(), "input", true, false, vm)?;
-    Ok(true)
-}
-
-fn set_dom_selection_range(vm: &mut Vm, inner: RangeInner) -> EcmaResult<()> {
-    let range = make_range_object(vm, inner)?;
-    attach_range_rect_methods(vm, range)?;
-    let root = ensure_selection_root(vm)?;
-    if let Some(st) = vm.host_data_mut::<SelectionState>(root) {
-        st.ranges.clear();
-        st.ranges.push(JsValue::from_handle(range));
-    }
-    Ok(())
-}
-
-fn exec_dom_insert_text(vm: &mut Vm, text: &str) -> EcmaResult<bool> {
-    let Some((range_val, inner)) = active_selection_range(vm)? else {
-        return Ok(false);
-    };
-    if !is_dom_range_editable(vm, &inner)? {
-        return Ok(false);
-    }
-    if !range_is_collapsed(&inner) {
-        let _ = range_delete_contents(vm, range_val, &[])?;
-    }
-    let Some(container) = active_selection_range(vm)?
-        .and_then(|(_, r)| r.start_container.map(|c| (c, r.start_offset)))
-    else {
-        return Ok(false);
-    };
-    let (h, offset) = container;
-    let new_caret = with_doc_dom(vm, h.doc_id, |state| {
-        let node = state.dom.get_mut(h.slot)?;
-        if let NodeKind::Text(ref mut s) = node.kind {
-            let clamped = offset.min(utf16_len(s));
-            let b = utf16_to_byte(s, clamped);
-            s.insert_str(b, text);
-            state.dom_mutated = true;
-            return Some((h.clone(), clamped.saturating_add(utf16_len(text))));
-        }
-        let text_slot = state
-            .dom
-            .alloc_slot(NodeKind::Text(text.to_owned()), Vec::new());
-        let insert_at = offset.min(state.dom.get(h.slot).map_or(0, |n| n.children.len()));
-        insert_child_pos(&mut state.dom, h.slot, insert_at, text_slot);
-        let generation = state.dom.get(text_slot).map_or(0, |n| n.generation);
-        state.dom_mutated = true;
-        Some((
-            ElementHandle {
-                slot: text_slot,
-                generation,
-                doc_id: h.doc_id,
-            },
-            utf16_len(text),
-        ))
-    })?;
-    let Some((caret_node, caret_off)) = new_caret else {
-        return Ok(false);
-    };
-    set_dom_selection_range(
-        vm,
-        RangeInner {
-            start_container: Some(caret_node.clone()),
-            start_offset: caret_off,
-            end_container: Some(caret_node),
-            end_offset: caret_off,
-            doc_id: h.doc_id,
+    let (start, end) = get_input_selection(vm, h, utf16_len(&old));
+    let before = FieldState {
+        value: old,
+        selection: TextSelection {
+            start,
+            end,
+            backward: false,
         },
-    )?;
-    let _ = dispatch_event_with_options(h, "input", true, false, vm)?;
-    Ok(true)
-}
-
-fn exec_dom_insert_nodes(vm: &mut Vm, html: Option<&str>) -> EcmaResult<bool> {
-    let Some((range_val, inner)) = active_selection_range(vm)? else {
-        return Ok(false);
     };
-    if !is_dom_range_editable(vm, &inner)? {
-        return Ok(false);
-    }
-    if !range_is_collapsed(&inner) {
-        let _ = range_delete_contents(vm, range_val, &[])?;
-    }
-    let Some((h, offset)) = active_selection_range(vm)?
-        .and_then(|(_, r)| r.start_container.map(|c| (c, r.start_offset)))
-    else {
-        return Ok(false);
-    };
-    let next_target = with_doc_dom(vm, h.doc_id, |state| {
-        let is_text = state
-            .dom
-            .get_checked(h.slot, h.generation)
-            .is_some_and(|n| matches!(n.kind, NodeKind::Text(_)));
-        let (parent_slot, insert_at) = if is_text {
-            let parent = state.dom.get(h.slot)?.parent;
-            if parent == NO_NODE {
-                return None;
+    let is_redo = *command == EditCommand::Redo;
+    let after = match command {
+        EditCommand::Undo | EditCommand::Redo => {
+            let taken = with_doc_dom(vm, h.doc_id, |state| {
+                state.dom.take_field_step(h.slot, &before.value, is_redo)
+            })?;
+            let Some(after) = taken else {
+                return Ok(false);
+            };
+            after
+        }
+        _ => {
+            let mut from = utf16_to_byte(&before.value, start);
+            let mut to = utf16_to_byte(&before.value, end);
+            if from == to {
+                (from, to) = deleted_range(&before.value, from, command);
             }
-            let pos = state
-                .dom
-                .get(parent)?
-                .children
-                .iter()
-                .position(|&c| c == h.slot)?;
-            let orig_text = match state.dom.get(h.slot)?.kind {
-                NodeKind::Text(ref s) => s.clone(),
+            let text = match command {
+                EditCommand::Text(text) | EditCommand::Paste(text) | EditCommand::Html(text) => {
+                    text.replace("\r\n", "\n")
+                }
+                EditCommand::LineBreak | EditCommand::Paragraph => "\n".to_owned(),
                 _ => String::new(),
             };
-            let split_byte = utf16_to_byte(&orig_text, offset.min(utf16_len(&orig_text)));
-            if split_byte > 0 && split_byte < orig_text.len() {
-                let tail = orig_text[split_byte..].to_owned();
-                if let Some(NodeKind::Text(s)) = state.dom.get_mut(h.slot).map(|n| &mut n.kind) {
-                    s.truncate(split_byte);
-                }
-                let tail_slot = state.dom.alloc_slot(NodeKind::Text(tail), Vec::new());
-                insert_child_pos(&mut state.dom, parent, pos + 1, tail_slot);
-                (parent, pos + 1)
-            } else if split_byte == 0 {
-                (parent, pos)
+            let text = if is_multiline {
+                text
             } else {
-                (parent, pos + 1)
+                text.replace('\n', " ")
+            };
+            let is_line = matches!(command, EditCommand::LineBreak | EditCommand::Paragraph);
+            if (is_line && !is_multiline) || (from == to && text.is_empty()) {
+                return Ok(false);
             }
-        } else {
-            let len = state.dom.get(h.slot).map_or(0, |n| n.children.len());
-            (h.slot, offset.min(len))
-        };
-        let new_nodes = match html {
-            Some(markup) => {
-                let ctx = state
-                    .dom
-                    .get(parent_slot)
-                    .and_then(|n| n.tag())
-                    .unwrap_or("div")
-                    .to_owned();
-                state.dom.parse_html_fragment_into(NO_NODE, &ctx, markup)
-            }
-            None => vec![state.dom.alloc_slot(
-                NodeKind::Element {
-                    tag: "br".to_owned(),
+            let caret = utf16_len(&before.value[..from]) + utf16_len(&text);
+            FieldState {
+                value: format!("{}{text}{}", &before.value[..from], &before.value[to..]),
+                selection: TextSelection {
+                    start: caret,
+                    end: caret,
+                    backward: false,
                 },
-                Vec::new(),
-            )],
-        };
-        let count = new_nodes.len();
-        for (i, slot) in new_nodes.into_iter().enumerate() {
-            insert_child_pos(&mut state.dom, parent_slot, insert_at + i, slot);
+            }
         }
-        state.dom_mutated = true;
-        let pgen = state.dom.get(parent_slot)?.generation;
-        Some((
-            ElementHandle {
-                slot: parent_slot,
-                generation: pgen,
-                doc_id: h.doc_id,
-            },
-            insert_at.saturating_add(count),
-        ))
-    })?;
-    let Some((parent_h, caret_off)) = next_target else {
-        return Ok(false);
     };
-    set_dom_selection_range(
-        vm,
-        RangeInner {
-            start_container: Some(parent_h.clone()),
-            start_offset: caret_off,
-            end_container: Some(parent_h.clone()),
-            end_offset: caret_off,
-            doc_id: parent_h.doc_id,
-        },
-    )?;
-    let _ = dispatch_event_with_options(parent_h, "input", true, false, vm)?;
-    Ok(true)
-}
-
-fn exec_dom_delete(vm: &mut Vm, dir: i8) -> EcmaResult<bool> {
-    let Some((range_val, inner)) = active_selection_range(vm)? else {
-        return Ok(false);
-    };
-    if !is_dom_range_editable(vm, &inner)? {
-        return Ok(false);
-    }
-    if !range_is_collapsed(&inner) {
-        let _ = range_delete_contents(vm, range_val, &[])?;
-        if let Some(target) = inner.start_container {
-            let _ = dispatch_event_with_options(target, "input", true, false, vm)?;
+    let is_step_back = matches!(command, EditCommand::Undo | EditCommand::Redo);
+    let selection = after.selection;
+    with_doc_dom(vm, h.doc_id, |state| {
+        if state.dom.set_value(h.slot, after.value.clone()) {
+            state.dom_mutated = true;
         }
-        return Ok(true);
-    }
-    let Some(h) = inner.start_container else {
-        return Ok(false);
-    };
-    let offset = inner.start_offset;
-    let next_off = with_doc_dom(vm, h.doc_id, |state| {
-        let Some(NodeKind::Text(s)) = state.dom.get_mut(h.slot).map(|n| &mut n.kind) else {
-            return None;
-        };
-        let len = utf16_len(s);
-        let clamped = offset.min(len);
-        if dir < 0 && clamped > 0 {
-            let e_byte = utf16_to_byte(s, clamped);
-            let ch = s[..e_byte].chars().next_back()?;
-            let s_byte = e_byte.saturating_sub(ch.len_utf8());
-            s.drain(s_byte..e_byte);
-            state.dom_mutated = true;
-            Some(clamped.saturating_sub(ch.len_utf16()))
-        } else if dir > 0 && clamped < len {
-            let s_byte = utf16_to_byte(s, clamped);
-            let ch = s[s_byte..].chars().next()?;
-            let e_byte = s_byte.saturating_add(ch.len_utf8());
-            s.drain(s_byte..e_byte);
-            state.dom_mutated = true;
-            Some(clamped)
-        } else {
-            None
+        state
+            .dom
+            .set_text_selection(h.slot, h.generation, selection);
+        if !is_step_back {
+            state.dom.keep_field_step(h.slot, before, after, false);
         }
     })?;
-    let Some(caret_off) = next_off else {
-        return Ok(false);
-    };
-    set_dom_selection_range(
-        vm,
-        RangeInner {
-            start_container: Some(h.clone()),
-            start_offset: caret_off,
-            end_container: Some(h.clone()),
-            end_offset: caret_off,
-            doc_id: h.doc_id,
-        },
-    )?;
-    let _ = dispatch_event_with_options(h, "input", true, false, vm)?;
+    let mut change = command.change();
+    if let Some(text) = change.transfer.take() {
+        change.data = Some(text);
+    }
+    fire_field_input(vm, h, false, &change)?;
     Ok(true)
 }
 
@@ -533,7 +276,7 @@ fn exec_select_all(
         set_input_selection(vm, h, 0, len, len);
         return Ok(true);
     }
-    let sel_start = active_selection_range(vm)?.and_then(|(_, r)| r.start_container);
+    let sel_start = active_selection_range(vm).and_then(|range| range.start_container);
     let target = with_doc_dom(vm, doc_id, |state| {
         if let Some(ref h) = active
             && state.dom.get_checked(h.slot, h.generation).is_some()
@@ -572,7 +315,7 @@ fn exec_select_all(
     let Some((el, child_count)) = target else {
         return Ok(false);
     };
-    set_dom_selection_range(
+    set_selection_range(
         vm,
         RangeInner {
             start_container: Some(el.clone()),
@@ -585,30 +328,64 @@ fn exec_select_all(
     Ok(true)
 }
 
-fn read_selected_text(vm: &mut Vm, active: Option<&ElementHandle>) -> EcmaResult<Option<String>> {
+/// Selected text of a document.
+pub(super) struct SelectedText {
+    pub(super) text: String,
+    /// It is in a text field.
+    pub(super) is_field: bool,
+}
+
+/// Return the selected text of the field `active`, else of the page. `None` when it is empty.
+///
+/// The text of a password field stays secret.
+pub(super) fn selected_text(
+    vm: &mut Vm,
+    active: Option<&ElementHandle>,
+) -> EcmaResult<Option<SelectedText>> {
     if let Some(h) = active
-        && let Some(val) = with_doc_dom(vm, h.doc_id, |state| {
+        && let Some((val, is_password)) = with_doc_dom(vm, h.doc_id, |state| {
+            let node = state.dom.get(h.slot)?;
+            let is_password = node
+                .attr("type")
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("password"));
             is_text_control_slot(&state.dom, h.slot, h.generation)
-                .then(|| node_value_string(&state.dom, h))
+                .then(|| (node_value_string(&state.dom, h), is_password))
         })?
     {
         let len = utf16_len(&val);
         let (s, e) = get_input_selection(vm, h, len);
-        if s == e {
+        if s == e || is_password {
             return Ok(None);
         }
         let sb = utf16_to_byte(&val, s);
         let eb = utf16_to_byte(&val, e);
-        return Ok(Some(val[sb..eb].to_owned()));
+        return Ok(Some(SelectedText {
+            text: val[sb..eb].to_owned(),
+            is_field: true,
+        }));
     }
-    let Some((range_val, inner)) = active_selection_range(vm)? else {
-        return Ok(None);
-    };
-    if range_is_collapsed(&inner) {
-        return Ok(None);
+    let text = super::selection::visible_selection(vm)?;
+    Ok(text
+        .filter(|text| !text.is_empty())
+        .map(|text| SelectedText {
+            text,
+            is_field: false,
+        }))
+}
+
+/// Delete the selection in the field `active`, else in the page. Return whether it went away.
+pub(super) fn delete_selection(
+    vm: &mut Vm,
+    active: Option<&ElementHandle>,
+    doc_id: Option<u32>,
+    by_user: bool,
+) -> EcmaResult<bool> {
+    if let Some(h) = active
+        && read_text_control_len(vm, h)?.is_some()
+    {
+        return edit_field(vm, h, &EditCommand::Cut);
     }
-    let text = super::range_ops::range_to_string(vm, range_val, &[])?;
-    Ok(Some(vm.format_value(text)))
+    cut_selection(vm, doc_id, by_user)
 }
 
 /// Native `document.execCommand(commandId, showUI?, value?)`.
@@ -618,9 +395,6 @@ pub(crate) fn document_exec_command(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let cmd = arg_str(vm, args, 0).to_ascii_lowercase();
-    if !is_supported(&cmd) {
-        return crate::js::exec_command::document_exec_command(vm, this, args);
-    }
     let value = arg_str(vm, args, 2);
     let doc_id = read_doc_id(vm, this);
     let active = active_element_for_doc(vm, doc_id);
@@ -629,46 +403,31 @@ pub(crate) fn document_exec_command(
         None => false,
     };
     let tc = if active_is_tc { active.as_ref() } else { None };
-    let ok = match (cmd.as_str(), tc) {
-        ("inserttext", Some(h)) => replace_input_selection(vm, h, &value, None)?,
-        ("inserttext", None) => exec_dom_insert_text(vm, &value)?,
-        ("insertlinebreak", Some(h)) => replace_input_selection(vm, h, "\n", None)?,
-        ("insertlinebreak", None) => exec_dom_insert_nodes(vm, None)?,
-        ("inserthtml", Some(h)) => replace_input_selection(vm, h, &value, None)?,
-        ("inserthtml", None) => exec_dom_insert_nodes(vm, Some(&value))?,
-        ("delete", Some(h)) => replace_input_selection(vm, h, "", Some(-1))?,
-        ("delete", None) => exec_dom_delete(vm, -1)?,
-        ("forwarddelete", Some(h)) => replace_input_selection(vm, h, "", Some(1))?,
-        ("forwarddelete", None) => exec_dom_delete(vm, 1)?,
-        ("selectall", _) => exec_select_all(vm, doc_id, active)?,
-        ("copy", _) => match read_selected_text(vm, active.as_ref())? {
-            Some(text) => {
-                write_clipboard_text(vm, text);
-                true
-            }
-            None => false,
-        },
-        ("cut", _) => match read_selected_text(vm, active.as_ref())? {
-            Some(text) => {
-                let deleted = match tc {
-                    Some(h) => replace_input_selection(vm, h, "", None)?,
-                    None => exec_dom_delete(vm, -1)?,
-                };
-                if deleted {
-                    write_clipboard_text(vm, text);
-                }
-                deleted
-            }
-            None => false,
-        },
-        ("paste", _) => {
-            let clip = read_clipboard_text(vm);
-            match tc {
-                Some(h) => replace_input_selection(vm, h, &clip, None)?,
-                None => exec_dom_insert_text(vm, &clip)?,
+    let ok = match cmd.as_str() {
+        "selectall" => exec_select_all(vm, doc_id, active)?,
+        "copy" | "cut" => {
+            let kind = if cmd == "cut" {
+                ClipboardKind::Cut
+            } else {
+                ClipboardKind::Copy
+            };
+            match command_target(vm, doc_id, active.as_ref())? {
+                Some(target) => copy_or_cut(vm, &target, kind, false)?,
+                None => false,
             }
         }
-        _ => false,
+        name => {
+            let command = if name == "paste" {
+                Some(EditCommand::Paste(read_clipboard_text(vm)))
+            } else {
+                command_named(name, &value)
+            };
+            match (command, tc) {
+                (Some(command), Some(h)) => edit_field(vm, h, &command)?,
+                (Some(command), None) => exec_edit(vm, doc_id, &command)?,
+                (None, _) => false,
+            }
+        }
     };
     Ok(js_bool(ok))
 }
@@ -812,9 +571,9 @@ mod tests {
                 "text:true",
                 "br:true",
                 "html:true",
-                "inner:abc<br></br><b>bold</b>",
+                "inner:abc<br><b>bold</b>",
                 "selAll:true",
-                "selStr:abcbold",
+                "selStr:abc\nbold",
             ]
         );
     }

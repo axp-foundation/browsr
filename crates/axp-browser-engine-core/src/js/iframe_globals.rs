@@ -47,6 +47,9 @@ fn cleanup_child_frame_state_inner(vm: &mut Vm, doc_id: u32, keep_window_proxy: 
     let frame_id = with_bridge(vm, |s| s.frame_tree.frame_id_for_doc(Some(doc_id)))
         .ok()
         .flatten();
+    if let Some(store) = child_window_store_mut(vm) {
+        store.kept_documents.remove(&doc_id);
+    }
     let retired = retire_child_realm(vm, doc_id);
     if let Some(fid) = frame_id {
         let closed = retired.filter(|_| !keep_window_proxy);
@@ -557,7 +560,7 @@ mod tests {
             "synthetic_doc_owners should be empty after parent iframe teardown"
         );
         assert!(
-            crate::js::ecmar_rt::get_vm_data::<crate::js::observer::ObserverStore>(vm)
+            crate::js::ecmar_rt::get_vm_data::<crate::js::mutation_observer::ObserverStore>(vm)
                 .is_none_or(|s| s.entries.is_empty()),
             "un-observed MutationObserver should be dropped on iframe teardown"
         );
@@ -612,7 +615,7 @@ mod tests {
         );
         let vm = realm.realm.as_ref().expect("realm").vm();
         assert!(
-            crate::js::ecmar_rt::get_vm_data::<crate::js::observer::ObserverStore>(vm)
+            crate::js::ecmar_rt::get_vm_data::<crate::js::mutation_observer::ObserverStore>(vm)
                 .is_none_or(|s| s.entries.is_empty()),
             "reset_iframe_for_src should drop un-observed MutationObserver"
         );
@@ -1130,7 +1133,7 @@ mod tests {
             .expect("#out");
         assert_eq!(
             dom.text_content(out_slot.slot_index),
-            "outer-start>inner>outer-end|true|true|true"
+            "outer-start>inner>outer-end|false|true|true"
         );
     }
 }

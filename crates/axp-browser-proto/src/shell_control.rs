@@ -96,6 +96,13 @@ pub enum ShellControlCommand {
         /// Download identifier.
         id: u64,
     },
+    /// Put a download that waits for its place at `path` (privileged shell only).
+    PlaceDownload {
+        /// Download identifier.
+        id: u64,
+        /// Absolute path of the new file. A file there is replaced.
+        path: String,
+    },
     /// Retry a failed or canceled download (privileged shell only).
     RetryDownload {
         /// Download identifier.
@@ -170,10 +177,31 @@ pub enum ShellControlCommand {
         /// Target tab identifier.
         tab_id: u64,
     },
+    /// Load a history entry and send its form again (privileged shell only).
+    ResendForm {
+        /// Target tab identifier.
+        tab_id: u64,
+        /// History entry, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the form that the person agreed to send.
+        form: u64,
+    },
     /// Create a new tab in the active window (privileged shell only).
     CreateTab {
         /// Optional initial URL for the new tab.
         url: Option<String>,
+    },
+    /// Open a page in a new tab behind the active one (privileged shell only).
+    CreateBackgroundTab {
+        /// Address of the page.
+        url: String,
+    },
+    /// Save an address of a page. The host then asks for the place (privileged shell only).
+    SaveAddress {
+        /// Tab of the page.
+        tab_id: u64,
+        /// Address of a link or an image in the page.
+        url: String,
     },
     /// Close a tab by identifier (privileged shell only).
     CloseTab {
@@ -264,7 +292,10 @@ impl ShellControlCommand {
             Self::Back { .. } => "Back",
             Self::Forward { .. } => "Forward",
             Self::Reload { .. } => "Reload",
+            Self::ResendForm { .. } => "ResendForm",
             Self::CreateTab { .. } => "CreateTab",
+            Self::CreateBackgroundTab { .. } => "CreateBackgroundTab",
+            Self::SaveAddress { .. } => "SaveAddress",
             Self::CloseTab { .. } => "CloseTab",
             Self::ActivateTab { .. } => "ActivateTab",
             Self::SetSitePermission { .. } => "SetSitePermission",
@@ -273,6 +304,7 @@ impl ShellControlCommand {
             Self::PauseDownload { .. } => "PauseDownload",
             Self::ResumeDownload { .. } => "ResumeDownload",
             Self::CancelDownload { .. } => "CancelDownload",
+            Self::PlaceDownload { .. } => "PlaceDownload",
             Self::RetryDownload { .. } => "RetryDownload",
             Self::ClearDownloads => "ClearDownloads",
             Self::OpenDownloadFolder { .. } => "OpenDownloadFolder",

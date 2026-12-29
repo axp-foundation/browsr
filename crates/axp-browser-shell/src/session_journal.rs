@@ -211,6 +211,9 @@ impl SessionJournal {
                     is_pinned: jtab.is_pinned,
                     tls_secure,
                     agent_active: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                    load_error: None,
                 });
                 let sx = if jtab.scroll_x.is_finite() {
                     jtab.scroll_x.clamp(0.0, MAX_SCROLL_OFFSET)

@@ -15,7 +15,7 @@ use crate::shell::layout::PixelRect;
 use crate::tokens::derive_tint_rgb;
 
 use crate::agent_sessions::AGENT_ROUTES;
-use crate::exceptions::{compute_exception_layout, exception_spec};
+use crate::exceptions::{ExceptionSpec, compute_exception_layout, exception_spec, leave_label};
 
 use super::agent_pages::build_agent_page_styled;
 use super::home_page::build_home_page_styled;
@@ -168,6 +168,8 @@ pub enum InternalHitTarget {
     },
     /// Navigate back in active tab history from an exception page.
     GoBack,
+    /// Load the address of the active tab again.
+    Reload,
     /// Pause the active agent session.
     AgentPause,
     /// Resume a paused agent session after explicit user review.
@@ -209,6 +211,21 @@ use super::actions_control::{
 pub use super::routes::is_internal_url;
 pub(super) use super::routes::{normalize_internal_route, settings_route_for_category};
 
+/// Return what the main button of an exception page does.
+fn exception_target(spec: ExceptionSpec) -> InternalHitTarget {
+    match spec.target_route {
+        "reload" => InternalHitTarget::Reload,
+        "editurl" => InternalHitTarget::FocusOmnibox,
+        route if crate::dialogs::dialog_spec(route).is_some() => {
+            InternalHitTarget::OpenDialog(route.to_owned())
+        }
+        route => InternalHitTarget::NavigateUrl {
+            url: format!("browsr://{route}"),
+            title: spec.cta_label.to_owned(),
+        },
+    }
+}
+
 /// Build cached [`InternalPageHit`] entries for the active internal page using active theme tokens.
 #[must_use]
 pub fn build_internal_page_hits(
@@ -218,29 +235,32 @@ pub fn build_internal_page_hits(
     if !content_rect.is_non_empty() {
         return Vec::new();
     }
-    let Some(url) = state.active_tab().map(|t| t.url.as_str()) else {
+    let Some(tab) = state.active_tab() else {
         return Vec::new();
     };
+    let url = tab.shown_url();
     let Some(route_id) = normalize_internal_route(url) else {
         return Vec::new();
     };
     if let Some(spec) = exception_spec(route_id) {
-        let layout = compute_exception_layout(content_rect, spec.cta_label, "Go back", 1.0);
+        let leave = leave_label(state);
+        let layout = compute_exception_layout(content_rect, spec.cta_label, leave, 1.0);
         return vec![
             InternalPageHit {
                 id: format!("exception:primary:{route_id}"),
                 rect: layout.primary_btn,
                 kind: InternalHitKind::Button,
-                target: InternalHitTarget::NavigateUrl {
-                    url: url.to_owned(),
-                    title: spec.title.to_owned(),
-                },
+                target: exception_target(spec),
             },
             InternalPageHit {
                 id: format!("exception:back:{route_id}"),
                 rect: layout.secondary_btn,
                 kind: InternalHitKind::Button,
-                target: InternalHitTarget::GoBack,
+                target: if tab.can_go_back {
+                    InternalHitTarget::GoBack
+                } else {
+                    InternalHitTarget::CloseTab(tab.tab_id)
+                },
             },
         ];
     }
@@ -413,7 +433,9 @@ pub fn dispatch_internal_action(
         InternalHitTarget::OpenDevTools => {
             state.devtools.open = true;
         }
-        InternalHitTarget::GoBack | InternalHitTarget::ChangeDownloadDir => {}
+        InternalHitTarget::GoBack
+        | InternalHitTarget::Reload
+        | InternalHitTarget::ChangeDownloadDir => {}
         _ => {}
     }
     state.sync_from_settings();
@@ -559,7 +581,7 @@ fn apply_internal_action_inner(state: &mut ShellState, target: InternalHitTarget
             navigate_active_tab(state, &url, &title);
             persist = false;
         }
-        InternalHitTarget::GoBack => persist = false,
+        InternalHitTarget::GoBack | InternalHitTarget::Reload => persist = false,
         InternalHitTarget::AgentPause
         | InternalHitTarget::AgentResume
         | InternalHitTarget::AgentTakeover
@@ -868,6 +890,9 @@ mod tests {
                 url: "browsr://privacy".to_owned(),
             })
         );
+        let go_back = &InternalHitTarget::GoBack;
+        assert_eq!(control_command_for_internal_target(&state, go_back), None);
+        state.set_active_tab_history(true, false);
         assert_eq!(
             control_command_for_internal_target(&state, &InternalHitTarget::GoBack),
             Some(ShellControlCommand::Back { tab_id: 11 })
@@ -1012,11 +1037,20 @@ mod tests {
             Some(11),
         );
         let spec = exception_spec("offline").expect("offline spec");
-        let layout = compute_exception_layout(content_area(), spec.cta_label, "Go back", 1.0);
-        let (bx, by) = center(layout.secondary_btn);
+        let hits_of = |state: &ShellState| {
+            let layout =
+                compute_exception_layout(content_area(), spec.cta_label, leave_label(state), 1.0);
+            [layout.primary_btn, layout.secondary_btn].map(|button| {
+                let (x, y) = center(button);
+                hit_test_internal_page(state, content_area(), x, y).expect("button")
+            })
+        };
+        let close = InternalHitTarget::CloseTab(11);
+        assert_eq!(hits_of(&state), [InternalHitTarget::Reload, close]);
+        state.set_active_tab_history(true, false);
         assert_eq!(
-            hit_test_internal_page(&state, content_area(), bx, by),
-            Some(InternalHitTarget::GoBack)
+            hits_of(&state),
+            [InternalHitTarget::Reload, InternalHitTarget::GoBack]
         );
     }
 

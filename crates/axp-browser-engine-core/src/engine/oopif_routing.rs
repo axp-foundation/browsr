@@ -21,6 +21,7 @@ use super::frame_state::{
 };
 use super::frame_tree::EngineFrameTree;
 use super::iframe_paint::iframe_content_box;
+use super::input_context::InputContext;
 pub(super) use super::oopif_wire::{cross_agent_to_wire, maybe_queue_remote_cross_agent_msg};
 use super::renderer::CoreRenderer;
 
@@ -34,6 +35,7 @@ pub(super) struct OpenChildFrameArgs {
     pub(super) viewport_width: u32,
     pub(super) viewport_height: u32,
     pub(super) referrer: String,
+    pub(super) attention: axp_browser_ipc::WirePageAttention,
     pub(super) url: String,
     pub(super) html: String,
     pub(super) top_url: String,
@@ -97,6 +99,7 @@ impl CoreRenderer {
             viewport_width,
             viewport_height,
             referrer,
+            attention,
             url,
             html,
             top_url,
@@ -141,6 +144,7 @@ impl CoreRenderer {
             (vp_w, vp_h),
             &referrer,
         );
+        frame_tree.set_attention(attention);
         let init = run_child_initial_scripts(
             &mut dom,
             local_storage,
@@ -175,7 +179,7 @@ impl CoreRenderer {
             init,
             self.allow_jit,
         );
-        frame.remote_top_site = Some(top_site);
+        frame.remote_page = Some(super::frame_state::RemotePage::new(top_site));
         self.insert_and_finish_child_frame(
             tab_id,
             child_frame_id,
@@ -194,10 +198,13 @@ impl CoreRenderer {
         child_frame_id: u64,
         origin_id: u64,
         url: String,
-        frame: FrameState,
+        mut frame: FrameState,
         subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
         mut local_storage_writes: Vec<(String, Option<String>)>,
     ) -> Result<RendererToHost, CoreEngineError> {
+        let hints = frame.pending_tick_subresources.clone();
+        super::subresource_ingest_helpers::seed_pending_stylesheet_urls(&mut frame, &hints);
+        super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &hints);
         self.frames.insert(child_frame_id, frame);
         self.last_active_frame_id = Some(child_frame_id);
         local_storage_writes.extend(self.try_finalize_pending_scripts(child_frame_id));
@@ -234,12 +241,59 @@ impl CoreRenderer {
         Ok(RendererToHost::OopifRects { frame_id, rects })
     }
 
+    /// Return the iframe of another process that takes the mouse at `(x, y)`, if there is one.
+    ///
+    /// A part of the page can lie over the iframe.
+    pub(super) fn query_oopif_at(
+        &mut self,
+        frame_id: u64,
+        x: u32,
+        y: u32,
+    ) -> Result<RendererToHost, CoreEngineError> {
+        self.refresh_frame_layout_with_resources(frame_id)?;
+        let mut input = InputContext {
+            frame: self
+                .frames
+                .get_mut(&frame_id)
+                .ok_or(CoreEngineError::UnknownFrame(frame_id))?,
+            fetch_cache: &self.fetch_cache,
+            storage: &mut self.local_storage_by_origin,
+            fetch_meta: &mut self.pending_fetch_meta,
+            entry: None,
+        };
+        // The last pointer event can have been in a document that this page does not show.
+        let entry = input.frame.child_input.entry.take();
+        let slot = input.uncovered_slot_at(x, y);
+        input.frame.child_input.entry = entry;
+        let frame = &*input.frame;
+        let tree = &frame.frame_tree;
+        let on_top: Vec<u64> = tree
+            .remote_children_of(tree.current_doc_frame_id())
+            .into_iter()
+            .filter_map(|(id, iframe)| (Some(iframe) == slot).then_some(id))
+            .collect();
+        let inside = |at: u32, start: i32, size: u32| {
+            let offset = i64::from(at) - i64::from(start);
+            (0..i64::from(size)).contains(&offset)
+        };
+        let mut rects = collect_oopif_rects(frame);
+        rects.retain(|r| {
+            on_top.contains(&r.child_frame_id)
+                && inside(x, r.x, r.width)
+                && inside(y, r.y, r.height)
+        });
+        Ok(RendererToHost::OopifRects { frame_id, rects })
+    }
+
     /// Deliver a host-routed [`WireCrossProcessMessage`] into `frame_id`.
     pub(super) fn deliver_cross_process_message(
         &mut self,
         frame_id: u64,
         message: WireCrossProcessMessage,
     ) -> Result<RendererToHost, CoreEngineError> {
+        if message.comes_from_other_tab() {
+            return self.deliver_window_message(frame_id, message);
+        }
         let limits = self.active_js_limits();
         let fetch_cache = Arc::clone(&self.fetch_cache);
         let frame = self
@@ -329,7 +383,8 @@ impl CoreRenderer {
             } => apply_remote_resize(frame, target_frame_id, width, height),
             WireCrossProcessMessage::Focus { .. }
             | WireCrossProcessMessage::Blur { .. }
-            | WireCrossProcessMessage::Close { .. } => {}
+            | WireCrossProcessMessage::Close { .. }
+            | WireCrossProcessMessage::Window(_) => {}
         }
         self.drain_remote_outbound(frame_id, &mut outbound, limits);
         self.try_fire_load_event(frame_id);
@@ -338,7 +393,7 @@ impl CoreRenderer {
         })
     }
 
-    fn drain_remote_outbound(
+    pub(super) fn drain_remote_outbound(
         &mut self,
         frame_id: u64,
         outbound: &mut Vec<CrossAgentMessage>,
@@ -493,7 +548,7 @@ fn run_child_initial_scripts(
         .collect();
     ChildInitialScriptsResult {
         js_actor: Some(actor),
-        last_script_error: err.map(|e| e.to_string()),
+        last_script_error: err.map(|e| e.to_string()).or(outcome.uncaught_error),
         console_logs: outcome.console_logs,
         console_errors: outcome.console_errors,
         unhandled_rejections: outcome.unhandled_rejections,
@@ -661,9 +716,13 @@ fn build_child_frame_state(
         ime_cancelled: false,
         focused_slot: None,
         child_input: super::child_frames::ChildInput::default(),
+        keys: super::input_edit::KeyState::default(),
+        selecting: super::page_select::Selecting::default(),
         last_pointer_xy: None,
         hovered_slot: None,
+        styled_for: crate::css::InteractionState::default(),
         pointer_down_slot: None,
+        buttons: Default::default(),
         media: super::media_frames::FrameMedia::default(),
         canvas_frames: init.canvas_frames,
         first_script_error: init.last_script_error.clone(),
@@ -693,7 +752,7 @@ fn build_child_frame_state(
         pending_cancelled_fetch_ids: Vec::new(),
         pending_cookie_writes: init.pending_cookie_writes,
         pending_child_storage_writes: Vec::new(),
-        remote_top_site: None,
+        remote_page: None,
         pending_cross_process_messages: init.pending_cross_process_messages,
         pending_idb_ops: Vec::new(),
         pending_realtime_commands: init.realtime_commands,
@@ -717,7 +776,9 @@ fn build_child_frame_state(
         pending_navigation: init.pending_navigation,
         queued_agent_messages: Vec::new(),
         queued_fetches: Vec::new(),
-        renavigated_iframes: std::collections::HashSet::new(),
+        renavigated_iframes: std::collections::HashMap::new(),
+        query_texts: HashMap::new(),
+        subresource_scan: None,
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,
@@ -727,7 +788,9 @@ fn build_child_frame_state(
         pending_font_urls: std::collections::HashSet::new(),
         pending_stylesheet_urls: std::collections::HashSet::new(),
         pending_image_urls: std::collections::HashSet::new(),
-        font_wait_ticks: 0,
+        style_waits: super::frame_state::StyleWaits::default(),
+        autofocus_done: false,
+        history_scroll: super::history_steps::HistoryScroll::default(),
     }
 }
 
@@ -756,6 +819,7 @@ onmessage = function(e) { parent.postMessage('MID got ' + e.data, '*'); };
                 viewport_width: 300,
                 viewport_height: 150,
                 referrer: "http://127.0.0.1:8861/".to_owned(),
+                attention: axp_browser_ipc::WirePageAttention::Visible,
                 url: "http://localhost:8862/mid.html".to_owned(),
                 html: mid_html.to_owned(),
                 top_url: "http://127.0.0.1:8861/".to_owned(),

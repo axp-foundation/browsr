@@ -10,10 +10,14 @@ use crate::js::ecmar_rt::{
     define_symbol_iterator, define_to_string_tag, get_prop, js_bool, js_null, js_num, js_str,
     js_undef, set_prop, type_error,
 };
-use crate::js::event_ctors::build_event_object;
+use crate::js::event_ctors::{build_event_object, mark_untrusted};
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
+use crate::js::idl_event_ctors::{
+    animation_playback_event_ctor, close_event_ctor, progress_event_ctor, transition_event_ctor,
+};
 
-type NativeCtor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
+/// Host function of a constructor or member.
+pub(crate) type NativeCtor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
 
 /// Working non-constructable core interfaces backed by real engine objects.
 const NON_CONSTRUCTABLE_CORE: &[&str] = &[
@@ -160,14 +164,18 @@ pub(crate) fn alloc_dom_list(
     Ok(obj)
 }
 
-fn set_proto_handle(vm: &mut Vm, obj: Handle, proto: Handle) {
+pub(super) fn set_proto_handle(vm: &mut Vm, obj: Handle, proto: Handle) {
     if let Some(mut js_obj) = vm.heap.obj_mut(obj) {
         js_obj.set_proto(Some(proto));
     }
 }
 
 /// Walk WPT IDL parent edges to the nearest exposed ancestor prototype.
-fn resolve_exposed_parent_proto(vm: &mut Vm, window: Handle, name: &str) -> Option<Handle> {
+pub(super) fn resolve_exposed_parent_proto(
+    vm: &mut Vm,
+    window: Handle,
+    name: &str,
+) -> Option<Handle> {
     let mut current = name;
     for _ in 0..16 {
         let (_, Some(parent), _, _) = lookup_idl_spec(current)? else {
@@ -181,11 +189,13 @@ fn resolve_exposed_parent_proto(vm: &mut Vm, window: Handle, name: &str) -> Opti
     None
 }
 
-fn illegal_ctor(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+/// Constructor of an interface that scripts cannot construct.
+pub(crate) fn illegal_ctor(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     Err(type_error("Illegal constructor"))
 }
 
-fn install_one_ctor(
+/// Install the constructor of `name`, unless the window has one. Returns it with its prototype.
+pub(crate) fn install_one_ctor(
     vm: &mut Vm,
     window: Handle,
     name: &str,
@@ -276,7 +286,7 @@ fn dom_rect_readonly_from_rect(
     make_dom_rect_readonly(vm, x, y, w, h)
 }
 
-fn init_prop(vm: &mut Vm, init: Option<Handle>, key: &str, default: JsValue) -> JsValue {
+pub(super) fn init_prop(vm: &mut Vm, init: Option<Handle>, key: &str, default: JsValue) -> JsValue {
     let Some(h) = init else { return default };
     get_prop(vm, h, key)
         .ok()
@@ -284,7 +294,7 @@ fn init_prop(vm: &mut Vm, init: Option<Handle>, key: &str, default: JsValue) -> 
         .unwrap_or(default)
 }
 
-fn build_core_event(
+pub(super) fn build_core_event(
     vm: &mut Vm,
     ev_type: &str,
     init: Option<Handle>,
@@ -295,6 +305,7 @@ fn build_core_event(
     let bubbles = vm.is_truthy(bubbles_v);
     let cancelable = vm.is_truthy(cancelable_v);
     let ev = build_event_object(vm, ev_type, bubbles, cancelable, None, js_null())?;
+    mark_untrusted(vm, ev)?;
     set_instance_proto(vm, ev, iface_name);
     Ok(ev)
 }
@@ -455,6 +466,16 @@ fn performance_mark_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaR
     Ok(JsValue::from_handle(obj))
 }
 
+const INTERSECTION_ENTRY_FIELDS: [&str; 7] = [
+    "time",
+    "rootBounds",
+    "boundingClientRect",
+    "intersectionRect",
+    "isIntersecting",
+    "intersectionRatio",
+    "target",
+];
+
 fn intersection_observer_entry_ctor(
     vm: &mut Vm,
     _this: JsValue,
@@ -467,15 +488,7 @@ fn intersection_observer_entry_ctor(
     };
     let obj = alloc_object(vm)?;
     set_instance_proto(vm, obj, "IntersectionObserverEntry");
-    for field in [
-        "time",
-        "rootBounds",
-        "boundingClientRect",
-        "intersectionRect",
-        "isIntersecting",
-        "intersectionRatio",
-        "target",
-    ] {
+    for field in INTERSECTION_ENTRY_FIELDS {
         let val = init_prop(vm, Some(init), field, js_null());
         define_readonly_prop(vm, obj, field, val)?;
     }
@@ -525,6 +538,7 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
         let _ = install_one_ctor(vm, window, name, illegal_ctor)?;
     }
     crate::js::cssom_rule_types::install_css_rule_constants(vm, window)?;
+    crate::js::animations::install_animation_interfaces(vm, window)?;
     if let Some((ctor, _)) =
         install_one_ctor(vm, window, "DOMRectReadOnly", dom_rect_readonly_ctor)?
     {
@@ -532,6 +546,10 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     }
     let constructable: &[(&str, NativeCtor)] = &[
         ("AnimationEvent", animation_event_ctor),
+        ("AnimationPlaybackEvent", animation_playback_event_ctor),
+        ("TransitionEvent", transition_event_ctor),
+        ("ProgressEvent", progress_event_ctor),
+        ("CloseEvent", close_event_ctor),
         ("PromiseRejectionEvent", promise_rejection_event_ctor),
         ("PageTransitionEvent", page_transition_event_ctor),
         ("StorageEvent", storage_event_ctor),
@@ -545,6 +563,18 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     ];
     for &(name, ctor_fn) in constructable {
         let _ = install_one_ctor(vm, window, name, ctor_fn)?;
+    }
+    if let Some(proto) = core_iface_proto(vm, "IntersectionObserverEntry") {
+        // Scripts look for these names on the prototype before they use the observer.
+        for name in INTERSECTION_ENTRY_FIELDS {
+            crate::js::ecmar_rt::define_stateless_accessor(
+                vm,
+                proto,
+                name,
+                Some(|_, _, _| Err(type_error("Illegal invocation"))),
+                None,
+            )?;
+        }
     }
     crate::js::xpath::install_xpath_globals(vm, window)?;
     wire_existing_singletons(vm, window);

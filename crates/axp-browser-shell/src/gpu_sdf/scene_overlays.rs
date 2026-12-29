@@ -7,6 +7,7 @@ use crate::shell::font_vector::{UiFont, vertical_center_text_y};
 use crate::shell::icons::{UiIcon, draw_icon};
 use crate::shell::layout::{PixelRect, ShellHitTarget, ShellLayout};
 use crate::shell::paint::ShellPalette;
+use crate::shell::toolbar::dimmed_color;
 use crate::shell::vector::{VectorPainter, scale_u32};
 use crate::tokens::{ICON_STROKE_PX, POPOVER_RADIUS_PX, RADIUS_CONTROL_PX, RADIUS_PANEL_PX};
 
@@ -387,7 +388,9 @@ fn emit_context_menu_gpu(
                 13.0 * s,
                 UiFont::Regular,
             );
-            let col = if menu.pressed_index == Some(idx) {
+            let col = if !menu.is_enabled(idx) {
+                dimmed_color(palette.text)
+            } else if menu.pressed_index == Some(idx) {
                 accent
             } else {
                 palette.text

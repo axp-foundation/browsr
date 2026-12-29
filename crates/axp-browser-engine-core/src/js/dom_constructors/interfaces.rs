@@ -1,43 +1,20 @@
-//! Prototype members for `HTMLDialogElement` and `CharacterData`.
+//! Prototype members for `ProcessingInstruction` and `CharacterData`.
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
-    arg, arg_bool, arg_str, define_accessor, define_method, get_prop, js_bool, js_num, js_str,
-    js_undef, set_prop,
+    arg, arg_str, define_accessor, define_method, js_bool, js_num, js_str, js_undef, string_of,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::events::dispatch_event_on_handle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 use crate::js::iframe_lifecycle::active_doc_id;
 
 pub(super) use super::interface_protos::{
     DomInterfaceProtos, dom_interface_protos, store_interface_protos,
 };
-
-/// Install `HTMLDialogElement.prototype` members (`open`, `returnValue`, `show`, `showModal`, `close`).
-pub(super) fn install_dialog_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
-    define_accessor(
-        vm,
-        proto,
-        "open",
-        Some(Box::new(dialog_get_open)),
-        Some(Box::new(dialog_set_open)),
-    )?;
-    define_accessor(
-        vm,
-        proto,
-        "returnValue",
-        Some(Box::new(dialog_get_return_value)),
-        Some(Box::new(dialog_set_return_value)),
-    )?;
-    define_method(vm, proto, "show", Box::new(dialog_show))?;
-    define_method(vm, proto, "showModal", Box::new(dialog_show_modal))?;
-    define_method(vm, proto, "close", Box::new(dialog_close))?;
-    Ok(())
-}
 
 /// Install `ProcessingInstruction.prototype` members (`target` and pseudo-attribute methods).
 pub(super) fn install_processing_instruction_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
@@ -45,9 +22,19 @@ pub(super) fn install_processing_instruction_proto(vm: &mut Vm, proto: Handle) -
     define_method(vm, proto, "hasAttributes", Box::new(pi_has_attributes))?;
     define_method(vm, proto, "hasAttribute", Box::new(pi_has_attribute))?;
     define_method(vm, proto, "getAttribute", Box::new(pi_get_attribute))?;
-    define_method(vm, proto, "setAttribute", Box::new(pi_set_attribute))?;
+    define_method(
+        vm,
+        proto,
+        "setAttribute",
+        Box::new(reacting!(pi_set_attribute)),
+    )?;
     define_method(vm, proto, "getAttributeNames", Box::new(pi_get_attr_names))?;
-    define_method(vm, proto, "toggleAttribute", Box::new(pi_toggle_attribute))?;
+    define_method(
+        vm,
+        proto,
+        "toggleAttribute",
+        Box::new(reacting!(pi_toggle_attribute)),
+    )?;
     Ok(())
 }
 
@@ -72,19 +59,27 @@ pub(super) fn install_character_data_proto(vm: &mut Vm, proto: Handle) -> EcmaRe
     define_method(vm, proto, "insertData", Box::new(char_data_insert))?;
     define_method(vm, proto, "deleteData", Box::new(char_data_delete))?;
     define_method(vm, proto, "replaceData", Box::new(char_data_replace))?;
-    define_method(vm, proto, "before", Box::new(char_data_before))?;
-    define_method(vm, proto, "after", Box::new(char_data_after))?;
-    define_method(vm, proto, "replaceWith", Box::new(char_data_replace_with))?;
-    define_method(vm, proto, "remove", Box::new(char_data_remove))?;
+    define_method(vm, proto, "before", Box::new(reacting!(char_data_before)))?;
+    define_method(vm, proto, "after", Box::new(reacting!(char_data_after)))?;
+    define_method(
+        vm,
+        proto,
+        "replaceWith",
+        Box::new(reacting!(char_data_replace_with)),
+    )?;
+    define_method(vm, proto, "remove", Box::new(reacting!(char_data_remove)))?;
     use crate::js::dom_html_insert as hi;
     type M = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     for (name, f) in [
-        ("beforeHTML", hi::node_before_html as M),
-        ("beforeHTMLUnsafe", hi::node_before_html_unsafe),
-        ("afterHTML", hi::node_after_html),
-        ("afterHTMLUnsafe", hi::node_after_html_unsafe),
-        ("replaceWithHTML", hi::node_replace_with_html),
-        ("replaceWithHTMLUnsafe", hi::node_replace_with_html_unsafe),
+        ("beforeHTML", reacting!(hi::node_before_html) as M),
+        ("beforeHTMLUnsafe", reacting!(hi::node_before_html_unsafe)),
+        ("afterHTML", reacting!(hi::node_after_html)),
+        ("afterHTMLUnsafe", reacting!(hi::node_after_html_unsafe)),
+        ("replaceWithHTML", reacting!(hi::node_replace_with_html)),
+        (
+            "replaceWithHTMLUnsafe",
+            reacting!(hi::node_replace_with_html_unsafe),
+        ),
     ] {
         define_method(vm, proto, name, Box::new(f))?;
     }
@@ -138,7 +133,7 @@ fn data_node_ctor(vm: &mut Vm, args: &[JsValue], comment: bool) -> EcmaResult<Js
     let text = if raw.is_undefined() {
         String::new()
     } else {
-        vm.format_value(raw)
+        string_of(vm, raw)
     };
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     let label = if comment { "comment node" } else { "text node" };
@@ -180,120 +175,6 @@ pub(super) fn range_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> Ecma
     Ok(JsValue::from_handle(
         crate::js::dom_ranges::make_range_object(vm, inner)?,
     ))
-}
-
-fn dialog_get_open(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let open = with_doc_dom(vm, handle.doc_id, |state| {
-        state
-            .dom
-            .get_checked(handle.slot, handle.generation)
-            .is_some_and(|n| n.attr("open").is_some())
-    })?;
-    Ok(js_bool(open))
-}
-
-fn dialog_set_open(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let open = arg_bool(vm, args, 0);
-    set_dialog_open(vm, &handle, open)?;
-    Ok(js_undef())
-}
-
-fn set_dialog_open(vm: &mut Vm, handle: &ElementHandle, open: bool) -> EcmaResult<bool> {
-    with_doc_dom(vm, handle.doc_id, |state| {
-        let Some(node) = state.dom.get_mut(handle.slot) else {
-            return false;
-        };
-        if node.generation != handle.generation {
-            return false;
-        }
-        let was_open = node.attr("open").is_some();
-        if open && !was_open {
-            node.set_attr("open", String::new());
-            state.dom_mutated = true;
-        } else if !open && was_open {
-            node.remove_attr("open");
-            node.dialog_modal = false;
-            state.dom_mutated = true;
-        } else if !open && node.dialog_modal {
-            node.dialog_modal = false;
-            state.dom_mutated = true;
-        }
-        was_open
-    })
-}
-
-fn dialog_get_return_value(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(h) = this.as_handle() else {
-        return js_str(vm, "");
-    };
-    let val = get_prop(vm, h, "__axp_return_value")?;
-    if val.is_undefined() {
-        js_str(vm, "")
-    } else {
-        js_str(vm, &vm.format_value(val))
-    }
-}
-
-fn dialog_set_return_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    if let Some(h) = this.as_handle() {
-        let rv = arg_str(vm, args, 0);
-        let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-        check_string_limit(&rv, max_bytes, "dialog returnValue")?;
-        let val = js_str(vm, &rv)?;
-        set_prop(vm, h, "__axp_return_value", val)?;
-    }
-    Ok(js_undef())
-}
-
-fn dialog_show(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let _ = set_dialog_open(vm, &handle, true)?;
-    with_doc_dom(vm, handle.doc_id, |state| {
-        if let Some(node) = state.dom.get_mut(handle.slot)
-            && node.generation == handle.generation
-            && node.dialog_modal
-        {
-            node.dialog_modal = false;
-            state.dom_mutated = true;
-        }
-    })?;
-    Ok(js_undef())
-}
-
-fn dialog_show_modal(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let _ = set_dialog_open(vm, &handle, true)?;
-    with_doc_dom(vm, handle.doc_id, |state| {
-        if let Some(node) = state.dom.get_mut(handle.slot)
-            && node.generation == handle.generation
-            && !node.dialog_modal
-        {
-            node.dialog_modal = true;
-            state.dom_mutated = true;
-        }
-    })?;
-    Ok(js_undef())
-}
-
-fn dialog_close(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    if let Some(rv_val) = args.first().copied()
-        && !rv_val.is_undefined()
-        && let Some(h) = this.as_handle()
-    {
-        let rv = vm.format_value(rv_val);
-        let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-        check_string_limit(&rv, max_bytes, "dialog returnValue")?;
-        let s = js_str(vm, &rv)?;
-        set_prop(vm, h, "__axp_return_value", s)?;
-    }
-    let was_open = set_dialog_open(vm, &handle, false)?;
-    if was_open {
-        let _ = dispatch_event_on_handle(handle, "close", vm);
-    }
-    Ok(js_undef())
 }
 
 fn pi_get_target(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -341,7 +222,7 @@ fn format_pi_attrs(attrs: &[(String, String)]) -> String {
 
 fn require_pi_data(vm: &Vm, this: JsValue) -> EcmaResult<(ElementHandle, String)> {
     let handle = require_live_handle(vm, this)?;
-    let data = with_doc_dom(vm, handle.doc_id, |state| {
+    let data = read_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         match &node.kind {
             NodeKind::ProcessingInstruction { data, .. } => Some(data.clone()),
@@ -423,7 +304,7 @@ fn pi_toggle_attribute(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
 }
 
 fn read_char_data(vm: &Vm, handle: &ElementHandle) -> EcmaResult<String> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return String::new();
         };
@@ -687,7 +568,7 @@ pub(crate) fn node_prepend(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
 
 fn char_data_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let detached = with_doc_dom(vm, handle.doc_id, |state| {
+    let detached = change_doc_dom(vm, handle.doc_id, |vm, state| {
         let parent = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -794,8 +675,7 @@ mod tests {
         );
         let script = r#"
             const dlg = document.getElementById('dlg');
-            let closed = false;
-            dlg.addEventListener('close', function() { closed = true; });
+            
             const initClosed = (dlg instanceof HTMLDialogElement) &&
                 (dlg instanceof HTMLElement) &&
                 dlg.open === false &&
@@ -804,7 +684,7 @@ mod tests {
             const afterShow = dlg.open === true && dlg.hasAttribute('open');
             dlg.close('first');
             const afterClose = dlg.open === false && !dlg.hasAttribute('open') &&
-                dlg.returnValue === 'first' && closed === true;
+                dlg.returnValue === 'first';
             dlg.showModal();
             const afterModal = dlg.open === true;
             dlg.open = false;

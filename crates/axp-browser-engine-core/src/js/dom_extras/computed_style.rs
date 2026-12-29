@@ -9,9 +9,7 @@ use std::sync::Arc;
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 
-use crate::css::{
-    ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, InteractionState, MediaEnv,
-};
+use crate::css::{ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, MediaEnv};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_owner_sheet::{hash_adopted_styles, live_shadow_extra_css};
 use crate::js::cssom_sheet::{active_adopted_css_for_doc, active_shadow_adopted_css_for_doc};
@@ -22,7 +20,7 @@ use crate::js::ecmar_rt::{
     install_host_data_object, js_bool, js_num, js_str, js_undef, set_prop, set_vm_data,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 use super::computed_style_layout::resolve_layout_values;
 use super::computed_style_pseudo::{
@@ -220,7 +218,7 @@ fn current_snapshot_state(vm: &Vm, handle: &ElementHandle) -> Option<(Stylesheet
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
     let shadow_adopted = active_shadow_adopted_css_for_doc(vm, handle.doc_id);
     let adopted_hash = hash_adopted_styles(&adopted, &shadow_adopted);
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let dom = &state.dom;
         let _node = dom.get_checked(handle.slot, handle.generation)?;
         let key = StylesheetCacheKey {
@@ -232,7 +230,7 @@ fn current_snapshot_state(vm: &Vm, handle: &ElementHandle) -> Option<(Stylesheet
             style_epoch: dom.style_epoch(),
             style_topology_hash: hash_style_topology(dom),
         };
-        Some((key, dom.mutation_epoch()))
+        Some((key, dom.computed_style_epoch()))
     })
     .ok()
     .flatten()
@@ -654,10 +652,10 @@ fn resolve_computed_style_snapshot(
         style_epoch: 0,
         style_topology_hash: 0,
     };
-    let resolved = with_doc_dom(vm, handle.doc_id, |state| {
+    let resolved = read_doc_dom(vm, handle.doc_id, |state| {
         let dom = &state.dom;
         let _node = dom.get_checked(handle.slot, handle.generation)?;
-        let mutation_epoch = dom.mutation_epoch();
+        let mutation_epoch = dom.computed_style_epoch();
         let key = StylesheetCacheKey {
             doc_id: handle.doc_id,
             viewport_w: env.viewport_width.to_bits(),
@@ -667,7 +665,7 @@ fn resolve_computed_style_snapshot(
             style_epoch: dom.style_epoch(),
             style_topology_hash: hash_style_topology(dom),
         };
-        let state_ref = InteractionState::default();
+        let state_ref = dom.interaction_state();
         if let Some(c) = get_vm_data::<ComputedStyleCache>(vm)
             && c.valid
             && c.key == key

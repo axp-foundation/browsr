@@ -7,6 +7,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_bridge::{build_document_object_for, check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_str, define_stateless_accessor, define_stateless_method,
     get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, range_error,
@@ -14,7 +15,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, read_handle_from_value};
 use crate::js::iframe::{ChildFrameDoc, child_window_store_mut, read_doc_id, with_doc_dom};
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::doc_collections::{DocCollectionKind, alloc_doc_all, live_doc_collection};
 
@@ -30,7 +31,6 @@ struct DesignModeStore {
 #[derive(Debug, Default)]
 pub(crate) struct DocMetadata {
     pub(crate) ready_states: HashMap<Option<u32>, &'static str>,
-    pub(crate) visibility_hidden: HashMap<Option<u32>, bool>,
     pub(crate) charsets: HashMap<Option<u32>, String>,
     pub(crate) last_modified: HashMap<Option<u32>, String>,
 }
@@ -82,11 +82,11 @@ pub(super) fn install_document_std_proto(vm: &mut Vm, proto: Handle) -> EcmaResu
         define_stateless_accessor(vm, proto, name, Some(getter), setter)?;
     }
     let methods: [(&str, StatelessMethodFn); 8] = [
-        ("adoptNode", doc_adopt_node),
+        ("adoptNode", reacting!(doc_adopt_node)),
         ("getElementsByTagNameNS", doc_get_elements_by_tag_name_ns),
         ("createAttribute", doc_create_attribute),
         ("createAttributeNS", doc_create_attribute_ns),
-        ("replaceChildren", doc_replace_children),
+        ("replaceChildren", reacting!(doc_replace_children)),
         ("evaluate", crate::js::xpath::document_evaluate),
         (
             "createExpression",
@@ -231,6 +231,7 @@ pub(crate) fn clone_document_node(
                 generation: 0,
                 loaded: true,
                 refetch: false,
+                keeps_document: false,
                 scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: false,
@@ -388,12 +389,8 @@ fn doc_get_content_type(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRe
 
 fn is_doc_hidden(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<bool> {
     with_bridge(vm, |state| {
-        state
-            .doc_meta
-            .visibility_hidden
-            .get(&doc_id)
-            .copied()
-            .unwrap_or_else(|| doc_id.is_some_and(|id| id >= SYNTHETIC_DOC_ID_BASE))
+        doc_id.is_some_and(|id| id >= SYNTHETIC_DOC_ID_BASE)
+            || state.frame_tree.attention() == axp_browser_ipc::WirePageAttention::Hidden
     })
 }
 
@@ -590,6 +587,7 @@ fn doc_get_elements_by_tag_name_ns(
         check_string_limit(&s, max_bytes, "namespaceURI")?;
         (!s.is_empty()).then_some(s)
     };
+    let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
     check_string_limit(&local_name, max_bytes, "localName")?;
     let spec = crate::js::live_collections::LiveCollectionSpec::new(

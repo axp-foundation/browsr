@@ -123,6 +123,7 @@ impl BridgeState {
             self.parent_adapters.remove(&frame_id);
             self.parent_origins.remove(&frame_id);
             self.parent_urls.remove(&frame_id);
+            self.hidden_pages.remove(&frame_id);
             self.parent_pids.remove(&frame_id);
         }
         self.release_ports(&frames);
@@ -149,6 +150,8 @@ impl BridgeState {
         self.iframe_sizes.remove(frame_id);
         self.child_navigations
             .retain(|n| n.child_frame_id != frame_id);
+        self.window_messages
+            .retain(|(sender, _)| *sender != frame_id);
         self.frame_sandbox_flags.remove(&frame_id);
         self.policy.unbind_frame(frame_id);
         self.frame_tree.remove(frame_id);

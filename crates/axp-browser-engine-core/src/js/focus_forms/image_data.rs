@@ -87,7 +87,7 @@ pub(crate) fn lookup_image_rgba_for_element(
     vm: &Vm,
     handle: &ElementHandle,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    let src = crate::js::iframe::with_doc_dom(vm, handle.doc_id, |state| {
+    let src = crate::js::iframe::read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)

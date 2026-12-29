@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use axp_browser_ipc::WirePageAttention;
 use axp_browser_proto::{DevToolsSnapshot, DiscardBlockers, TabLifecycleState};
 use axp_browser_store::{BrowserStore, StoredTabRecord};
 use axp_core::HostStateStore;
@@ -110,7 +111,7 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
                 muted: stored.muted,
                 ..TabRecord::sleeping(tab_id, DEFAULT_WINDOW_ID, stored.profile_id, stored.url)
             };
-            history.push(tab_id, record.url.clone());
+            history.init_tab(tab_id, record.url.clone());
             snapshots.insert(tab_id, TabSnapshot::from_record(&record, snap_rev));
             tabs.insert(tab_id, record);
             min_tab_id = Some(min_tab_id.map_or(tab_id, |m| m.min(tab_id)));
@@ -177,6 +178,22 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.notify_tab_changed(tab_id, revision);
         self.notify_state_changed(super::state_provider::UI_URI, revision);
         revision
+    }
+
+    /// Return what the user sees of the page of `tab_id`.
+    pub(crate) fn page_attention(&self, tab_id: u64) -> WirePageAttention {
+        let window = self
+            .with_ui_state(|ui| ui.page_window())
+            .unwrap_or_default();
+        let is_active = window
+            .window_id
+            .and_then(|id| self.active_tab_id(id))
+            .is_none_or(|active| active == tab_id);
+        match (window.visible && is_active, window.focused) {
+            (false, _) => WirePageAttention::Hidden,
+            (true, false) => WirePageAttention::Visible,
+            (true, true) => WirePageAttention::Focused,
+        }
     }
 
     /// Mutate an existing tab record under the tab lock, refresh its snapshot, and emit events.
@@ -264,6 +281,32 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.notify_tab_changed(tab_id, revision);
     }
 
+    /// Return the engine that holds the pages.
+    #[must_use]
+    pub fn adapter(&self) -> &A {
+        &self.adapter
+    }
+
+    /// Return a handle to the engine that a separate task can keep.
+    pub(crate) fn adapter_handle(&self) -> Arc<A> {
+        Arc::clone(&self.adapter)
+    }
+
+    /// End the page of the removed tab `tab_id` without waiting for it.
+    pub(crate) fn end_page(&self, tab_id: u64) {
+        let adapter = Arc::clone(&self.adapter);
+        tokio::spawn(async move {
+            if let Err(err) = adapter.close(tab_id).await {
+                eprintln!("axp-browser: end page of tab {tab_id} failed: {err}");
+            }
+        });
+    }
+
+    /// Return a handle that wakes tabs without access to this state.
+    pub(crate) fn tab_waker(&self) -> Option<super::tab_history::TabWaker> {
+        self.tab_history.lock().ok().map(|history| history.waker())
+    }
+
     /// Make the live loop run `tab_id` now, after input or an action reached its page.
     pub(crate) fn touch_tab(&self, tab_id: u64) {
         if let Ok(mut history) = self.tab_history.lock() {
@@ -338,6 +381,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             cache.invalidate_frame(removed_tab.root_frame_id);
         }
         self.devtools_snapshots.remove(tab_id);
+        self.forget_window(tab_id).await;
         self.detach_tab_site_isolation(tab_id, removed_tab.root_frame_id);
         let revision = self.next_rev();
         if let Some(store) = self.clone_state_store() {
@@ -354,6 +398,11 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     }
 
     /// Emit a state-change SSE notification for `uri` on the attached `HostStateStore`
+    /// Return whether a window gets the host events.
+    pub(crate) fn has_window_events(&self) -> bool {
+        self.host_event_tx.is_some()
+    }
+
     /// and publish a non-blocking [`axp_browser_proto::HostEvent::StateChanged`] sideband event.
     pub fn notify_state_changed(&self, uri: &str, revision: u64) {
         self.domain_revs.record(uri, revision);
@@ -416,12 +465,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         document_epoch: u64,
         url: &str,
     ) -> u64 {
-        let revision = self.next_rev();
-        let (viewport_rev, snapshot, stored) = {
-            let mut tabs = self.tabs.lock().await;
-            let Some(tab) = tabs.get_mut(&tab_id) else {
-                return 0;
-            };
+        self.change_tab(tab_id, |tab| {
             tab.root_frame_id = frame_id;
             tab.origin_id = origin_id;
             tab.document_epoch = document_epoch;
@@ -431,6 +475,34 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             if !tab.has_page() {
                 tab.lifecycle_state = TabLifecycleState::Active;
             }
+        })
+        .await
+        .unwrap_or(0)
+    }
+
+    /// Set the address that the page of `tab_id` shows now. Return whether it is a new one.
+    pub(crate) async fn update_tab_url(&self, tab_id: u64, url: &str) -> bool {
+        if self
+            .get_tab(tab_id)
+            .await
+            .map_or(true, |tab| tab.url == url)
+        {
+            // The entry can still be another one, which changes the Back and Forward buttons.
+            self.notify_tab_changed(tab_id, self.next_rev());
+            return false;
+        }
+        self.change_tab(tab_id, |tab| url.clone_into(&mut tab.url))
+            .await
+            .is_some()
+    }
+
+    /// Change the record of `tab_id` and publish it. Return the new `viewport_rev`.
+    async fn change_tab(&self, tab_id: u64, change: impl FnOnce(&mut TabRecord)) -> Option<u64> {
+        let revision = self.next_rev();
+        let (viewport_rev, snapshot, stored) = {
+            let mut tabs = self.tabs.lock().await;
+            let tab = tabs.get_mut(&tab_id)?;
+            change(tab);
             (
                 tab.viewport_rev,
                 TabSnapshot::from_record(tab, revision),
@@ -444,7 +516,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             snaps.insert(tab_id, snapshot);
         }
         self.notify_tab_changed(tab_id, revision);
-        viewport_rev
+        Some(viewport_rev)
     }
 
     fn clone_state_store(&self) -> Option<HostStateStore> {

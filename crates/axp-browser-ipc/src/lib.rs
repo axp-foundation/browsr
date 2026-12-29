@@ -1,14 +1,19 @@
 //! Length-capped framed IPC transport, DoS caps, and `rkyv` + `bytecheck`
 //! wire types shared between `axp-browser-host` and sandboxed renderers.
 
+mod aligned;
 mod app_id;
 mod codec;
 #[cfg(feature = "bench-cpu-clock")]
 mod cpu_clock;
+mod cursor_wire;
 mod error;
+#[cfg(unix)]
+mod file_map;
 #[cfg(target_os = "linux")]
 mod font_slab;
 mod frame;
+mod history_wire;
 #[cfg(unix)]
 mod inherit;
 mod input_wire;
@@ -17,11 +22,13 @@ mod limits;
 #[cfg(target_os = "macos")]
 mod macos_shm;
 mod media_wire;
+mod menu_wire;
 mod messages;
 mod messages_oopif;
 mod messages_permissions;
 mod navigation_wire;
 mod patch_limits;
+mod pixels;
 #[cfg(unix)]
 mod poll;
 #[cfg(unix)]
@@ -32,6 +39,7 @@ mod surface_transport;
 #[cfg(unix)]
 mod sync_transport;
 mod transport;
+mod window_wire;
 #[cfg(target_os = "windows")]
 mod windows_shm;
 #[cfg(target_os = "windows")]
@@ -44,25 +52,30 @@ pub use codec::{
 };
 #[cfg(feature = "bench-cpu-clock")]
 pub use cpu_clock::current_thread_cpu_time_ns;
+pub use cursor_wire::WireCursor;
 pub use error::IpcError;
+#[cfg(unix)]
+pub use file_map::ReadOnlyFileMap;
 #[cfg(target_os = "linux")]
 pub use font_slab::{
     MAX_FONT_SLAB_BYTES, MAX_FONT_SLAB_ENTRIES, SharedFontEntry, SharedFontSlab,
     SharedFontSlabBuilder,
 };
 pub use frame::{ArchivedHandshake, FrameHeader, Handshake, HandshakeResolver, MessageTag};
+pub use history_wire::{WireHistoryContext, WireHistoryEntry, WireHistoryStep};
 #[cfg(unix)]
 pub use inherit::{
     RENDERER_IPC_FD, adopt_inherited_stream, configure_child_ipc_fd, inheritable_socketpair,
     prepare_inherited_fd3,
 };
 pub use input_wire::{
-    ArchivedWireInputEvent, ArchivedWireInputOutcome, WireInputEvent, WireInputOutcome,
+    ArchivedWireInputEvent, ArchivedWireInputOutcome, ArchivedWireModifiers, MAX_COPIED_TEXT_BYTES,
+    WireInputEvent, WireInputOutcome, WireModifiers,
 };
 pub use ipc_stream::{IpcReadHalf, IpcStream, IpcWriteHalf};
 pub use limits::{
     FRAME_HEADER_BYTES, IPC_MAGIC, IPC_PROTOCOL_VERSION, MAX_FDS_PER_MSG, MAX_FRAME_BYTES,
-    MAX_NODES_PER_PATCH, MAX_TREE_DEPTH,
+    MAX_NODES_PER_PATCH, MAX_PIXEL_FRAME_BYTES, MAX_TREE_DEPTH,
 };
 #[cfg(target_os = "macos")]
 pub use macos_shm::{MacOsShmMap, MacOsShmSurfaceTransport};
@@ -70,6 +83,10 @@ pub use media_wire::{
     ArchivedHostToMedia, ArchivedMediaToHost, ArchivedWireMediaInfo, ArchivedWireMediaPicture,
     HostToMedia, MAX_MEDIA_PICTURE_BYTES, MAX_MEDIA_READ_BYTES, MediaToHost, WireMediaInfo,
     WireMediaPicture,
+};
+pub use menu_wire::{
+    MAX_MENU_TEXT_CHARS, MAX_MENU_URL_BYTES, WireEditCommand, WireInputFollowUp, WireMenuField,
+    WireMenuTarget,
 };
 pub use messages::{
     ArchivedHostToRenderer, ArchivedRendererToHost, ArchivedWireActionOp, ArchivedWireDialogEvent,
@@ -98,7 +115,8 @@ pub use messages_permissions::{
     fnv1a_64_hex,
 };
 pub use navigation_wire::{
-    ArchivedWireFormPost, ArchivedWireNavigation, WireFormPost, WireNavigation,
+    ArchivedWireFormPost, ArchivedWireNavigation, WireDocumentSource, WireFormPost, WireNavigation,
+    WireReferrer, WireUndecodedPage,
 };
 pub use patch_limits::check_patch_limits;
 #[cfg(unix)]
@@ -115,6 +133,10 @@ pub use surface_transport::SharedSurfaceTransport;
 #[cfg(unix)]
 pub use sync_transport::SyncFramedTransport;
 pub use transport::{FramedReader, FramedTransport, FramedWriter};
+pub use window_wire::{
+    ArchivedWirePageAttention, MAX_PAGE_FILE_PART_BYTES, WireOpener, WirePageAttention,
+    WirePageFilePart, WireWindowContext, WireWindowMessage, is_window_id, window_id,
+};
 #[cfg(target_os = "windows")]
 pub use windows_shm::{WindowsFileMappingMap, WindowsSurfaceTransport};
 #[cfg(target_os = "windows")]

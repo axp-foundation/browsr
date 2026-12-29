@@ -264,6 +264,16 @@ pub enum RendererToHost {
         /// Layout-resolved rectangles of remote OOPIF child iframes.
         rects: Vec<WireOopifRect>,
     },
+    /// Result of `PageHistory`.
+    PageHistorySteps {
+        /// Steps in the order that the page made them.
+        steps: Vec<crate::WireHistoryStep>,
+    },
+    /// Result of `ReadPageFile`. `None` means that the page has no such file.
+    PageFile {
+        /// Part of the file.
+        part: Option<crate::WirePageFilePart>,
+    },
     /// Result of `QueryDevTools` serialized as JSON.
     DevToolsSnapshot {
         /// Frame identifier queried.
@@ -315,8 +325,6 @@ pub enum RendererToHost {
         local_storage_writes: Vec<(String, Option<String>)>,
         /// Bounded child-origin `localStorage` write diffs `(origin, key, value)` from isolated agents.
         child_storage_writes: Vec<(String, String, Option<String>)>,
-        /// Outbound cross-process messages emitted while ingesting the subresource.
-        outbound_cross_process_messages: Vec<WireCrossProcessMessage>,
         /// Bounded list of IndexedDB mutations emitted while ingesting the subresource.
         idb_ops: Vec<WireIdbOp>,
     },
@@ -346,6 +354,8 @@ pub enum RendererToHost {
         mutation_seq: u64,
         /// Milliseconds until the next due timer (`Some(0)` if animation frames are queued, `None` when idle).
         next_due_ms: Option<u64>,
+        /// The picture changed but the page did not, because the text caret blinked.
+        needs_paint: bool,
         /// Most recent JavaScript error recorded on the frame, if any.
         last_script_error: Option<String>,
         /// Navigation (`http`/`https`) that the page requested during this or an earlier turn.
@@ -462,7 +472,7 @@ pub struct WireVisibleBox {
 
 impl WireResponse {
     /// Encode this response with `rkyv` while enforcing frame, node, and depth limits.
-    pub fn encode_checked(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode_checked(&self) -> Result<rkyv::util::AlignedVec, IpcError> {
         encode_checked_response(self)
     }
     /// Run `bytecheck` verification and decode a response enforcing frame, node, and depth limits.
@@ -472,7 +482,7 @@ impl WireResponse {
 }
 impl WireProjectionPatch {
     /// Encode this patch with `rkyv` while enforcing frame, node, and depth limits.
-    pub fn encode_checked(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode_checked(&self) -> Result<rkyv::util::AlignedVec, IpcError> {
         encode_checked_patch(self)
     }
     /// Run `bytecheck` verification and decode a patch enforcing frame, node, and depth limits.

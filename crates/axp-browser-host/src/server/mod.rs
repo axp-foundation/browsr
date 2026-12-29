@@ -23,6 +23,7 @@ mod tab_snapshot;
 mod transport;
 mod ui_menu;
 pub(crate) mod ui_state;
+pub(crate) mod window_links;
 
 pub use options::{
     BrowserServerOptions, CapturePermitGate, CapturePermitToken, ChromeFrameRenderRequest,
@@ -50,4 +51,4 @@ pub use transport::{
 };
 #[cfg(unix)]
 pub use transport::{serve_browser_unix, serve_browser_unix_with_shutdown};
-pub use ui_state::ui_sensitive_rects_to_present;
+pub use ui_state::{ActiveTab, ui_sensitive_rects_to_present};

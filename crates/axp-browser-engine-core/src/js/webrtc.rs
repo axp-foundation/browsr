@@ -12,6 +12,8 @@ use crate::js::ecmar_rt::{
     make_resolved_promise, pin_internal_gc_root, set_prop, set_vm_data, throw_dom_exception,
     type_error,
 };
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_reported;
 use crate::js::webrtc_dc::{
     build_data_channel, close_channel_handle, data_channel_ctor, install_data_channel_proto,
     link_and_open_channel_pair, pair_queued_channels,
@@ -186,7 +188,7 @@ pub(super) fn dispatch_peer_event(
         .unwrap_or_default();
     let (this_v, ev_v) = (JsValue::from_handle(peer_h), JsValue::from_handle(ev));
     for cb in cbs {
-        let _ = vm.call_value(cb, this_v, &[ev_v])?;
+        call_reported(vm, active_doc_id(vm), cb, this_v, &[ev_v])?;
     }
     Ok(())
 }

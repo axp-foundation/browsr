@@ -1,9 +1,13 @@
-//! Native cross-OS keyring adapter powered by `keyring` with encrypted vault fallback.
+//! Native cross-OS keyring adapter with encrypted vault fallback.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use keyring as native;
+#[cfg(target_os = "linux")]
+use keyring_core as native;
 use zeroize::Zeroizing;
 
 use crate::error::HostError;
@@ -289,10 +293,25 @@ impl KeyringManager {
     }
 }
 
+/// Open the system keyring entry of `account` in `service`.
+#[cfg(target_os = "linux")]
+fn native_entry(service: &str, account: &str) -> Result<native::Entry, HostError> {
+    use native::api::CredentialStoreApi as _;
+    dbus_secret_service_keyring_store::Store::new()
+        .and_then(|store| store.build(service, account, None))
+        .map_err(|err| HostError::Storage(format!("os keyring entry error: {err}")))
+}
+
+/// Open the system keyring entry of `account` in `service`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn native_entry(service: &str, account: &str) -> Result<native::Entry, HostError> {
+    native::Entry::new(service, account)
+        .map_err(|err| HostError::Storage(format!("os keyring entry error: {err}")))
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn native_store_secret(service: &str, account: &str, secret: &[u8]) -> Result<(), HostError> {
-    let entry = keyring::Entry::new(service, account)
-        .map_err(|err| HostError::Storage(format!("os keyring entry error: {err}")))?;
+    let entry = native_entry(service, account)?;
     entry
         .set_secret(secret)
         .map_err(|err| HostError::Storage(format!("os keyring store failed: {err}")))
@@ -310,11 +329,10 @@ fn native_load_secret(
     service: &str,
     account: &str,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, HostError> {
-    let entry = keyring::Entry::new(service, account)
-        .map_err(|err| HostError::Storage(format!("os keyring entry error: {err}")))?;
+    let entry = native_entry(service, account)?;
     match entry.get_secret() {
         Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(native::Error::NoEntry) => Ok(None),
         Err(err) => Err(HostError::Storage(format!("os keyring load failed: {err}"))),
     }
 }
@@ -331,11 +349,10 @@ fn native_load_secret(
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn native_delete_secret(service: &str, account: &str) -> Result<bool, HostError> {
-    let entry = keyring::Entry::new(service, account)
-        .map_err(|err| HostError::Storage(format!("os keyring entry error: {err}")))?;
+    let entry = native_entry(service, account)?;
     match entry.delete_credential() {
         Ok(()) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(native::Error::NoEntry) => Ok(false),
         Err(err) => Err(HostError::Storage(format!(
             "os keyring delete failed: {err}"
         ))),
@@ -406,5 +423,26 @@ fn hex_nibble(b: u8) -> Result<u8, HostError> {
         _ => Err(HostError::Storage(
             "invalid hex byte in fallback keyring".to_owned(),
         )),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Needs an unlocked Secret Service on the session bus, so it runs only on request.
+    #[test]
+    #[ignore = "needs a Secret Service on the session bus"]
+    fn native_keyring_round_trip() {
+        let (service, account) = ("axp-browser-test", "round-trip");
+        let load = || native_load_secret(service, account).expect("load");
+        assert!(load().is_none());
+        assert!(!native_delete_secret(service, account).expect("delete nothing"));
+        for secret in [&b"first"[..], &[0, 255, 7]] {
+            native_store_secret(service, account, secret).expect("store");
+            assert_eq!(load().expect("secret").as_slice(), secret);
+        }
+        assert!(native_delete_secret(service, account).expect("delete"));
+        assert!(load().is_none());
     }
 }

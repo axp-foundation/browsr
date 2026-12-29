@@ -230,6 +230,7 @@ pub async fn submit_report(
         cookie_context: None,
         cors_request_origin: None,
         top_level: None,
+        referrer: None,
     };
 
     let response = tokio::time::timeout(SUBMIT_TIMEOUT, client.send(request))

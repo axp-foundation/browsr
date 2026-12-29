@@ -1,11 +1,13 @@
 //! Loading of sleeping tabs that have an address but no renderer page.
 
+use axp_browser_ipc::WireNavigation;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::adapter::{EngineAdapter, NavigatedState};
 use crate::commands::envelope::{
     ActorContext, BrowserCommandService, ExecOptions, TabCommandResult,
 };
+use crate::commands::form_resend::load_request;
 use crate::commands::navigation::NavKind;
 use crate::commands::tabs::validate_navigation_url_scheme;
 use crate::error::HostError;
@@ -26,11 +28,12 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         if tab.has_page() {
             return Ok(tab);
         }
-        let target = self.resolve_nav_target(&tab, &NavKind::Reload)?;
+        let target = self.resolve_document(&tab)?;
+        let request = load_request(&tab, &NavKind::Reload, &target)?;
         Box::pin(self.commit_navigation(
             tab,
             &target,
-            None,
+            request.as_ref(),
             &ExecOptions::default(),
             String::new(),
         ))
@@ -70,6 +73,21 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             history.init_tab(tab_id, address);
         }
         self.state.set_active_tab_for_window(window_id, tab_id);
+        Ok(tab_id)
+    }
+
+    /// Open a tab for `url` behind the tab that the person looks at.
+    pub async fn open_background_tab(
+        &self,
+        window_id: u64,
+        profile_id: Option<&str>,
+        url: &str,
+    ) -> Result<u64, HostError> {
+        let shown = self.state.active_tab_id(window_id);
+        let tab_id = self.open_sleeping_tab(window_id, profile_id, url).await?;
+        if let Some(shown) = shown {
+            self.select_tab(window_id, shown).await?;
+        }
         Ok(tab_id)
     }
 
@@ -131,11 +149,46 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             .adapter()
             .open_url_in_profile(tab.tab_id, &tab.profile_id, url)
             .await?;
-        if let Err(err) = self.state.get_tab(tab.tab_id).await {
-            // The tab closed during the load, so nothing owns the new page.
-            let _ = self.state.adapter().close(tab.tab_id).await;
-            return Err(err);
+        self.keep_first_page(tab.tab_id).await?;
+        Ok(nav)
+    }
+
+    /// Load `request` in `tab`, which can be asleep.
+    ///
+    /// Returns `Ok(None)` when `cancel` stops the network fetch.
+    pub(super) async fn load_page_request(
+        &self,
+        tab: &TabRecord,
+        request: &WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        let adapter = self.state.adapter();
+        if tab.has_page() {
+            return adapter
+                .navigate_page_request(
+                    tab.tab_id,
+                    tab.root_frame_id,
+                    &tab.profile_id,
+                    request,
+                    cancel,
+                )
+                .await;
+        }
+        let nav = adapter
+            .open_page_request(tab.tab_id, &tab.profile_id, request, cancel)
+            .await?;
+        if nav.is_some() {
+            self.keep_first_page(tab.tab_id).await?;
         }
         Ok(nav)
+    }
+
+    /// End the first page of `tab_id` when the tab closed during the load.
+    async fn keep_first_page(&self, tab_id: u64) -> Result<(), HostError> {
+        if let Err(err) = self.state.get_tab(tab_id).await {
+            let _ = self.state.adapter().close(tab_id).await;
+            return Err(err);
+        }
+        Ok(())
     }
 }

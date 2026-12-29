@@ -23,6 +23,8 @@ pub struct NavigatedState {
     pub document_epoch: u64,
     /// Committed URL string.
     pub url: String,
+    /// Whether the document answers a form that was sent with `POST`.
+    pub posted: bool,
 }
 
 /// Renderer watermark snapshot used to gate host observation cache freshness.
@@ -96,6 +98,12 @@ pub struct InputResult {
     pub mutation_seq: u64,
     /// Renderer projection cursor after handling the event.
     pub cursor: u64,
+    /// Text that a copy or cut key took from a text field.
+    pub copied_text: Option<String>,
+    /// What the browser does next, because no listener canceled the input.
+    pub follow_up: Option<axp_browser_ipc::WireInputFollowUp>,
+    /// Cursor for the place under the mouse, when the input can change it.
+    pub pointer: Option<axp_browser_ipc::WireCursor>,
 }
 
 /// Result returned by `EngineAdapter::tick_frame`.
@@ -123,8 +131,11 @@ pub struct FrameTickResult {
     pub realtime_commands: Vec<WireRealtimeCommand>,
     /// Media commands of the page and of its frames in other processes.
     pub media_requests: Vec<crate::media_player::MediaRequest>,
-    /// `true` when a child document in another process changed.
-    pub child_frames_changed: bool,
+    /// `true` when the picture changed without a change of this page: a child document in another
+    /// process changed, or the text caret blinked.
+    pub needs_paint: bool,
+    /// Messages about windows in other tabs.
+    pub window_messages: Vec<crate::window_message::WindowMessage>,
 }
 
 /// Captured RGBA8 frame pixels returned by `EngineAdapter::capture`.
@@ -333,11 +344,15 @@ pub trait EngineAdapter: Send + Sync {
     }
 
     /// Advance `frame_id`'s event loop by `advance_ms`, optionally draining one `rAF` wave when `run_raf` is `true`.
+    ///
+    /// Nothing happens when the frame shows another document than `document_epoch`.
     fn tick_frame(
         &self,
         frame_id: u64,
         _advance_ms: u64,
         _run_raf: bool,
+        _document_epoch: Option<u64>,
+        _attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> impl Future<Output = Result<FrameTickResult, HostError>> + Send {
         async move {
             Ok(FrameTickResult {
@@ -389,6 +404,106 @@ pub trait EngineAdapter: Send + Sync {
         _commands: crate::held_commands::PageCommands,
     ) -> impl Future<Output = ()> + Send {
         async {}
+    }
+
+    /// Load `request` as the first page of `tab_id`.
+    ///
+    /// Returns `Ok(None)` when `cancel` stops the network fetch.
+    fn open_page_request(
+        &self,
+        tab_id: u64,
+        profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        _cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> impl Future<Output = Result<Option<NavigatedState>, HostError>> + Send {
+        async move {
+            if request.post.is_some() {
+                return Err(HostError::Server(format!(
+                    "cannot send the form to {}: this engine adapter has no POST support",
+                    request.url
+                )));
+            }
+            self.open_url_in_profile(tab_id, profile_id, &request.url)
+                .await
+                .map(Some)
+        }
+    }
+
+    /// Deliver a message of a page in another tab to `child_frame` of the page `frame_id`.
+    fn deliver_window_message(
+        &self,
+        _frame_id: u64,
+        _child_frame: Option<u64>,
+        _message: axp_browser_ipc::WireCrossProcessMessage,
+    ) -> impl Future<Output = Result<(), HostError>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Read the file at `url`, which only the page `frame_id` has, from `offset` on.
+    ///
+    /// `child_frame` is the frame in another process that has the file. `None` means that the page
+    /// has no such file.
+    fn read_page_file(
+        &self,
+        _frame_id: u64,
+        _child_frame: Option<u64>,
+        _url: String,
+        _offset: u64,
+    ) -> impl Future<Output = Result<Option<axp_browser_ipc::WirePageFilePart>, HostError>> + Send
+    {
+        async { Ok(None) }
+    }
+
+    /// Move the page `frame_id` to its own history entry `select`, and take its history steps.
+    fn page_history(
+        &self,
+        _frame_id: u64,
+        _document_epoch: u64,
+        _select: Option<u32>,
+    ) -> impl Future<Output = Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
+    /// Set the place in the session history for the next document of `tab_id`.
+    fn set_history_context(
+        &self,
+        _tab_id: u64,
+        _context: axp_browser_ipc::WireHistoryContext,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Set what the user sees of the next document of `tab_id` when its first script runs.
+    fn set_first_attention(
+        &self,
+        _tab_id: u64,
+        _attention: axp_browser_ipc::WirePageAttention,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Record that a page opened `tab_id`. `opener_tab_id` is `None` when it keeps no link.
+    fn open_window_context(
+        &self,
+        _tab_id: u64,
+        _opener_tab_id: Option<u64>,
+        _context: axp_browser_ipc::WireWindowContext,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Record the new address of the opener of `tab_id`. `None` removes the opener.
+    fn set_window_opener_url(
+        &self,
+        _tab_id: u64,
+        _url: Option<String>,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Return whether the last page load cut the links of `tab_id` to other tabs.
+    fn take_window_severed(&self, _tab_id: u64) -> impl Future<Output = bool> + Send {
+        async { false }
     }
 
     /// Deliver a host-managed realtime/WebSocket event into `frame_id`.

@@ -1,9 +1,7 @@
 //! 3D transform and `preserve-3d` point mapping for `document.elementFromPoint`
 //! and `document.elementsFromPoint`.
 
-use crate::css::{
-    Position, StyleMap, TransformStyle, compose_affine, compose_matrix3d_with_origin,
-};
+use crate::css::{Position, StyleMap, TransformStyle, compose_matrix3d_with_origin};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::dom_index::{FxBuildHasher, FxHashMap};
 use crate::layout::{LayoutBox, LayoutTree};
@@ -156,11 +154,8 @@ fn accumulated_matrix(
         let (tx, ty) = style
             .filter(|s| !s.transform_ops.is_empty())
             .map_or((0.0, 0.0), |s| {
-                let m = compose_affine(&s.transform_ops, w, h, s.transform_origin);
-                (
-                    if m[4].is_finite() { m[4] } else { 0.0 },
-                    if m[5].is_finite() { m[5] } else { 0.0 },
-                )
+                let (tx, ty) = crate::layout::resolve_transform_translation(s, w as f32, h as f32);
+                (f64::from(tx), f64::from(ty))
             });
         anc_tx += tx;
         anc_ty += ty;

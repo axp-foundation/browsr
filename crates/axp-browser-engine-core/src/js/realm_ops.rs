@@ -20,7 +20,9 @@ use crate::js::modules::evaluate_module_source_with_loader;
 use crate::js::observer::drain_mutation_observers;
 use crate::js::realm::FrameJsRealm;
 use crate::js::runtime::drain_all_microtasks_watched;
+use crate::js::runtime::unless_turn_ends;
 use crate::js::stop_timer::{is_timeout_error, with_turn_stop};
+use crate::js::uncaught::or_report;
 use crate::js::web_apis::{
     drain_due_timers, find_first_matching, next_timer_due_ms, pending_timer_count,
 };
@@ -32,6 +34,30 @@ fn settle_requests(vm: &mut Vm) -> ecmar::EcmaResult<()> {
     crate::js::xhr_pending::resolve_pending_xhr_requests(vm)?;
     crate::js::worker::resolve_pending_worker_fetches(vm)?;
     Ok(())
+}
+
+/// Tell scripts what the user sees of the page, and about a new viewport size and scroll position.
+fn run_viewport_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::focus_forms::run_attention_steps(vm)
+        .and_then(|()| crate::js::viewport_events::run_resize_steps(vm))
+        .and_then(|()| crate::js::page_scroll::run_scroll_steps(vm))
+        .map_err(|err| CoreEngineError::Script(err.to_string()))
+}
+
+/// Tell scripts which observed elements have a new size, came into view, or left it.
+fn run_observer_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::resize_observer::run_resize_observer_steps(vm)
+        .and_then(|()| crate::js::focus_forms::run_intersection_steps(vm))
+        .map_err(|err| CoreEngineError::Script(err.to_string()))
+}
+
+/// Return when the page needs its next tick.
+fn next_work_due_ms(vm: &mut Vm) -> Option<u64> {
+    next_timer_due_ms(vm)
+        .into_iter()
+        .chain(crate::js::media_playback::next_media_due_ms(vm))
+        .chain(crate::js::page_scroll::has_scroll_events(vm).then_some(0))
+        .min()
 }
 
 fn run_media(vm: &mut Vm) -> Result<(), CoreEngineError> {
@@ -171,13 +197,15 @@ impl FrameJsRealm {
                     settle_requests(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     drain_mutation_observers(vm, Some(&watchdog))?;
-                    crate::js::viewport_events::run_resize_steps(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    run_viewport_steps(vm)?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     run_media(vm)?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if run_raf {
                         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(0.0);
+                        crate::js::animations::run_animation_steps(vm, ts_ms)
+                            .map_err(|err| CoreEngineError::Script(err.to_string()))?;
+                        drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                         drain_one_raf_wave(vm, ts_ms, Some(&watchdog))?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                         drain_mutation_observers(vm, Some(&watchdog))?;
@@ -186,6 +214,8 @@ impl FrameJsRealm {
                         run_media(vm)?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     }
+                    run_observer_steps(vm)?;
+                    drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if let Some(reason) = vm.take_unhandled_rejections().into_iter().next() {
                         return Err(CoreEngineError::Script(format!(
                             "UnhandledPromiseRejection: {reason}"
@@ -197,10 +227,7 @@ impl FrameJsRealm {
                     res,
                     pending_timer_count(vm),
                     pending_raf_count(vm),
-                    next_timer_due_ms(vm)
-                        .into_iter()
-                        .chain(crate::js::media_playback::next_media_due_ms(vm))
-                        .min(),
+                    next_work_due_ms(vm),
                 )
             });
         match self.take_turn_outcome_no_canvas(dom, &mut storage, 0, false) {
@@ -441,7 +468,8 @@ impl FrameJsRealm {
                 .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             for src in classic_scripts {
                 watchdog.check()?;
-                eval_child_script_in_context(vm, iframe_slot, generation, src)
+                let result = eval_child_script_in_context(vm, iframe_slot, generation, src);
+                or_report(vm, Some(iframe_slot), result)
                     .map_err(|e| CoreEngineError::Script(e.to_string()))?;
                 scripts_executed = scripts_executed.saturating_add(1);
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -452,7 +480,7 @@ impl FrameJsRealm {
             }
             for (entry_url, src) in module_entries {
                 watchdog.check()?;
-                eval_child_module_in_context(
+                let result = eval_child_module_in_context(
                     vm,
                     iframe_slot,
                     generation,
@@ -461,7 +489,8 @@ impl FrameJsRealm {
                     loader,
                     shared,
                     Some(&watchdog),
-                )?;
+                );
+                unless_turn_ends(result)?;
                 scripts_executed = scripts_executed.saturating_add(1);
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             }

@@ -16,12 +16,16 @@ use super::cascade::{important_sort_key, normal_sort_key};
 use super::cascade_decl::{
     CascadeOrigins, apply_inherited_fallbacks, apply_with_vars, resolves_first,
 };
+use super::cascade_resolve::is_set_important;
 use super::counters::{CounterScope, evaluate_content_with_quotes};
 use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
 use super::pseudo_props::{ContentItem, ContentValue, PseudoElementKind};
 use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
 use super::style_map::StyleMap;
+use super::transition_pass::{
+    KeyframeSource, StyleBefore, StyledBox, apply_animations, apply_css_transitions,
+};
 use super::types::{ComputedStyle, Display, InheritedFlags, InteractionState, StyleRule};
 use super::units::LengthContext;
 
@@ -263,7 +267,6 @@ fn resolve_single_pseudo(
     }
     normal.sort_by_key(|(k, _, _)| *k);
     important.sort_by_key(|(k, _, _)| *k);
-
     let mut style = inherited_pseudo_base(parent_style);
     let ua_base = style.clone();
     let origins = CascadeOrigins {
@@ -303,23 +306,58 @@ fn resolve_single_pseudo(
         apply_with_vars(&mut style, &mut flags, &origins, decl, None, None);
     }
     apply_inherited_fallbacks(&mut style, flags, parent_style);
+    let styled = dom.get(slot_idx).map(|slot| StyledBox {
+        dom,
+        slot,
+        pseudo: Some(kind),
+    });
+    if let Some(styled) = styled {
+        // The page pass before this one started the transitions.
+        let _only_read = super::anim_eval::ReadOnlyTransitionsGuard::enter();
+        apply_css_transitions(styled, &mut style, flags, None, StyleBefore::Unknown);
+        let source = KeyframeSource {
+            keyframes: &compiled.keyframes,
+            props: None,
+            viewport: super::cascade::viewport_from_env(env),
+            parent: parent_style,
+            ua: &ua_base,
+        };
+        let is_important = |prop: &str| is_set_important(ordered.iter().copied(), prop);
+        apply_animations(styled, &mut style, source, &is_important);
+    }
 
-    if matches!(kind, PseudoElementKind::Before | PseudoElementKind::After)
-        && !matches!(style.content, ContentValue::Items(_))
-    {
+    if !generates_box(kind, &style) {
         return None;
     }
-    if kind == PseudoElementKind::Marker && style.content == ContentValue::Normal {
-        return None;
-    }
 
+    evaluate_content(&mut style, dom, slot_idx, counters);
+    Some(style)
+}
+
+fn generates_box(kind: PseudoElementKind, style: &ComputedStyle) -> bool {
+    match kind {
+        PseudoElementKind::Before | PseudoElementKind::After => {
+            matches!(style.content, ContentValue::Items(_))
+        }
+        PseudoElementKind::Marker => style.content != ContentValue::Normal,
+        _ => true,
+    }
+}
+
+/// Replace the content items of `style` with their text.
+fn evaluate_content(
+    style: &mut ComputedStyle,
+    dom: &SlabDom,
+    slot_idx: u32,
+    counters: &mut CounterScope,
+) {
     if let ContentValue::Items(items) = &style.content {
         if !style.counter_reset.is_empty()
             || !style.counter_set.is_empty()
             || !style.counter_increment.is_empty()
         {
             counters.push_scope();
-            apply_counter_ops(counters, &style);
+            apply_counter_ops(counters, style);
             let evaluated =
                 evaluate_content_with_quotes(items, dom, slot_idx, counters, &style.quotes);
             counters.pop_scope();
@@ -330,7 +368,6 @@ fn resolve_single_pseudo(
             style.content = ContentValue::Items(vec![ContentItem::String(evaluated)]);
         }
     }
-    Some(style)
 }
 
 fn inherited_pseudo_base(parent: &ComputedStyle) -> ComputedStyle {

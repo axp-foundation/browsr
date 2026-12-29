@@ -13,6 +13,19 @@ use crate::error::CoreEngineError;
 use super::renderer::CoreRenderer;
 
 impl CoreRenderer {
+    /// Keep `source` for the next document, and return the text of its page.
+    fn accept_document(
+        &mut self,
+        mut source: axp_browser_ipc::WireDocumentSource,
+        html: Option<String>,
+    ) -> Option<String> {
+        let undecoded = source.undecoded.take();
+        self.document_source = source;
+        undecoded
+            .map(|page| crate::page_text::decode_page(&page.bytes, &page.content_type).into_owned())
+            .or(html)
+    }
+
     /// Perform the renderer IPC handshake and serve requests until transport close.
     pub async fn serve_loop(
         &mut self,
@@ -88,7 +101,9 @@ impl CoreRenderer {
                 html,
                 local_storage_seed,
                 idb_seed,
+                source,
             } => {
+                let html = self.accept_document(source, html);
                 self.open_url_with_idb(tab_id, &url, html.as_deref(), local_storage_seed, idb_seed)
             }
             HostToRenderer::OpenChildFrame {
@@ -100,6 +115,7 @@ impl CoreRenderer {
                 viewport_width,
                 viewport_height,
                 referrer,
+                attention,
                 url,
                 html,
                 top_url,
@@ -114,6 +130,7 @@ impl CoreRenderer {
                 viewport_width,
                 viewport_height,
                 referrer,
+                attention,
                 url,
                 html,
                 top_url,
@@ -124,6 +141,17 @@ impl CoreRenderer {
                 self.deliver_cross_process_message(frame_id, message)
             }
             HostToRenderer::QueryOopifRects { frame_id } => self.query_oopif_rects(frame_id),
+            HostToRenderer::QueryOopifAt { frame_id, x, y } => self.query_oopif_at(frame_id, x, y),
+            HostToRenderer::ReadPageFile {
+                frame_id,
+                url,
+                offset,
+            } => self.read_page_file(frame_id, url, offset),
+            HostToRenderer::PageHistory {
+                frame_id,
+                document_epoch,
+                select,
+            } => self.page_history(frame_id, document_epoch, select),
             HostToRenderer::Navigate {
                 tab_id,
                 frame_id,
@@ -131,14 +159,18 @@ impl CoreRenderer {
                 html,
                 local_storage_seed,
                 idb_seed,
-            } => self.navigate_with_idb(
-                tab_id,
-                frame_id,
-                &url,
-                html.as_deref(),
-                local_storage_seed,
-                idb_seed,
-            ),
+                source,
+            } => {
+                let html = self.accept_document(source, html);
+                self.navigate_with_idb(
+                    tab_id,
+                    frame_id,
+                    &url,
+                    html.as_deref(),
+                    local_storage_seed,
+                    idb_seed,
+                )
+            }
             HostToRenderer::Watermark { frame_id } => self.watermark(frame_id),
             HostToRenderer::WaitSettled {
                 frame_id,
@@ -204,7 +236,13 @@ impl CoreRenderer {
                 frame_id,
                 max_width,
                 max_height,
-            } => self.capture_page(frame_id, max_width, max_height, true),
+            } => self.capture_page(frame_id, max_width, max_height, true, true),
+            HostToRenderer::CaptureBehindFrames {
+                frame_id,
+                max_width,
+                max_height,
+                redact,
+            } => self.capture_page(frame_id, max_width, max_height, redact, false),
             HostToRenderer::QueryDevTools { frame_id } => self.query_devtools_json(frame_id),
             HostToRenderer::SetCosmeticRules {
                 frame_id,
@@ -309,7 +347,12 @@ impl CoreRenderer {
                 frame_id,
                 advance_ms,
                 run_raf,
-            } => self.tick_frame_with_raf(frame_id, advance_ms, run_raf),
+                document_epoch,
+                attention,
+            } => {
+                self.set_page_attention(frame_id, document_epoch, attention);
+                self.tick_document(frame_id, document_epoch, advance_ms, run_raf)
+            }
             HostToRenderer::ClickSelector { frame_id, selector } => {
                 self.click_selector(frame_id, &selector)
             }

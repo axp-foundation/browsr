@@ -406,7 +406,7 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
     }
 }
 
-pub(super) use super::anim_eval_props::parse_filter_unclamped;
+pub(super) use super::anim_eval_filter::parse_filter_unclamped;
 
 /// Interpolate two CSS `filter` lists, padding missing tail entries with identity filters.
 #[must_use]
@@ -674,7 +674,7 @@ pub fn compose_css_value(
     let p = prop.trim().to_ascii_lowercase();
     if p == "filter" || p == "backdrop-filter" {
         if matches!(composite, KeyframeComposite::Accumulate) {
-            return super::anim_eval_props::try_accumulate_filter(base, val)
+            return super::anim_eval_filter::try_accumulate_filter(base, val)
                 .unwrap_or_else(|| val.to_owned());
         }
         return join_non_none(base, val, " ");

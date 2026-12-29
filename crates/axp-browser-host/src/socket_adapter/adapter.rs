@@ -12,9 +12,10 @@ use axp_browser_ipc::{
 use axp_browser_net::{CookieJar, NetworkClient, PartitionedStorage};
 use tokio::sync::{Mutex, oneshot};
 
+use super::document_fetch::{DocumentHeaders, fetch_document_request};
 use super::net_bridge::{
-    OriginTuple, build_network_client_with_options, check_same_origin_post, fetch_document_request,
-    parse_origin, require_network_client, should_fetch_url,
+    OriginTuple, build_network_client_with_options, check_same_origin_post, parse_origin,
+    require_network_client, should_fetch_url,
 };
 pub use super::wire_codec::serve_renderer_loop;
 use super::wire_codec::{
@@ -28,6 +29,7 @@ use crate::media_file::MediaNetwork;
 use crate::media_player::{MediaPage, MediaRequest, is_media_command};
 use crate::spawn::ChildRendererConfig;
 use crate::validity::NodeValidityTable;
+use crate::window_context::WindowContexts;
 
 #[derive(Debug, Default)]
 pub(super) struct PendingState {
@@ -68,12 +70,13 @@ pub(super) struct FrameMeta {
     pub(super) committed_origins: std::collections::HashSet<String>,
     /// URL of the top-level page for a child frame in its own process.
     pub(super) top_url: Option<String>,
-    pub(super) child_input: super::input::ChildInput,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct AdapterState {
     pub(super) frames: HashMap<u64, FrameMeta>,
+    /// Iframes of other processes that take part in the input of a document.
+    pub(super) child_inputs: HashMap<u64, super::input::ChildInput>,
     validity: NodeValidityTable,
     pub(super) cache: ObservationCache,
 }
@@ -101,6 +104,8 @@ pub struct SocketPairAdapter {
     media_child: Option<ChildRendererConfig>,
     /// Commands of turns that ran before the live loop knew the page.
     held_commands: HeldCommands,
+    /// Opener and opener policy of each tab, when no [`crate::MultiProcessEngine`] keeps them.
+    pub(super) windows: Arc<std::sync::Mutex<WindowContexts>>,
     pub(crate) oopif_bridge: Option<Arc<crate::oopif_bridge::OopifProcessPoolBridge>>,
     pub(super) in_flight_fetches:
         Arc<std::sync::Mutex<HashMap<(u64, u64), tokio::task::AbortHandle>>>,
@@ -206,15 +211,9 @@ impl SocketPairAdapter {
     }
 
     /// Put waiting commands of `frame_id` before those of this turn.
-    pub(super) async fn release_commands(
-        &self,
-        frame_id: u64,
-        realtime: &mut Vec<WireRealtimeCommand>,
-        media: &mut Vec<MediaRequest>,
-    ) {
+    pub(super) async fn release_commands(&self, frame_id: u64, next: &mut PageCommands) {
         if let Some(epoch) = self.document_epoch(frame_id).await {
-            self.held_commands
-                .release_into(frame_id, epoch, realtime, media);
+            self.held_commands.release_into(frame_id, epoch, next);
         }
     }
 
@@ -318,6 +317,7 @@ impl SocketPairAdapter {
             web_storage: None,
             media_child: None,
             held_commands: HeldCommands::default(),
+            windows: Arc::default(),
             oopif_bridge: None,
             in_flight_fetches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             frame_fetch_limiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -403,7 +403,6 @@ impl SocketPairAdapter {
                 origin: None,
                 committed_origins: HashSet::new(),
                 top_url: None,
-                child_input: super::input::ChildInput::default(),
             },
         );
     }
@@ -532,7 +531,7 @@ impl SocketPairAdapter {
     pub(super) async fn fetch_html_for(
         &self,
         request: &axp_browser_ipc::WireNavigation,
-    ) -> Result<(String, Option<String>), HostError> {
+    ) -> Result<(String, Option<String>, DocumentHeaders), HostError> {
         let url = request.url.as_str();
         if !url.eq_ignore_ascii_case("about:blank")
             && !super::url_util::is_internal_browsr_url(url)
@@ -540,14 +539,14 @@ impl SocketPairAdapter {
             && !should_fetch_url(url, self.fetch_https)
         {
             self.last_http_status.store(0, Ordering::Relaxed);
-            return Ok((url.to_owned(), None));
+            return Ok((url.to_owned(), None, DocumentHeaders::default()));
         }
         let client = require_network_client(&self.net_client)?;
         let Some(doc) =
             fetch_document_request(client, request, self.fetch_https, &self.profile_id).await?
         else {
             self.last_http_status.store(0, Ordering::Relaxed);
-            return Ok((url.to_owned(), None));
+            return Ok((url.to_owned(), None, DocumentHeaders::default()));
         };
         self.last_http_status.store(doc.status, Ordering::Relaxed);
         let final_url = if doc.final_url.is_empty() {
@@ -555,7 +554,7 @@ impl SocketPairAdapter {
         } else {
             doc.final_url
         };
-        Ok((final_url, Some(doc.html)))
+        Ok((final_url, Some(doc.html), doc.headers))
     }
 
     pub(super) async fn call(&self, command: HostToRenderer) -> Result<RendererToHost, HostError> {
@@ -602,6 +601,7 @@ impl SocketPairAdapter {
         self.cancel_all_fetches_sync(frame_id);
         let mut state = self.state.lock().await;
         state.frames.remove(&frame_id);
+        state.child_inputs.remove(&frame_id);
         state.validity.remove_frame(frame_id);
     }
 
@@ -617,6 +617,7 @@ impl SocketPairAdapter {
         for &fid in &removed {
             self.cancel_all_fetches_sync(fid);
             state.frames.remove(&fid);
+            state.child_inputs.remove(&fid);
             state.validity.remove_frame(fid);
         }
         removed
@@ -630,6 +631,7 @@ impl SocketPairAdapter {
             committed_origins.insert(super::net_bridge::format_origin(o));
         }
         let mut state = self.state.lock().await;
+        state.child_inputs.remove(&nav.frame_id);
         state.frames.insert(
             nav.frame_id,
             FrameMeta {
@@ -640,7 +642,6 @@ impl SocketPairAdapter {
                 origin,
                 committed_origins,
                 top_url: None,
-                child_input: super::input::ChildInput::default(),
             },
         );
         state.cache.invalidate_frame(nav.frame_id);
@@ -783,7 +784,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     } else {
@@ -797,7 +797,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     } else {
@@ -1363,7 +1362,6 @@ mod tests {
                             credits: 0,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1478,7 +1476,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1496,7 +1493,6 @@ mod tests {
                             credits: 1,
                             local_storage_writes: writes,
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1654,7 +1650,6 @@ mod tests {
                             credits: 4,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1664,7 +1659,6 @@ mod tests {
                             credits: 4,
                             local_storage_writes: Vec::new(),
                             child_storage_writes: Vec::new(),
-                            outbound_cross_process_messages: Vec::new(),
                             idb_ops: Vec::new(),
                         }
                     }
@@ -1707,6 +1701,8 @@ mod tests {
             request_origin,
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
+            blocks_files: false,
         }
     }
 

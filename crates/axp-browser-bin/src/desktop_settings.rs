@@ -20,42 +20,47 @@ pub(crate) const HOME_URL: &str = "browsr://home";
 /// Return `true` if `command` is whitelisted for the privileged desktop shell control channel.
 pub(crate) fn is_allowed_desktop_control_command(command: &ShellControlCommand) -> bool {
     use ShellControlCommand as C;
-    matches!(
-        command,
+    // No catch-all arm: a new command must get its answer here.
+    match command {
         C::OpenExternalUrl { .. }
-            | C::TakeOver { .. }
-            | C::ResumeAgent { .. }
-            | C::SwitchWorkspace { .. }
-            | C::Navigate { .. }
-            | C::Back { .. }
-            | C::Forward { .. }
-            | C::Reload { .. }
-            | C::CreateTab { .. }
-            | C::CloseTab { .. }
-            | C::ActivateTab { .. }
-            | C::ApprovePermission { .. }
-            | C::SetSitePermission { .. }
-            | C::RevokePermission { .. }
-            | C::ClearPermissions
-            | C::PauseDownload { .. }
-            | C::ResumeDownload { .. }
-            | C::CancelDownload { .. }
-            | C::RetryDownload { .. }
-            | C::ClearDownloads
-            | C::OpenDownloadFolder { .. }
-            | C::DeleteCrashReport { .. }
-            | C::ClearCrashReports
-            | C::ApplyUpdateOnRestart
-            | C::SetDevToolsOpen { .. }
-            | C::AgentControl { .. }
-            | C::SettingsUpdate { .. }
-            | C::SyncConfigure { .. }
-            | C::SyncTrigger
-            | C::ExtensionSetEnabled { .. }
-            | C::SetZoom { .. }
-            | C::ResetZoom { .. }
-            | C::ToggleSplitPane { .. }
-    )
+        | C::TakeOver { .. }
+        | C::ResumeAgent { .. }
+        | C::SwitchWorkspace { .. }
+        | C::Navigate { .. }
+        | C::Back { .. }
+        | C::Forward { .. }
+        | C::Reload { .. }
+        | C::ResendForm { .. }
+        | C::CreateTab { .. }
+        | C::CreateBackgroundTab { .. }
+        | C::SaveAddress { .. }
+        | C::PlaceDownload { .. }
+        | C::CloseTab { .. }
+        | C::ActivateTab { .. }
+        | C::ApprovePermission { .. }
+        | C::SetSitePermission { .. }
+        | C::RevokePermission { .. }
+        | C::ClearPermissions
+        | C::PauseDownload { .. }
+        | C::ResumeDownload { .. }
+        | C::CancelDownload { .. }
+        | C::RetryDownload { .. }
+        | C::ClearDownloads
+        | C::OpenDownloadFolder { .. }
+        | C::DeleteCrashReport { .. }
+        | C::ClearCrashReports
+        | C::ApplyUpdateOnRestart
+        | C::SetDevToolsOpen { .. }
+        | C::AgentControl { .. }
+        | C::SettingsUpdate { .. }
+        | C::SyncConfigure { .. }
+        | C::SyncTrigger
+        | C::ExtensionSetEnabled { .. }
+        | C::SetZoom { .. }
+        | C::ResetZoom { .. }
+        | C::ToggleSplitPane { .. } => true,
+        C::GrantAgent { .. } | C::FillCredential { .. } | C::KillRendererSlot { .. } => false,
+    }
 }
 
 /// Resolve the default URL for startup or `CreateTab { url: None }` from persisted settings.

@@ -252,10 +252,20 @@ pub struct ReplacedMeta {
     pub has_controls: bool,
     /// Whether `<input>` is a checkbox or radio button (`13x13` default).
     pub is_check_or_radio: bool,
+    /// Whether one line of text stands in the middle of the control.
+    pub has_text_line: bool,
     /// HTML `size` / `cols` attribute count, if specified.
     pub text_cols: Option<u32>,
     /// HTML `rows` attribute count, if specified (`<textarea>`).
     pub text_rows: Option<u32>,
+}
+
+/// Text of a `<textarea>` as the user edits it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TextAreaText {
+    pub(super) text: String,
+    /// Whether `wrap=off` keeps each line on one line.
+    pub(super) is_unwrapped: bool,
 }
 
 /// Minimal HTML-element layout behavior hints kept out of `LayoutBoxNode`.
@@ -267,6 +277,10 @@ pub(super) enum HtmlLayoutHint {
     Br,
     ClosedDetails,
     Summary,
+    /// Editor without content. It is one line high, so that the caret has a place.
+    EmptyEditor,
+    /// Modal dialog or open popover. Nothing around it holds or clips it.
+    TopLayer,
 }
 
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.
@@ -281,7 +295,9 @@ pub struct BoxTree {
     pub(super) table_sections: HashMap<u32, TableSectionKind>,
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
     pub(super) select_options: HashMap<u32, Vec<String>>,
-    pub(super) textarea_text: HashMap<u32, String>,
+    pub(super) textarea_text: HashMap<u32, TextAreaText>,
+    /// Text on the buttons that are `<input>` elements.
+    pub(super) button_labels: HashMap<u32, String>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
     pub(super) html_hints: HashMap<u32, HtmlLayoutHint>,
     pub(super) quirks_mode: bool,
@@ -340,6 +356,11 @@ impl BoxTree {
         (raw != ABSENT_BOX).then_some(BoxId(raw))
     }
 
+    /// Return whether the box is a modal dialog or an open popover.
+    pub(super) fn is_on_top(&self, id: BoxId) -> bool {
+        self.html_hint(id) == Some(HtmlLayoutHint::TopLayer)
+    }
+
     /// Return the HTML layout hint for `id`, if any.
     #[must_use]
     pub(super) fn html_hint(&self, id: BoxId) -> Option<HtmlLayoutHint> {
@@ -376,10 +397,10 @@ impl BoxTree {
         self.select_options.get(&id.0).map(Vec::as_slice)
     }
 
-    /// Return collected child text content for a `<textarea>` box `id`, if any.
+    /// Return the text of the `<textarea>` box `id`, if it has some.
     #[must_use]
-    pub(super) fn textarea_text(&self, id: BoxId) -> Option<&str> {
-        self.textarea_text.get(&id.0).map(String::as_str)
+    pub(super) fn textarea_text(&self, id: BoxId) -> Option<&TextAreaText> {
+        self.textarea_text.get(&id.0)
     }
 
     /// Return the resolved [`ComputedStyle`] for `node`, checking pseudo-element styles first.

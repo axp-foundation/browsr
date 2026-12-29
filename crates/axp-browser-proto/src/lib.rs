@@ -16,13 +16,17 @@ mod daily_wave5a_capabilities;
 mod daily_wave5b_capabilities;
 mod devtools;
 mod diagnostics;
+mod download_dir;
 mod error;
 mod ext;
 mod host_event;
 mod lifecycle;
+mod load_error;
 mod opaque_ref;
+mod page_menu;
 mod permissions;
 mod privacy;
+mod referrer;
 mod settings;
 mod shell_control;
 mod svg;
@@ -275,18 +279,23 @@ pub use devtools::{
 pub use diagnostics::{
     BrokenSiteCategory, BrokenSiteReport, CrashKind, CrashReport, sanitize_report_url,
 };
+pub use download_dir::default_download_dir;
 pub use error::ProtoError;
 pub use ext::{
     ExtensionCapability, ExtensionEntry, ExtensionId, ExtensionKind, ext_capability_name,
 };
+pub use load_error::LoadErrorKind;
+
 pub use host_event::{
     CursorKind, DownloadProgressEvent, DownloadState, HostEvent, MAX_HOST_EVENT_BYTES,
     state_snapshot_bounded,
 };
 pub use lifecycle::{DiscardBlocker, DiscardBlockers, TabLifecycleState};
 pub use opaque_ref::{OPAQUE_REF_BYTES, OpaqueRef, OpaqueRefPayload, SessionKey};
+pub use page_menu::{PageEditCommand, PageMenu, PageMenuField};
 pub use permissions::{AgentGrantScope, ModalityKind, PermissionDecision, PermissionKind};
 pub use privacy::{ShieldMode, ThirdPartyCookiePolicy, TlsCertSummary};
+pub use referrer::{DEFAULT_REFERRER_POLICY, parse_referrer_policy, referrer_for};
 pub use settings::{
     ACCENT_SWATCHES, AutoplayPolicy, BOOKMARKS_URL, BrowserSettings, CRASHES_URL,
     ContentBlockingSettings, DOWNLOADS_URL, EXTENSIONS_URL, FilterListKind, HISTORY_URL,

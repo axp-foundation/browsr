@@ -17,7 +17,77 @@ impl EngineAdapter for SocketPairAdapter {
             .fetch_document(&axp_browser_ipc::WireNavigation::get(url), None)
             .await?
             .ok_or_else(|| cancelled_fetch(url))?;
-        self.commit_document(tab_id, None, doc).await
+        self.commit_tab_document(tab_id, None, doc).await
+    }
+
+    async fn open_page_request(
+        &self,
+        tab_id: u64,
+        _profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        let Some(doc) = self.fetch_document(request, cancel).await? else {
+            return Ok(None);
+        };
+        self.commit_tab_document(tab_id, None, doc).await.map(Some)
+    }
+
+    async fn open_window_context(
+        &self,
+        tab_id: u64,
+        opener_tab_id: Option<u64>,
+        context: axp_browser_ipc::WireWindowContext,
+    ) {
+        self.with_windows(|windows| windows.open(tab_id, opener_tab_id, context));
+    }
+
+    async fn read_page_file(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let Some(child_frame) = child_frame else {
+            return self.request_page_file(frame_id, url, offset).await;
+        };
+        let child = match self.oopif_bridge.as_ref() {
+            Some(bridge) => bridge.child_adapter(child_frame).await,
+            None => None,
+        };
+        let (adapter, remote_id) = child.ok_or(HostError::UnknownFrame(child_frame))?;
+        adapter.request_page_file(remote_id, url, offset).await
+    }
+
+    async fn page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError> {
+        self.request_page_history(frame_id, document_epoch, select)
+            .await
+    }
+
+    async fn set_history_context(&self, tab_id: u64, context: axp_browser_ipc::WireHistoryContext) {
+        self.with_windows(|windows| windows.set_history(tab_id, context));
+    }
+
+    async fn set_first_attention(
+        &self,
+        tab_id: u64,
+        attention: axp_browser_ipc::WirePageAttention,
+    ) {
+        self.with_windows(|windows| windows.set_attention(tab_id, attention));
+    }
+
+    async fn set_window_opener_url(&self, tab_id: u64, url: Option<String>) {
+        self.with_windows(|windows| windows.set_opener_url(tab_id, url));
+    }
+
+    async fn take_window_severed(&self, tab_id: u64) -> bool {
+        self.with_windows(|windows| windows.take_severed(tab_id))
     }
 
     async fn navigate(
@@ -30,7 +100,7 @@ impl EngineAdapter for SocketPairAdapter {
             .fetch_document(&axp_browser_ipc::WireNavigation::get(url), None)
             .await?
             .ok_or_else(|| cancelled_fetch(url))?;
-        self.commit_document(tab_id, Some(frame_id), doc).await
+        self.commit_tab_document(tab_id, Some(frame_id), doc).await
     }
 
     async fn navigate_cancellable_in_profile(
@@ -57,7 +127,7 @@ impl EngineAdapter for SocketPairAdapter {
         let Some(doc) = self.fetch_document(request, cancel).await? else {
             return Ok(None);
         };
-        self.commit_document(tab_id, Some(frame_id), doc)
+        self.commit_tab_document(tab_id, Some(frame_id), doc)
             .await
             .map(Some)
     }
@@ -232,6 +302,7 @@ impl EngineAdapter for SocketPairAdapter {
         self.query_devtools_rpc(frame_id).await
     }
     async fn close(&self, tab_id: u64) -> Result<(), HostError> {
+        self.with_windows(|windows| windows.remove(tab_id));
         let reply = match self.call(HostToRenderer::Close { tab_id }).await {
             Ok(reply) => reply,
             Err(HostError::TransportClosed) => {
@@ -253,8 +324,10 @@ impl EngineAdapter for SocketPairAdapter {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
+        attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
-        self.tick_frame_adapter_result(frame_id, advance_ms, run_raf)
+        self.tick_frame_adapter_result(frame_id, advance_ms, run_raf, document_epoch, attention)
             .await
     }
     async fn fetch_and_push_subresources(
@@ -278,6 +351,24 @@ impl EngineAdapter for SocketPairAdapter {
     }
     async fn hold_page_commands(&self, frame_id: u64, commands: crate::PageCommands) {
         self.hold_commands(frame_id, commands).await;
+    }
+    async fn deliver_window_message(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        message: axp_browser_ipc::WireCrossProcessMessage,
+    ) -> Result<(), HostError> {
+        let Some(child_frame) = child_frame else {
+            return self.deliver_cross_process_message(frame_id, message).await;
+        };
+        let child = match self.oopif_bridge.as_ref() {
+            Some(bridge) => bridge.child_adapter(child_frame).await,
+            None => None,
+        };
+        let (adapter, remote_id) = child.ok_or(HostError::UnknownFrame(child_frame))?;
+        adapter
+            .deliver_cross_process_message(remote_id, message)
+            .await
     }
     async fn cancel_all_fetches(&self, frame_id: u64) {
         self.cancel_all_fetches_sync(frame_id);

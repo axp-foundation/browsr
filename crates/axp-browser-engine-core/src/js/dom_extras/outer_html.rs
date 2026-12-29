@@ -2,56 +2,12 @@
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
-use crate::dom::{NO_NODE, NodeKind, SlabDom};
+use crate::dom::{NO_NODE, NodeKind};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{arg, arg_str, dom_exception, js_null, js_str, js_undef, to_dom_string};
 use crate::js::element::{ElementHandle, reclaim_unwrapped_subtrees, require_live_handle};
-use crate::js::iframe::with_doc_dom;
-use crate::js::web_apis::arg_str_cow;
-
-pub(super) fn serialize_node(dom: &SlabDom, idx: u32, out: &mut String, depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    let Some(node) = dom.get(idx) else {
-        return;
-    };
-    match &node.kind {
-        NodeKind::Text(text) => out.push_str(text),
-        NodeKind::CDataSection(text) => {
-            out.push_str("<![CDATA[");
-            out.push_str(text);
-            out.push_str("]]>");
-        }
-        NodeKind::ProcessingInstruction { target, data } => {
-            out.push_str("<?");
-            out.push_str(target);
-            out.push(' ');
-            out.push_str(data);
-            out.push_str("?>");
-        }
-        NodeKind::Element { tag, .. } => {
-            out.push('<');
-            out.push_str(tag);
-            for (k, v) in &node.attrs {
-                out.push(' ');
-                out.push_str(k);
-                out.push_str("=\"");
-                out.push_str(&v.replace('"', "&quot;"));
-                out.push('"');
-            }
-            out.push('>');
-            for &child in &node.children {
-                serialize_node(dom, child, out, depth.saturating_add(1));
-            }
-            out.push_str("</");
-            out.push_str(tag);
-            out.push('>');
-        }
-        _ => {}
-    }
-}
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 
 pub(super) fn element_get_outer_html(
     vm: &mut Vm,
@@ -66,7 +22,7 @@ pub(super) fn element_get_outer_html(
             .get_checked(handle.slot, handle.generation)
             .is_some()
         {
-            serialize_node(&state.dom, handle.slot, &mut out, 0);
+            crate::js::html_serialize::push_node_html(&state.dom, handle.slot, &mut out);
         }
         out
     })?;
@@ -80,11 +36,11 @@ pub(super) fn element_set_outer_html(
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let html = arg_str_cow(vm, args, 0);
+    let html = crate::js::ecmar_rt::arg_str_or_empty(vm, args, 0);
     check_string_limit(&html, max_bytes, "outerHTML")?;
     let is_empty = html.is_empty();
     let is_plain_text = !is_empty && !html.contains('<') && !html.contains('&');
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = change_doc_dom(vm, handle.doc_id, |vm, state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return Ok((Vec::new(), Vec::new(), NO_NODE, false));
         };
@@ -100,11 +56,7 @@ pub(super) fn element_set_outer_html(
         }
         let context_tag = parent_slot.tag().unwrap_or("div").to_owned();
         let new_nodes = if is_plain_text {
-            vec![
-                state
-                    .dom
-                    .alloc_slot(NodeKind::Text(html.into_owned()), Vec::new()),
-            ]
+            vec![state.dom.alloc_slot(NodeKind::Text(html), Vec::new())]
         } else if !is_empty {
             state
                 .dom
@@ -181,7 +133,7 @@ pub(super) fn element_set_outer_text(
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     let text = to_dom_string(vm, arg(args, 0))?;
     check_string_limit(&text, max_bytes, "outerText")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = change_doc_dom(vm, handle.doc_id, |vm, state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return Err("This element has no parent node.");
         };
@@ -286,7 +238,7 @@ pub(super) fn element_set_node_value(
 }
 
 pub(super) fn element_is_hidden_or_detached(vm: &Vm, handle: &ElementHandle) -> bool {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
             return true;
         };
@@ -294,7 +246,7 @@ pub(super) fn element_is_hidden_or_detached(vm: &Vm, handle: &ElementHandle) -> 
             return true;
         }
         node.attr("style").is_some_and(|style| {
-            style.split(';').any(|decl| {
+            crate::css::split_declarations(style).any(|decl| {
                 decl.split_once(':').is_some_and(|(k, v)| {
                     k.trim().eq_ignore_ascii_case("display")
                         && v.trim().eq_ignore_ascii_case("none")

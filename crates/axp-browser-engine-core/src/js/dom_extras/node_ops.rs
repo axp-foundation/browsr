@@ -13,8 +13,10 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
-use crate::js::iframe::{ChildFrameDoc, child_window_store_mut, read_doc_id, with_doc_dom};
-use crate::js::web_apis::{arg_str_cow, find_first_matching};
+use crate::js::iframe::{
+    ChildFrameDoc, child_window_store_mut, read_doc_dom, read_doc_id, with_doc_dom,
+};
+use crate::js::web_apis::{arg_str_cow, find_first_matching, string_args};
 
 const MAX_CLONE_DEPTH: usize = 64;
 const MAX_ANCESTOR_STEPS: usize = 65_536;
@@ -51,6 +53,7 @@ pub(crate) fn document_get_elements_by_tag_name(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &string_args(vm, args, &[0])?;
     let tag = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&tag, max_bytes, "tag name")?;
@@ -72,6 +75,7 @@ pub(crate) fn document_get_elements_by_class_name(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &string_args(vm, args, &[0])?;
     let raw = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&raw, max_bytes, "class name")?;
@@ -94,6 +98,7 @@ pub(crate) fn document_get_elements_by_name(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &string_args(vm, args, &[0])?;
     let name = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&name, max_bytes, "element name")?;
@@ -150,6 +155,7 @@ pub(crate) fn document_create_html_document(
                 generation: 0,
                 loaded: true,
                 refetch: false,
+                keeps_document: false,
                 scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: false,
@@ -257,6 +263,7 @@ pub(crate) fn document_create_document(
                 generation: 0,
                 loaded: true,
                 refetch: false,
+                keeps_document: false,
                 scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: false,
@@ -542,9 +549,10 @@ pub(super) fn el_insert_adjacent_html(
         ));
     }
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[1])?;
     let html = arg_str_cow(vm, args, 1);
     check_string_limit(&html, max_bytes, "insertAdjacentHTML")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |st| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |st| {
         let Some(node) = st.dom.get_checked(handle.slot, handle.generation) else {
             return Ok(());
         };
@@ -604,6 +612,7 @@ pub(super) fn el_insert_adjacent_html(
         st.dom_mutated = true;
         Ok(())
     })?;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     outcome.map_err(|name| throw_dom_exception(vm, name, "The element has no parent."))?;
     Ok(js_undef())
 }
@@ -629,9 +638,10 @@ pub(super) fn el_insert_adjacent_text(
         ));
     }
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[1])?;
     let data = arg_str_cow(vm, args, 1);
     check_string_limit(&data, max_bytes, "insertAdjacentText")?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |st| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |st| {
         let Some(node) = st.dom.get_checked(handle.slot, handle.generation) else {
             return Ok(());
         };
@@ -660,6 +670,7 @@ pub(super) fn el_insert_adjacent_text(
         st.dom_mutated = true;
         Ok(())
     })?;
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
     outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?;
     Ok(js_undef())
 }

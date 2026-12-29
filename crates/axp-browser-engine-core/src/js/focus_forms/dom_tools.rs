@@ -16,7 +16,7 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
-use crate::js::iframe::{DocumentHandle, with_doc_dom};
+use crate::js::iframe::{DocumentHandle, read_doc_dom, with_doc_dom};
 
 pub(super) const MAX_WALKER_STEPS: usize = 65_536;
 pub(super) const MAX_ANCESTOR_HOPS: usize = 512;
@@ -169,7 +169,7 @@ pub(super) fn read_node_or_doc_handle(vm: &Vm, val: JsValue) -> Option<ElementHa
         return Some(h);
     }
     let doc_id = get_this_data::<DocumentHandle>(vm, val)?.doc_id;
-    with_doc_dom(vm, doc_id, |state| {
+    read_doc_dom(vm, doc_id, |state| {
         let slot = state.dom.document_slot();
         let generation = state.dom.get(slot).map_or(0, |n| n.generation);
         ElementHandle {
@@ -203,7 +203,7 @@ fn next_sibling_or_climb(
         if cursor == *root {
             return Ok(None);
         }
-        let step = with_doc_dom(vm, cursor.doc_id, |state| {
+        let step = read_doc_dom(vm, cursor.doc_id, |state| {
             let parent = state.dom.get(cursor.slot)?.parent;
             if parent == NO_NODE {
                 return None;
@@ -276,7 +276,7 @@ fn node_edge_child(
     node: &ElementHandle,
     first: bool,
 ) -> EcmaResult<Option<ElementHandle>> {
-    with_doc_dom(vm, node.doc_id, |state| {
+    read_doc_dom(vm, node.doc_id, |state| {
         let children = &state.dom.get(node.slot)?.children;
         let c = if first {
             children.first().copied()?
@@ -293,7 +293,7 @@ fn node_edge_child(
 }
 
 fn node_prev_sibling(vm: &Vm, node: &ElementHandle) -> EcmaResult<Option<ElementHandle>> {
-    with_doc_dom(vm, node.doc_id, |state| {
+    read_doc_dom(vm, node.doc_id, |state| {
         let parent = state.dom.get(node.slot)?.parent;
         if parent == NO_NODE {
             return None;
@@ -599,46 +599,4 @@ pub(crate) fn install_dom_ranges_globals(
         Box::new(document_create_node_iterator),
     )?;
     Ok(())
-}
-
-fn range_bounding_rect(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    if let Some(start) = crate::js::dom_ranges::read_range(vm, this)?.start_container
-        && let Ok(el) = make_element_object(start, vm)
-        && let Ok(bcr) = crate::js::ecmar_rt::get_prop(vm, el, "getBoundingClientRect")
-        && bcr.as_handle().is_some_and(|h| {
-            matches!(
-                h.kind(),
-                ecmar::HeapKind::Function | ecmar::HeapKind::NativeFn | ecmar::HeapKind::Proxy
-            )
-        })
-        && let Ok(rect) = vm.call_value(bcr, JsValue::from_handle(el), &[])
-        && rect.as_handle().is_some()
-    {
-        return Ok(rect);
-    }
-    Ok(JsValue::from_handle(crate::js::dom_ranges::build_dom_rect(
-        vm, 0.0, 0.0, 8.0, 16.0,
-    )?))
-}
-
-/// Attach `getBoundingClientRect` and `getClientRects` onto a DOM `Range` object.
-pub(super) fn attach_range_rect_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
-    define_method(
-        vm,
-        obj,
-        "getBoundingClientRect",
-        Box::new(range_bounding_rect),
-    )?;
-    define_method(
-        vm,
-        obj,
-        "getClientRects",
-        Box::new(|vm, this, args| {
-            let rect = range_bounding_rect(vm, this, args)?;
-            Ok(JsValue::from_handle(crate::js::ecmar_rt::alloc_array(
-                vm,
-                vec![rect],
-            )?))
-        }),
-    )
 }

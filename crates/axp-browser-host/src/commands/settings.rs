@@ -145,7 +145,12 @@ fn apply_validated_setting(
             if value.is_null() {
                 settings.download_dir = None;
             } else if let Some(path) = value.as_str() {
-                settings.download_dir = Some(path.to_owned());
+                if !std::path::Path::new(path.trim()).is_absolute() {
+                    return Err(HostError::InvalidParams(format!(
+                        "setting `download_dir` expects an absolute path, got `{path}`"
+                    )));
+                }
+                settings.download_dir = Some(path.trim().to_owned());
             } else {
                 return Err(HostError::InvalidParams(
                     "setting `download_dir` expects a string or null".to_owned(),

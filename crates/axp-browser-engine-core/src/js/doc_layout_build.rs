@@ -1,17 +1,17 @@
 //! Incremental style recomputation and cached `BoxTree` layout execution for `doc_layout_cache`.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
+use super::doc_layout_fonts::augment_dynamic_font_faces;
 use crate::css::{
-    ComputedStyle, InteractionState, MediaEnv, PseudoStyleMap, StyleMap, compute_pseudo_styles,
-    pseudo_styles_box_tree_unchanged, recompute_styles_incremental_with_damage_detailed,
+    ComputedStyle, IncrementalRestyleOutcome, InteractionState, MediaEnv, PseudoStyleMap, StyleMap,
+    compute_pseudo_styles, damage_between, needs_full_restyle, pseudo_styles_box_tree_unchanged,
+    recompute_styles_incremental_with_damage_detailed,
     recompute_styles_incremental_with_damage_split,
 };
-use crate::dom::{NO_NODE, SlabDom};
-use crate::font_face::{
-    FontFaceLoadState, FontFaceRegistry, FontFaceRule, FontFaceSrc, parse_font_face_rule,
-};
+use crate::dom::SlabDom;
+use crate::dom_style_dirty::ChildListDirty;
+use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 use crate::layout::{
     CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, PlacedChild, Viewport,
@@ -82,6 +82,47 @@ fn rebuild_and_layout_box_tree(
     (cbt, placed, false)
 }
 
+/// Return whether a changed attribute, such as the source of an image, can give a box of
+/// `prev` another size with the same style.
+fn attributes_change_boxes(dom: &SlabDom, prev: Option<&DocLayoutEntry>, slots: &[u32]) -> bool {
+    prev.is_some_and(|entry| entry.cached_box_tree.tree.depend_on_attributes(dom, slots))
+}
+
+/// Bring `styles` up to date and add the elements that need a new place to `dirty_slots`.
+#[allow(clippy::too_many_arguments)]
+fn restyle_doc(
+    dom: &SlabDom,
+    styles: &mut Arc<StyleMap>,
+    (self_roots, child_list_roots): (&[u32], &[(u32, ChildListDirty)]),
+    (full_dirty, user_dirty): (bool, bool),
+    env: &MediaEnv,
+    user: &InteractionState,
+    extra: &[&str],
+    dirty_slots: &mut Vec<u32>,
+) -> IncrementalRestyleOutcome {
+    // Without styles, every element gets new ones.
+    let old = (user_dirty && !full_dirty).then(|| std::mem::take(styles));
+    let mut outcome = recompute_styles_incremental_with_damage_detailed(
+        dom,
+        Arc::make_mut(styles),
+        self_roots,
+        child_list_roots,
+        full_dirty,
+        env,
+        &[],
+        user,
+        extra,
+        dirty_slots,
+        old.as_deref(),
+    );
+    if let Some(old) = old {
+        // The boxes that keep their size stay, so a new `:hover` is no reason to drop them.
+        outcome.box_tree_changed = damage_between(&old, styles, dirty_slots);
+        outcome.full_restyle = false;
+    }
+    outcome
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_or_update_doc_layout(
     doc_id: Option<u32>,
@@ -108,22 +149,27 @@ pub(super) fn build_or_update_doc_layout(
     // still sees every style-dirty node since its last repaint.
     let (all_dirty, mut self_roots, child_list_roots) =
         state.dom.take_script_style_dirty_detailed();
+    let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
+    let user = key.user;
+    let user_dirty = prev_key.is_some_and(|old| {
+        needs_full_restyle(&state.dom, env, &extra, &old.user, &user, &mut self_roots)
+    });
     let full_dirty = all_dirty || prev.is_none();
     let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
-    let style_only = same_layout_inputs && prev_structure_epoch == structure_epoch && !full_dirty;
-    let has_any_roots = !self_roots.is_empty() || !child_list_roots.is_empty();
+    let style_only = same_layout_inputs
+        && prev_structure_epoch == structure_epoch
+        && !full_dirty
+        && child_list_roots.is_empty()
+        && !attributes_change_boxes(&state.dom, prev.as_ref(), &self_roots);
+    let has_any_roots = user_dirty || !self_roots.is_empty() || !child_list_roots.is_empty();
     let mut dirty_slots = Vec::new();
-    let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-    let interaction_state = InteractionState::default();
-    let restyle = recompute_styles_incremental_with_damage_detailed(
+    let restyle = restyle_doc(
         &state.dom,
-        Arc::make_mut(&mut styles),
-        &self_roots,
-        &child_list_roots,
-        full_dirty,
+        &mut styles,
+        (&self_roots, &child_list_roots),
+        (full_dirty, user_dirty),
         env,
-        &[],
-        &interaction_state,
+        &user,
         &extra,
         &mut dirty_slots,
     );
@@ -135,17 +181,15 @@ pub(super) fn build_or_update_doc_layout(
         && !restyle.box_tree_changed
         && let Some(entry) = prev
     {
-        let next_pseudo = if has_any_roots {
-            compute_pseudo_styles(&state.dom, &styles, env, &interaction_state)
-        } else {
-            entry.pseudo_styles.clone()
-        };
+        let kept = (!has_any_roots).then(|| entry.pseudo_styles.clone());
+        let next_pseudo =
+            kept.unwrap_or_else(|| compute_pseudo_styles(&state.dom, &styles, env, &user));
         if pseudo_styles_box_tree_unchanged(&entry.pseudo_styles, &next_pseudo) {
             return finish_and_verify_style_only(
                 doc_id,
                 state,
                 env,
-                &interaction_state,
+                &user,
                 &extra,
                 styles,
                 next_pseudo,
@@ -165,23 +209,21 @@ pub(super) fn build_or_update_doc_layout(
         prev = Some(entry);
     }
     let pseudo_styles = precomputed_pseudo_styles
-        .unwrap_or_else(|| compute_pseudo_styles(&state.dom, &styles, env, &interaction_state));
+        .unwrap_or_else(|| compute_pseudo_styles(&state.dom, &styles, env, &user));
     if need_cis {
         #[rustfmt::skip]
         return run_cis_layout(doc_id, state, styles, pseudo_styles, vm_font_faces, vm_images, key, structure_epoch, prev_runs, vp);
     }
     let child_list_slots: Vec<u32> = child_list_roots.iter().map(|&(s, _)| s).collect();
-    let transfer_dirty = if same_layout_inputs && !full_dirty && !restyle.full_restyle {
-        self_roots.extend(dirty_slots);
-        Some((self_roots.as_slice(), child_list_slots.as_slice()))
-    } else {
-        None
-    };
+    let keeps_boxes = same_layout_inputs && !full_dirty && !restyle.full_restyle;
+    self_roots.extend(dirty_slots);
+    let transfer_dirty =
+        keeps_boxes.then_some((self_roots.as_slice(), child_list_slots.as_slice()));
     build_and_verify_rebuild(
         doc_id,
         state,
         env,
-        &interaction_state,
+        &user,
         styles,
         pseudo_styles,
         &extra,
@@ -350,6 +392,8 @@ fn finish_style_only_layout(
 ) -> DocLayoutEntry {
     let mut cbt = entry.cached_box_tree;
     let pseudo_dirty_slots = cbt.sync_pseudo_styles(&pseudo_styles);
+    // The scroll of an element moves boxes and keeps the fragments.
+    let is_scrolled = entry.key.scroll_epoch != key.scroll_epoch;
     if dirty_slots.is_empty() && pseudo_dirty_slots.is_empty() {
         return DocLayoutEntry {
             key,
@@ -358,7 +402,7 @@ fn finish_style_only_layout(
             pseudo_styles,
             vp: entry.vp,
             placed: entry.placed,
-            layout: entry.layout,
+            layout: entry.layout.filter(|_| !is_scrolled),
             old_paint: prev_old_paint || has_any_roots,
             cached_box_tree: cbt,
             relayout_runs: prev_runs,
@@ -484,204 +528,6 @@ fn run_cached_layout(
     }
 }
 
-fn augment_dynamic_font_faces<'a>(
-    dom: &SlabDom,
-    base_url: Option<&str>,
-    base_ff: &'a FontFaceRegistry,
-) -> Cow<'a, FontFaceRegistry> {
-    let style_slots = dom.style_slots();
-    if style_slots.is_empty() {
-        return Cow::Borrowed(base_ff);
-    }
-    let doc_slot = dom.document_slot();
-    let mut reg = Cow::Borrowed(base_ff);
-    for &slot_idx in style_slots {
-        if !is_connected_active_style(dom, doc_slot, slot_idx) {
-            continue;
-        }
-        let css = dom.text_content(slot_idx);
-        if !contains_font_face_at_rule(&css) {
-            continue;
-        }
-        for block in extract_font_face_blocks(&css) {
-            let Some(mut rule) = parse_font_face_rule(block) else {
-                continue;
-            };
-            if reg.contains_rule(&rule) {
-                continue;
-            }
-            if let Some((bytes, font_id)) = find_loaded_face_by_url(base_ff, base_url, &rule) {
-                rule.bytes = Some(bytes);
-                rule.font_id = Some(font_id);
-                rule.load_state = FontFaceLoadState::Loaded;
-                reg.to_mut().register(rule);
-            }
-        }
-    }
-    reg
-}
-
-fn is_connected_active_style(dom: &SlabDom, doc_slot: u32, style_slot: u32) -> bool {
-    if dom
-        .get(style_slot)
-        .is_some_and(|s| s.attr("disabled").is_some())
-    {
-        return false;
-    }
-    let mut cur = style_slot;
-    for _ in 0..256 {
-        let Some(slot) = dom.get(cur) else {
-            return false;
-        };
-        if cur == doc_slot {
-            return true;
-        }
-        if slot.parent == NO_NODE {
-            return false;
-        }
-        cur = slot.parent;
-    }
-    false
-}
-
-fn contains_font_face_at_rule(css: &str) -> bool {
-    css.as_bytes()
-        .windows(10)
-        .any(|w| w.eq_ignore_ascii_case(b"@font-face"))
-}
-
-fn extract_font_face_blocks(css: &str) -> Vec<&str> {
-    let mut blocks = Vec::new();
-    let bytes = css.as_bytes();
-    let mut i = 0usize;
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' {
-                i = i.saturating_add(2);
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i = css[i + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |rel| i + 2 + rel + 2);
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
-            quote = Some(b);
-            i += 1;
-            continue;
-        }
-        if b == b'@'
-            && bytes
-                .get(i..i + 10)
-                .is_some_and(|w| w.eq_ignore_ascii_case(b"@font-face"))
-        {
-            let mut j = i + 10;
-            while let Some(&c) = bytes.get(j) {
-                if c.is_ascii_whitespace() {
-                    j += 1;
-                } else {
-                    break;
-                }
-            }
-            if bytes.get(j) == Some(&b'{')
-                && let Some(end) = find_closing_brace(css, j + 1)
-            {
-                blocks.push(&css[j + 1..end]);
-                i = end + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    blocks
-}
-
-fn find_closing_brace(css: &str, start: usize) -> Option<usize> {
-    let bytes = css.as_bytes();
-    let mut i = start;
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' {
-                i = i.saturating_add(2);
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i = css[i + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |rel| i + 2 + rel + 2);
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
-            quote = Some(b);
-        } else if b == b'}' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn resolve_font_face_url(base_url: Option<&str>, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if url::Url::parse(trimmed).is_ok() {
-        return trimmed.to_owned();
-    }
-    base_url
-        .and_then(|base| url::Url::parse(base).ok())
-        .and_then(|base| base.join(trimmed).ok())
-        .map_or_else(|| trimmed.to_owned(), |u| u.to_string())
-}
-
-fn find_loaded_face_by_url(
-    base_ff: &FontFaceRegistry,
-    base_url: Option<&str>,
-    rule: &FontFaceRule,
-) -> Option<(Vec<u8>, crate::fonts::FontId)> {
-    for src in &rule.sources {
-        let FontFaceSrc::Url { url, .. } = src else {
-            continue;
-        };
-        let raw_target = url.trim();
-        let resolved_target = resolve_font_face_url(base_url, raw_target);
-        for loaded in base_ff.faces() {
-            if loaded.load_state != FontFaceLoadState::Loaded {
-                continue;
-            }
-            let (Some(bytes), Some(font_id)) = (loaded.bytes.as_ref(), loaded.font_id) else {
-                continue;
-            };
-            let matches = loaded.sources.iter().any(|ls| {
-                let FontFaceSrc::Url { url: lurl, .. } = ls else {
-                    return false;
-                };
-                let lraw = lurl.trim();
-                lraw == raw_target || resolve_font_face_url(base_url, lraw) == resolved_target
-            });
-            if matches {
-                return Some((bytes.clone(), font_id));
-            }
-        }
-    }
-    None
-}
-
 fn materialize_layout_tree(
     cbt: &CachedBoxTree,
     placed: Option<&PlacedChild>,
@@ -768,49 +614,4 @@ fn verify_layout_reuse(
         reused_pseudo,
         fresh_pseudo,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn augment_dynamic_font_faces_registers_quoted_generic_from_loaded_url() {
-        let dom = crate::dom::parse_html_chunked(
-            r#"<html><head><style>@font-face { font-family: "serif"; src: local(Ahem), url('/fonts/Ahem.ttf'); }</style></head><body>00000</body></html>"#,
-        );
-
-        let mut base = FontFaceRegistry::new();
-        assert!(base.register_from_block(
-            r#"font-family: "Ahem"; src: url("https://example.test/fonts/Ahem.ttf");"#
-        ));
-        assert_eq!(
-            base.mark_loaded_by_url(|u| u.ends_with("/fonts/Ahem.ttf"), &[0x01, 0x02]),
-            1
-        );
-
-        let augmented =
-            augment_dynamic_font_faces(&dom, Some("https://example.test/css-fonts/t.html"), &base);
-        assert!(matches!(augmented, Cow::Owned(_)));
-        assert_eq!(
-            augmented.resolve_family_list_for_text("\"serif\"", 400, false, Some("00000")),
-            Some([0x01u8, 0x02].as_slice())
-        );
-        assert!(
-            augmented
-                .resolve_family_list_for_text("serif", 400, false, Some("00000"))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn augment_dynamic_font_faces_borrows_when_no_font_face_present() {
-        let dom = crate::dom::parse_html_chunked(
-            r#"<html><head><style>div { color: red; }</style></head><body></body></html>"#,
-        );
-
-        let base = FontFaceRegistry::new();
-        let augmented = augment_dynamic_font_faces(&dom, None, &base);
-        assert!(matches!(augmented, Cow::Borrowed(_)));
-    }
 }

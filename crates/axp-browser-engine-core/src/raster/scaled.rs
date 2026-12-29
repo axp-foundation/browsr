@@ -1,6 +1,7 @@
 //! DPR-scaled software paint entry point over the `vello_cpu` raster backend.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use skrifa::FontRef;
 
@@ -9,15 +10,24 @@ use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
 use crate::images::DecodedImageCache;
 use crate::layout::LayoutTree;
+use crate::selection::{Caret, SelectedText};
 
 use super::backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, VideoFrameMap, render_scene,
 };
 
+use super::embedded_frame::EmbeddedFrames;
+use super::scroll_bar_paint::{BarsByBox, element_bars};
+
 pub(super) type FontResolver<'a, 'f> =
     &'a dyn Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>;
 
+#[derive(Default)]
 pub(super) struct SceneResources<'a, 'b, 'f> {
+    /// Scroll bars of the elements.
+    pub(super) bars: BarsByBox,
+    pub(super) embedded: Option<&'a EmbeddedFrames>,
+    pub(super) is_transparent: bool,
     pub(super) dom: Option<&'a SlabDom>,
     pub(super) styles: Option<&'a StyleMap>,
     pub(super) font: Option<&'a FontRef<'b>>,
@@ -28,7 +38,14 @@ pub(super) struct SceneResources<'a, 'b, 'f> {
     pub(super) video_frames: Option<&'a VideoFrameMap>,
     pub(super) canvas_frames: Option<&'a VideoFrameMap>,
     pub(super) focused_slot: Option<u32>,
+    pub(super) hides_caret: bool,
     pub(super) selection_bg: Option<crate::css::Color>,
+    /// Selected text of the document.
+    pub(super) selected: Option<SelectedText>,
+    /// Caret of the rich text editor with the focus.
+    pub(super) caret: Option<Caret>,
+    /// Place in each text node after the last painted run.
+    pub(super) text_cursors: RefCell<HashMap<u32, usize>>,
 }
 
 impl<'f> SceneResources<'_, '_, 'f> {
@@ -109,7 +126,13 @@ pub fn render_rgba_with_resources_scaled(
         None => None,
     };
     let resolve_font = |_: Option<&str>, _: u16, _: bool, _: Option<&str>| paint_ctx.font_bytes;
-    let resources = SceneResources {
+    let shown = paint_ctx.scroll_bars;
+    let mut resources = SceneResources {
+        bars: shown.map_or_else(BarsByBox::new, |shown| {
+            element_bars(dom, layout, styles, shown)
+        }),
+        embedded: paint_ctx.embedded,
+        is_transparent: paint_ctx.is_transparent,
         dom: Some(dom),
         styles: Some(styles),
         font: font.as_ref(),
@@ -120,8 +143,13 @@ pub fn render_rgba_with_resources_scaled(
         video_frames: paint_ctx.video_frames,
         canvas_frames: paint_ctx.canvas_frames,
         focused_slot: paint_ctx.focused_slot,
+        hides_caret: paint_ctx.hides_caret,
         selection_bg: paint_ctx.selection_bg,
+        selected: SelectedText::of(dom, Some(styles)),
+        caret: None,
+        text_cursors: RefCell::default(),
     };
+    resources.caret = super::selection_paint::editor_caret(layout.boxes(), &resources);
     let safe_dpr = if dpr.is_finite() && dpr > 0.0 {
         dpr
     } else {
@@ -166,7 +194,13 @@ where
         Some(bytes) => FontRef::new(bytes).ok(),
         None => None,
     };
-    let resources = SceneResources {
+    let shown = paint_ctx.scroll_bars;
+    let mut resources = SceneResources {
+        bars: shown.map_or_else(BarsByBox::new, |shown| {
+            element_bars(dom, layout, styles, shown)
+        }),
+        embedded: paint_ctx.embedded,
+        is_transparent: paint_ctx.is_transparent,
         dom: Some(dom),
         styles: Some(styles),
         font: font.as_ref(),
@@ -177,8 +211,13 @@ where
         video_frames: paint_ctx.video_frames,
         canvas_frames: paint_ctx.canvas_frames,
         focused_slot: paint_ctx.focused_slot,
+        hides_caret: paint_ctx.hides_caret,
         selection_bg: paint_ctx.selection_bg,
+        selected: SelectedText::of(dom, Some(styles)),
+        caret: None,
+        text_cursors: RefCell::default(),
     };
+    resources.caret = super::selection_paint::editor_caret(layout.boxes(), &resources);
     let rgba = render_scene(
         layout.boxes(),
         layout.viewport(),

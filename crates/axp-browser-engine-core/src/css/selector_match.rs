@@ -30,13 +30,8 @@ pub(crate) fn selector_list_matches_with_scope(
     list: &SelectorList,
     scope_slot: Option<u32>,
 ) -> bool {
-    selector_list_matches_with_scope_and_state(
-        dom,
-        slot_idx,
-        list,
-        scope_slot,
-        &InteractionState::default(),
-    )
+    let state = dom.interaction_state();
+    selector_list_matches_with_scope_and_state(dom, slot_idx, list, scope_slot, &state)
 }
 
 /// Return `true` if `slot_idx` matches any selector in `list` with `:scope` and `state`.
@@ -472,9 +467,8 @@ fn simple_pseudo_matches(
                 && slot.attr("value").is_none()
         }
         PseudoClass::Hover => is_same_or_ancestor(dom, state.hovered_slot, slot.slot_index),
-        PseudoClass::Focus | PseudoClass::FocusVisible => {
-            state.focused_slot == Some(slot.slot_index)
-        }
+        PseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
+        PseudoClass::FocusVisible => is_focus_visible(dom, slot, state),
         PseudoClass::FocusWithin => is_same_or_ancestor(dom, state.focused_slot, slot.slot_index),
         PseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         PseudoClass::Checked => is_checked_element(slot),
@@ -483,13 +477,21 @@ fn simple_pseudo_matches(
         PseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
-        PseudoClass::Modal => slot.dialog_modal,
+        PseudoClass::Modal => {
+            dom.layer_kind(slot.slot_index) == Some(crate::dom_top_layer::LayerKind::Modal)
+        }
         PseudoClass::Link => is_link_element(slot),
         PseudoClass::Visited | PseudoClass::Host => false,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {
             false
         }
     }
+}
+
+/// Return whether `slot` has the focus and shows it, as text fields always do.
+pub(super) fn is_focus_visible(dom: &SlabDom, slot: &NodeSlot, state: &InteractionState) -> bool {
+    state.focused_slot == Some(slot.slot_index)
+        && (state.shows_focus || super::selectors_ext::takes_text(dom, slot))
 }
 
 pub(super) fn has_parent_element_or_shadow_root(dom: &SlabDom, slot: &NodeSlot) -> bool {

@@ -65,6 +65,10 @@ pub struct WireSubresourceHint {
     pub iframe_slot: Option<u32>,
     /// Optional content-box `(width, height)` viewport size in CSS pixels for `Document` hints.
     pub iframe_size: Option<(u32, u32)>,
+    /// Page that asks. `None` means that the request shows no referrer.
+    pub referrer: Option<crate::WireReferrer>,
+    /// For `Document` hints: the sandbox of the `<iframe>` lets it save no files.
+    pub blocks_files: bool,
 }
 
 impl WireSubresourceHint {
@@ -84,6 +88,8 @@ impl WireSubresourceHint {
             request_origin: None,
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
+            blocks_files: false,
         }
     }
 }
@@ -216,6 +222,8 @@ pub enum HostToRenderer {
         local_storage_seed: Vec<(String, String)>,
         /// Initial IndexedDB snapshots seeded for the target origin.
         idb_seed: Vec<WireIdbDbSeed>,
+        /// How the document was requested.
+        source: crate::WireDocumentSource,
     },
     /// Open a cross-site child `<iframe>` document in a dedicated site renderer process.
     OpenChildFrame {
@@ -235,6 +243,8 @@ pub enum HostToRenderer {
         viewport_height: u32,
         /// Policy-filtered referrer URL.
         referrer: String,
+        /// What the user sees of the frame when its first script runs.
+        attention: crate::WirePageAttention,
         /// Target URL string.
         url: String,
         /// Pre-fetched HTML payload for the child document.
@@ -258,6 +268,35 @@ pub enum HostToRenderer {
         /// Parent frame identifier.
         frame_id: u64,
     },
+    /// Query the remote child iframe that takes the mouse at a point. The reply is `OopifRects`
+    /// with one rectangle, or none when a part of the page is on top.
+    QueryOopifAt {
+        /// Parent frame identifier.
+        frame_id: u64,
+        /// Horizontal place in the viewport of the frame.
+        x: u32,
+        /// Vertical place in the viewport of the frame.
+        y: u32,
+    },
+    /// Take the history steps that the page `frame_id` did not report yet.
+    PageHistory {
+        /// Root frame of the page.
+        frame_id: u64,
+        /// Document that the request is about. Another document keeps its steps.
+        document_epoch: u64,
+        /// Entry of the document that the page moves to first.
+        select: Option<u32>,
+    },
+    /// Read a part of a file that only the page has. The first read keeps the file, and a read at
+    /// its end lets it go.
+    ReadPageFile {
+        /// Frame of the page.
+        frame_id: u64,
+        /// `blob:` or `data:` address of the file.
+        url: String,
+        /// First byte to read.
+        offset: u64,
+    },
     /// Navigate an existing frame to a new URL.
     Navigate {
         /// Host-assigned tab identifier.
@@ -272,6 +311,8 @@ pub enum HostToRenderer {
         local_storage_seed: Vec<(String, String)>,
         /// Initial IndexedDB snapshots seeded for the target origin.
         idb_seed: Vec<WireIdbDbSeed>,
+        /// How the document was requested.
+        source: crate::WireDocumentSource,
     },
     /// Query the renderer's current document epoch, mutation sequence, and cursor.
     Watermark {
@@ -361,6 +402,19 @@ pub enum HostToRenderer {
         /// Maximum capture height in pixels.
         max_height: u32,
     },
+    /// Request a capture of a frame that shows what is behind its iframes of other processes.
+    ///
+    /// The other captures have a transparent hole there.
+    CaptureBehindFrames {
+        /// Target frame identifier.
+        frame_id: u64,
+        /// Maximum capture width in pixels.
+        max_width: u32,
+        /// Maximum capture height in pixels.
+        max_height: u32,
+        /// Leave out sensitive content.
+        redact: bool,
+    },
     /// Query live DevTools telemetry snapshot for a frame as JSON.
     QueryDevTools {
         /// Target frame identifier.
@@ -418,6 +472,11 @@ pub enum HostToRenderer {
         advance_ms: u64,
         /// When `true`, drain one `requestAnimationFrame` wave if any callbacks are queued.
         run_raf: bool,
+        /// Document that the turn is for. The frame does nothing when it shows another one.
+        /// `None` takes any document.
+        document_epoch: Option<u64>,
+        /// What the user sees of the page. `None` keeps the last state.
+        attention: Option<crate::WirePageAttention>,
     },
     /// Click the first element matching a CSS selector in a frame.
     ClickSelector {
@@ -471,7 +530,7 @@ pub enum HostToRenderer {
 
 impl WireRequest {
     /// Encode this request with `rkyv` while enforcing `MAX_FRAME_BYTES`.
-    pub fn encode_checked(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode_checked(&self) -> Result<rkyv::util::AlignedVec, IpcError> {
         encode_checked_request(self)
     }
 

@@ -1,8 +1,9 @@
 //! Inline formatting context run painter for mixed styled text spans.
 
 use vello_cpu::RenderContext;
-use vello_cpu::kurbo::Rect as KRect;
+use vello_cpu::kurbo::{Affine, Rect as KRect};
 
+use crate::css::Overflow;
 use crate::layout::LayoutBox;
 
 use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity, fill_rect_or_rounded};
@@ -16,6 +17,11 @@ use super::text_paint::{
     TextPaintStyle, paint_single_line_text_and_extras, truncate_prefix_with_ellipsis,
 };
 
+/// Return whether `rect` is above or below all that the picture shows.
+fn is_off_picture(ctx: &RenderContext, rect: KRect) -> bool {
+    *ctx.transform() == Affine::IDENTITY && (rect.y1 < 0.0 || rect.y0 > f64::from(ctx.height()))
+}
+
 /// Paint backgrounds and borders for all inline elements (single-line and multi-line)
 /// owned by container `b`, returning the set of inline element slots that painted a background.
 #[allow(clippy::too_many_arguments)]
@@ -23,7 +29,6 @@ fn paint_inline_fragments(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     box_origin: (f64, f64),
-    clip_rect: KRect,
     sx: f32,
     sy: f32,
     scale_min: f32,
@@ -49,7 +54,7 @@ fn paint_inline_fragments(
         let w = f64::from(f.rect.width * sx).max(0.0);
         let h = f64::from(f.rect.height * sy).max(0.0);
         let rect = KRect::new(x0, y0, x0 + w, y0 + h);
-        if rect.y1 < clip_rect.y0 || rect.y0 > clip_rect.y1 {
+        if is_off_picture(ctx, rect) {
             continue;
         }
         if !has_background_clip_text(Some(st))
@@ -144,7 +149,6 @@ fn paint_inline_run_backgrounds(
     ctx: &mut RenderContext,
     runs: &[crate::layout::InlineRun],
     box_origin: (f64, f64),
-    clip_rect: KRect,
     sx: f32,
     sy: f32,
     painted_bg_slots: &std::collections::HashSet<u32>,
@@ -164,7 +168,7 @@ fn paint_inline_run_backgrounds(
             continue;
         };
         let run_rect = run_rect_scaled(run, box_origin, sx, sy);
-        if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
+        if is_off_picture(ctx, run_rect) {
             continue;
         }
         ctx.set_paint(paint);
@@ -172,9 +176,72 @@ fn paint_inline_run_backgrounds(
     }
 }
 
-/// Paint all positioned [`crate::layout::InlineRun`] entries owned by container `b`.
+/// Return the padding box of `b` when its `overflow` clips its own text.
+fn text_clip(
+    b: &LayoutBox,
+    rect: KRect,
+    sx: f32,
+    sy: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) -> Option<KRect> {
+    let style = resources.styles?.get(&b.slot_index)?;
+    let clips = |overflow| overflow != Overflow::Visible;
+    if b.is_pseudo || !(clips(style.overflow_x) || clips(style.overflow_y)) {
+        return None;
+    }
+    let is_page = resources
+        .dom
+        .and_then(|dom| dom.get(b.slot_index)?.tag())
+        .is_some_and(|t| t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("body"));
+    if is_page {
+        return None;
+    }
+    let [top, right, bottom, left] = style.border_sides.used_widths().map(f64::from);
+    let (sx, sy) = (f64::from(sx), f64::from(sy));
+    let mut clip = KRect::new(
+        rect.x0 + left * sx,
+        rect.y0 + top * sy,
+        rect.x1 - right * sx,
+        rect.y1 - bottom * sy,
+    );
+    const FAR: f64 = 1.0e6;
+    if !clips(style.overflow_x) {
+        (clip.x0, clip.x1) = (-FAR, FAR);
+    }
+    if !clips(style.overflow_y) {
+        (clip.y0, clip.y1) = (-FAR, FAR);
+    }
+    clip.x1 = clip.x1.max(clip.x0);
+    clip.y1 = clip.y1.max(clip.y0);
+    Some(clip)
+}
+
+/// Paint all positioned [`crate::layout::InlineRun`] entries owned by container `b`, cut to the box
+/// when its `overflow` clips.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_inline_runs(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    box_origin: (f64, f64),
+    rect: KRect,
+    sx: f32,
+    sy: f32,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    let clip = text_clip(b, rect, sx, sy, resources);
+    if let Some(clip) = &clip {
+        ctx.push_clip_rect(clip);
+    }
+    paint_unclipped_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+    super::selection_paint::paint_caret(ctx, b, box_origin, (sx, sy), resources);
+    if clip.is_some() {
+        ctx.pop_clip();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_unclipped_runs(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     box_origin: (f64, f64),
@@ -196,8 +263,7 @@ pub(super) fn paint_inline_runs(
     if clip_overflow {
         ctx.push_clip_rect(&clip_rect);
     }
-    let painted_bg_slots =
-        paint_inline_fragments(ctx, b, box_origin, clip_rect, sx, sy, scale_min, resources);
+    let painted_bg_slots = paint_inline_fragments(ctx, b, box_origin, sx, sy, scale_min, resources);
     let runs = b.inline_runs();
     if runs.is_empty() {
         if clip_overflow {
@@ -206,16 +272,8 @@ pub(super) fn paint_inline_runs(
         return;
     }
     let clip_owner_rects = collect_bg_clip_text_rects(runs, box_origin, sx, sy, resources);
-    paint_inline_run_backgrounds(
-        ctx,
-        runs,
-        box_origin,
-        clip_rect,
-        sx,
-        sy,
-        &painted_bg_slots,
-        resources,
-    );
+    paint_inline_run_backgrounds(ctx, runs, box_origin, sx, sy, &painted_bg_slots, resources);
+    super::selection_paint::paint_highlights(ctx, b, box_origin, (sx, sy), resources);
     // Paint text glyphs, background-clip:text runs, and decorations above backgrounds.
     let overflow_info = if use_ellipsis {
         compute_ellipsis_line_limits(runs, box_origin, clip_rect, sx, sy, scale_min, resources)
@@ -293,7 +351,7 @@ fn paint_inline_run_text_pass(
             super::transform_paint::pop_box_transform(ctx, saved);
             continue;
         }
-        if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
+        if is_off_picture(ctx, run_rect) {
             continue;
         }
         if let Some(&content_max_x) = overflow_info.get(&(run.y.round() as i32)) {
@@ -442,9 +500,6 @@ fn compute_ellipsis_line_limits(
             continue;
         }
         let r = run_rect_scaled(run, box_origin, sx, sy);
-        if r.y1 < clip_rect.y0 || r.y0 > clip_rect.y1 {
-            continue;
-        }
         if r.x1 > clip_rect.x1 + 0.5 {
             overflowing.entry(run.y.round() as i32).or_insert(run);
         }

@@ -61,6 +61,8 @@ pub(crate) enum CrossAgentMessage {
         iframe_slot: u32,
         generation: u32,
     },
+    /// Request about a window in another tab.
+    Window(axp_browser_ipc::WireWindowMessage),
 }
 
 /// Document state hosted inside an [`OriginAgent`].
@@ -130,6 +132,18 @@ pub(crate) struct AgentPool {
 }
 
 impl AgentPool {
+    /// Return the documents of all agents.
+    pub(crate) fn docs(&self) -> impl Iterator<Item = &HostedAgentDoc> {
+        self.agents.values().flat_map(|agent| agent.docs.values())
+    }
+
+    /// Return the documents of all agents for a change.
+    pub(crate) fn docs_mut(&mut self) -> impl Iterator<Item = &mut HostedAgentDoc> {
+        self.agents
+            .values_mut()
+            .flat_map(|agent| agent.docs.values_mut())
+    }
+
     /// Create an empty agent pool.
     #[must_use]
     pub(crate) fn new() -> Self {

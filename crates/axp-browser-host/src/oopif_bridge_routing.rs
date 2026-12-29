@@ -4,10 +4,10 @@
 use std::collections::VecDeque;
 
 use axp_browser_ipc::{
-    WireCrossProcessMessage, WireInputEvent, WireSubresourceHint, WireSubresourceKind,
+    WireCrossProcessMessage, WirePageAttention, WireSubresourceHint, WireSubresourceKind,
 };
 
-use crate::adapter::{CaptureResult, InputResult};
+use crate::adapter::CaptureResult;
 use crate::error::HostError;
 use crate::process_pool::{ProcessSlotId, SiteInstanceKey, origin_from_url, schemeful_site};
 use crate::socket_adapter::SocketPairAdapter;
@@ -25,6 +25,7 @@ use super::oopif_bridge_security::{
     MAX_QUEUED_MESSAGES_PER_PROCESS, PreparedDelivery, process_slot_for_frame,
     release_queued_for_slot, validate_and_prepare_delivery,
 };
+use super::oopif_bridge_tick::ChildFramesTick;
 
 struct ChildPlacementCtx {
     profile_id: String,
@@ -37,54 +38,6 @@ struct ChildPlacementCtx {
     top_adapter: Option<SocketPairAdapter>,
     top_pid: u32,
     tab_id: u64,
-}
-
-/// What the child frames of a page in other processes still have to do after a tick.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ChildFramesTick {
-    /// Timers still queued.
-    pub pending_timers: u32,
-    /// `requestAnimationFrame` callbacks still queued.
-    pub pending_raf: u32,
-    /// Milliseconds until the next work, or `None` when every child is idle.
-    pub next_due_ms: Option<u64>,
-    /// `true` when a child document changed.
-    pub changed: bool,
-    /// Media commands of the child documents.
-    pub media_requests: Vec<crate::media_player::MediaRequest>,
-}
-
-impl ChildFramesTick {
-    fn add(&mut self, tick: &crate::socket_adapter::TickFrameOutcome, changed: bool) {
-        self.pending_timers = self.pending_timers.saturating_add(tick.pending_timers);
-        self.pending_raf = self.pending_raf.saturating_add(tick.pending_raf);
-        self.changed |= changed;
-        // A message or a new resource can start work in any frame after that frame's own tick.
-        let started_work = !tick.outbound_cross_process_messages.is_empty()
-            || !tick.pending_subresources.is_empty();
-        let due = if started_work {
-            Some(0)
-        } else {
-            tick.next_due_ms
-        };
-        self.next_due_ms = earliest(self.next_due_ms, due);
-    }
-
-    /// Merge this activity into the tick of the page, so an idle page keeps its children running.
-    pub(crate) fn merge_into(self, page: &mut crate::socket_adapter::TickFrameOutcome) {
-        page.pending_timers = page.pending_timers.saturating_add(self.pending_timers);
-        page.pending_raf = page.pending_raf.saturating_add(self.pending_raf);
-        page.next_due_ms = earliest(page.next_due_ms, self.next_due_ms);
-        page.child_frames_changed |= self.changed;
-        page.media_requests.extend(self.media_requests);
-    }
-}
-
-fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
 }
 
 fn frame_loaded(
@@ -167,6 +120,7 @@ impl OopifProcessPoolBridge {
         source_frame_id: u64,
         messages: Vec<WireCrossProcessMessage>,
     ) {
+        let messages = self.keep_window_messages(source_frame_id, messages).await;
         if messages.is_empty() {
             return;
         }
@@ -190,6 +144,7 @@ impl OopifProcessPoolBridge {
         source_frame_id: u64,
         messages: Vec<WireCrossProcessMessage>,
     ) {
+        let messages = self.keep_window_messages(source_frame_id, messages).await;
         if messages.is_empty() {
             return;
         }
@@ -315,10 +270,12 @@ impl OopifProcessPoolBridge {
         root_parent_frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        attention: Option<WirePageAttention>,
     ) -> ChildFramesTick {
         let mut total = ChildFramesTick::default();
-        let children: Vec<(ProcessSlotId, u64, u64, SocketPairAdapter)> = {
-            let state = self.state.lock().await;
+        let children: Vec<_> = {
+            let mut state = self.state.lock().await;
+            state.note_page_attention(root_parent_frame_id, attention);
             state
                 .bindings
                 .values()
@@ -330,14 +287,15 @@ impl OopifProcessPoolBridge {
                 })
                 .filter_map(|b| {
                     let (adapter, target_fid) = state.adapter_and_target_for_binding(b)?;
-                    Some((b.slot_id, b.child_frame_id, target_fid, adapter))
+                    let attention = attention.map(|page| state.child_attention(b, page));
+                    Some((b.slot_id, b.child_frame_id, target_fid, adapter, attention))
                 })
                 .collect()
         };
         let mut navigations = Vec::new();
-        for (slot_id, child_fid, target_fid, adapter) in children {
+        for (slot_id, child_fid, target_fid, adapter, attention) in children {
             if let Ok(mut tick) = adapter
-                .tick_frame_single_process(target_fid, advance_ms, run_raf)
+                .tick_frame_single_process(target_fid, advance_ms, run_raf, None, attention)
                 .await
             {
                 let changed = {
@@ -348,6 +306,9 @@ impl OopifProcessPoolBridge {
                         != Some(tick.mutation_seq)
                 };
                 total.media_requests.append(&mut tick.media_requests);
+                let held = std::mem::take(&mut tick.window_messages);
+                self.keep_window_messages(child_fid, held.into_iter().map(|m| m.message).collect())
+                    .await;
                 total.add(&tick, changed);
                 if self
                     .resize_children(child_fid, &adapter, target_fid, tick.mutation_seq)
@@ -426,7 +387,7 @@ impl OopifProcessPoolBridge {
             return;
         };
         if !(200..300).contains(&item.status) {
-            let _ = parent_adapter
+            parent_adapter
                 .push_same_site_document_direct(parent_remote_fid, &base_url, &item, None)
                 .await;
             return;
@@ -480,19 +441,10 @@ impl OopifProcessPoolBridge {
             if let Some(slot) = item.iframe_slot {
                 self.release_child_at(parent_child_fid, slot).await;
             }
-            let mut outbound = parent_adapter
+            // The next tick of the child sends what this document starts.
+            parent_adapter
                 .push_same_site_document_direct(parent_remote_fid, base_url, item, navigated_slot)
                 .await;
-            if let Ok(follow) = parent_adapter
-                .tick_frame_single_process(parent_remote_fid, 0, false)
-                .await
-            {
-                outbound.extend(follow.outbound_cross_process_messages);
-            }
-            if !outbound.is_empty() {
-                self.route_cross_process_messages(parent_child_fid, outbound)
-                    .await;
-            }
             return;
         }
         Box::pin(self.place_cross_site_grandchild(
@@ -582,6 +534,7 @@ impl OopifProcessPoolBridge {
                 1,
                 vp_size,
                 &filtered_ref,
+                self.first_child_attention(ctx.top_fid).await,
                 &ctx.top_url,
                 child_url,
                 html,
@@ -640,11 +593,12 @@ impl OopifProcessPoolBridge {
             self.route_cross_process_messages_from_slot(slot_id, gc_fid, child_outbound)
                 .await;
         }
-        self.route_host_synthesized_messages(
-            gc_fid,
-            vec![frame_loaded(parent_child_fid, gc_fid, iframe_slot)],
-        )
-        .await;
+        // A document in the process of the page has loaded here. Another one reports it itself.
+        if shared_host_fid.is_some() {
+            let loaded = frame_loaded(parent_child_fid, gc_fid, iframe_slot);
+            self.route_host_synthesized_messages(gc_fid, vec![loaded])
+                .await;
+        }
     }
 
     async fn resolve_grandchild_target(
@@ -736,63 +690,16 @@ impl OopifProcessPoolBridge {
     pub async fn capture_child(
         &self,
         child_frame_id: u64,
-        width: u32,
-        height: u32,
+        size: (u32, u32),
         redact: bool,
+        depth: usize,
     ) -> Result<Option<CaptureResult>, HostError> {
-        let target = {
-            let state = self.state.lock().await;
-            let Some(binding) = state.bindings.get(&child_frame_id).filter(|b| !b.crashed) else {
-                return Ok(None);
-            };
-            let Some(proc) = state.processes.get(&binding.slot_id) else {
-                return Ok(None);
-            };
-            let fid = if binding.remote_frame_id != 0 {
-                binding.remote_frame_id
-            } else {
-                binding.child_frame_id
-            };
-            (proc.adapter().clone(), fid)
+        let Some((adapter, frame_id)) = self.document_of(child_frame_id).await else {
+            return Ok(None);
         };
-        target
-            .0
-            .capture_own_process(target.1, width, height, redact)
+        adapter
+            .capture_with_frames(self, frame_id, size, redact, depth)
             .await
-            .map(|(capture, _)| Some(capture))
-    }
-
-    /// Forward an input event to an OOPIF child frame's dedicated site process.
-    pub async fn send_input_to_child(
-        &self,
-        child_frame_id: u64,
-        event: WireInputEvent,
-    ) -> Result<Option<InputResult>, HostError> {
-        let target = {
-            let state = self.state.lock().await;
-            let Some(binding) = state.bindings.get(&child_frame_id).filter(|b| !b.crashed) else {
-                return Ok(None);
-            };
-            let Some(proc) = state.processes.get(&binding.slot_id) else {
-                return Ok(None);
-            };
-            let fid = if binding.remote_frame_id != 0 {
-                binding.remote_frame_id
-            } else {
-                binding.child_frame_id
-            };
-            (proc.adapter().clone(), fid)
-        };
-        let mut outcome = target.0.send_input_single_process(target.1, event).await?;
-        // The link belongs to the iframe, so the page around it stays.
-        if let Some(request) = outcome.navigation.take() {
-            Box::pin(self.navigate_child(ChildNavigation {
-                child_frame_id,
-                source_frame_id: child_frame_id,
-                request,
-            }))
-            .await;
-        }
-        Ok(Some(outcome))
+            .map(Some)
     }
 }

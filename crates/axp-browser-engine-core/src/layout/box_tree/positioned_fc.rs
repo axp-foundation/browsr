@@ -7,13 +7,10 @@ use super::fc::{
 use super::grid_abspos::{PhysicalAlign, resolve_axis_align};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
-use crate::css::compose_affine;
 use crate::css::{
     AlignKeyword, Alignment, ComputedStyle, FlexDirection, Length, Position, StyleMap,
 };
-#[cfg(test)]
-use crate::layout::tree::Rect;
-use crate::layout::tree::Viewport;
+use crate::layout::tree::{Rect, Viewport};
 use crate::text_shaping::TextDirection;
 use std::sync::Arc;
 
@@ -121,7 +118,7 @@ pub(super) fn resolve_sticky_offset_in_parent(
     in_flow: (f32, f32),
     box_size: (f32, f32),
     cb_rect: (f32, f32, f32, f32),
-    scrollport: (f32, f32, f32, f32),
+    port: crate::layout::Rect,
     unbounded: (bool, bool),
     cb_rtl: bool,
     vp: Viewport,
@@ -129,13 +126,11 @@ pub(super) fn resolve_sticky_offset_in_parent(
     if node_style.position != Position::Sticky {
         return (0.0, 0.0);
     }
-    let sx = scrollport.0 + finite_or_zero(vp.scroll_x);
-    let sy = scrollport.1 + finite_or_zero(vp.scroll_y);
     let dx = super::sticky::resolve_sticky_axis(
         (node_style.left, node_style.right),
         (in_flow.0, box_size.0.max(0.0)),
         (cb_rect.0, cb_rect.2.max(0.0), unbounded.0),
-        (sx, scrollport.2.max(0.0)),
+        (port.x, port.width.max(0.0)),
         cb_rtl,
         vp,
     );
@@ -143,81 +138,11 @@ pub(super) fn resolve_sticky_offset_in_parent(
         (node_style.top, node_style.bottom),
         (in_flow.1, box_size.1.max(0.0)),
         (cb_rect.1, cb_rect.3.max(0.0), unbounded.1),
-        (sy, scrollport.3.max(0.0)),
+        (port.y, port.height.max(0.0)),
         false,
         vp,
     );
     (finite_or_zero(dx), finite_or_zero(dy))
-}
-
-/// Resolve the 2D visual translation `(tx, ty)` induced by CSS `transform` / `transform_ops`.
-///
-/// Handles `translate(-50%, -50%)`, `translateX`, `translateY`, and composed affine matrices.
-#[must_use]
-pub fn resolve_transform_translation(style: &ComputedStyle, box_w: f32, box_h: f32) -> (f32, f32) {
-    if !style.transform_ops.is_empty() {
-        let m = compose_affine(
-            &style.transform_ops,
-            f64::from(box_w.max(0.0)),
-            f64::from(box_h.max(0.0)),
-            style.transform_origin,
-        );
-        return (finite_or_zero(m[4] as f32), finite_or_zero(m[5] as f32));
-    }
-    let (tx, ty) = style.transform.translation(box_w.max(0.0), box_h.max(0.0));
-    (finite_or_zero(tx), finite_or_zero(ty))
-}
-
-/// Compute visual bounds for a box with CSS `transform` applied (used by `getBoundingClientRect`).
-#[cfg(test)]
-#[must_use]
-pub fn transformed_visual_bounds(bounds: Rect, style: &ComputedStyle) -> Rect {
-    if !style.transform_ops.is_empty() {
-        let m = compose_affine(
-            &style.transform_ops,
-            f64::from(bounds.width.max(0.0)),
-            f64::from(bounds.height.max(0.0)),
-            style.transform_origin,
-        );
-        let w = f64::from(bounds.width.max(0.0));
-        let h = f64::from(bounds.height.max(0.0));
-        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
-        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-        let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (cx, cy) in corners {
-            let px = m[0] * cx + m[2] * cy + m[4];
-            let py = m[1] * cx + m[3] * cy + m[5];
-            min_x = min_x.min(px);
-            min_y = min_y.min(py);
-            max_x = max_x.max(px);
-            max_y = max_y.max(py);
-        }
-        return Rect {
-            x: finite_or_zero(bounds.x + min_x as f32),
-            y: finite_or_zero(bounds.y + min_y as f32),
-            width: finite_or_zero((max_x - min_x).max(0.0) as f32),
-            height: finite_or_zero((max_y - min_y).max(0.0) as f32),
-        };
-    }
-    let (tx, ty) = style
-        .transform
-        .translation(bounds.width.max(0.0), bounds.height.max(0.0));
-    let sx = if style.transform.scale_x.is_finite() {
-        style.transform.scale_x.abs()
-    } else {
-        1.0
-    };
-    let sy = if style.transform.scale_y.is_finite() {
-        style.transform.scale_y.abs()
-    } else {
-        1.0
-    };
-    Rect {
-        x: finite_or_zero(bounds.x + tx),
-        y: finite_or_zero(bounds.y + ty),
-        width: finite_or_zero(bounds.width * sx),
-        height: finite_or_zero(bounds.height * sy),
-    }
 }
 
 /// Lay out a deferred `position: absolute` or `position: fixed` box against its containing block
@@ -277,8 +202,26 @@ pub(super) fn layout_out_of_flow_box(
         style, edges, cb_w, cb_h, left, right, top, bottom, stretch_x, stretch_y,
     );
 
-    let mut layout_space = build_abspos_layout_space(cb_space, style.stretch_size_flags, cb_w, cb_h, cb_origin_x, cb_origin_y, entry, left, right, top, bottom);
-    super::grid_abspos::apply_replaced_imcb_space(&mut layout_space, style, is_replaced, (cb_w, cb_h), (left, right, top, bottom));
+    let mut layout_space = build_abspos_layout_space(
+        cb_space,
+        style.stretch_size_flags,
+        cb_w,
+        cb_h,
+        cb_origin_x,
+        cb_origin_y,
+        entry,
+        left,
+        right,
+        top,
+        bottom,
+    );
+    super::grid_abspos::apply_replaced_imcb_space(
+        &mut layout_space,
+        style,
+        is_replaced,
+        (cb_w, cb_h),
+        (left, right, top, bottom),
+    );
 
     let mut local_floats = FloatSpace::new();
     let frag = super::block_fc::layout_block_box_with_known_size(
@@ -295,41 +238,20 @@ pub(super) fn layout_out_of_flow_box(
         memo,
     );
 
-    let is_flex_cb = cb_style.display == crate::css::Display::Flex
-        || cb_style.display_computed.as_deref() == Some("inline-flex");
-    let (ax, ay) = (
-        resolve_axis_align(align_x, cb_style, style, true)
-            .map(|(p, _)| (p, align_x.safe, abspos_axis_reversed(cb_style, true))),
-        resolve_axis_align(align_y, cb_style, style, false)
-            .map(|(p, _)| (p, align_y.safe, abspos_axis_reversed(cb_style, false))),
-    );
-    let x = solve_axis_position(
-        cb_origin_x,
-        cb_w,
-        frag.width,
-        left,
-        right,
-        edges.margin[3],
-        edges.margin[1],
-        style.margin_auto.left,
-        style.margin_auto.right,
-        entry.static_x,
-        ax,
-        !is_flex_cb,
-    );
-    let y = solve_axis_position(
-        cb_origin_y,
-        cb_h,
-        frag.height,
-        top,
-        bottom,
-        edges.margin[0],
-        edges.margin[2],
-        style.margin_auto.top,
-        style.margin_auto.bottom,
-        entry.static_y,
-        ay,
-        !is_flex_cb,
+    let (x, y) = solve_abspos_position(
+        style,
+        cb_style,
+        Rect {
+            x: cb_origin_x,
+            y: cb_origin_y,
+            width: cb_w,
+            height: cb_h,
+        },
+        (frag.width, frag.height),
+        [top, right, bottom, left],
+        edges.margin,
+        (align_x, align_y),
+        (entry.static_x, entry.static_y),
     );
 
     PlacedChild {
@@ -340,6 +262,57 @@ pub(super) fn layout_out_of_flow_box(
     }
 }
 
+/// Return the position of an out-of-flow box of size `(width, height)` in its containing block.
+#[allow(clippy::too_many_arguments)]
+fn solve_abspos_position(
+    style: &ComputedStyle,
+    cb_style: &ComputedStyle,
+    cb: Rect,
+    (width, height): (f32, f32),
+    [top, right, bottom, left]: [Option<f32>; 4],
+    margin: [f32; 4],
+    (align_x, align_y): (Alignment, Alignment),
+    static_pos: (f32, f32),
+) -> (f32, f32) {
+    let is_flex_cb = cb_style.display == crate::css::Display::Flex
+        || cb_style.display_computed.as_deref() == Some("inline-flex");
+    let (ax, ay) = (
+        resolve_axis_align(align_x, cb_style, style, true)
+            .map(|(p, _)| (p, align_x.safe, abspos_axis_reversed(cb_style, true))),
+        resolve_axis_align(align_y, cb_style, style, false)
+            .map(|(p, _)| (p, align_y.safe, abspos_axis_reversed(cb_style, false))),
+    );
+    let x = solve_axis_position(
+        cb.x,
+        cb.width,
+        width,
+        left,
+        right,
+        margin[3],
+        margin[1],
+        style.margin_auto.left,
+        style.margin_auto.right,
+        static_pos.0,
+        ax,
+        !is_flex_cb,
+    );
+    let y = solve_axis_position(
+        cb.y,
+        cb.height,
+        height,
+        top,
+        bottom,
+        margin[0],
+        margin[2],
+        style.margin_auto.top,
+        style.margin_auto.bottom,
+        static_pos.1,
+        ay,
+        !is_flex_cb,
+    );
+    (x, y)
+}
+
 fn find_abs_containing_block_style<'a>(
     tree: &'a BoxTree,
     box_id: BoxId,
@@ -348,6 +321,9 @@ fn find_abs_containing_block_style<'a>(
     default_style: &'a ComputedStyle,
 ) -> &'a ComputedStyle {
     let mut cur = tree.get(box_id).and_then(|n| n.parent);
+    if tree.is_on_top(box_id) {
+        return default_style;
+    }
     while let Some(pid) = cur {
         let Some(pnode) = tree.get(pid) else {
             break;
@@ -740,7 +716,7 @@ pub(super) fn padding_box_rect(
     (x, y, w, h)
 }
 
-fn finite_or_zero(v: f32) -> f32 {
+pub(super) fn finite_or_zero(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 

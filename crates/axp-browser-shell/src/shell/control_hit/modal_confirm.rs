@@ -25,6 +25,12 @@ pub(crate) fn apply_modal_dialog_confirm(state: &mut ShellState) -> ChromeContro
         Some("delete-profile") => return confirm_delete_profile_dialog(state),
         Some("create-space") => return confirm_create_space_dialog(state, &field_vals),
         Some("edit-space") => return confirm_edit_space_dialog(state, &field_vals),
+        Some("resend-form") => {
+            return state
+                .form_resend
+                .take()
+                .map_or(ChromeControlOutcome::Redraw, ChromeControlOutcome::Command);
+        }
         Some("clear") => return confirm_clear_data_dialog(state, &field_vals),
         Some("save" | "print") => return ChromeControlOutcome::SavePage,
         _ => {}

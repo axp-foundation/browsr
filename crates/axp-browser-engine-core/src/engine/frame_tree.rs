@@ -38,6 +38,8 @@ pub struct FrameTreeNode {
     pub viewport_size: (u32, u32),
     /// Referrer URL filtered through the parent document's referrer policy.
     pub referrer: String,
+    /// `Referrer-Policy` header of the document. Empty when the response has none.
+    pub referrer_policy: String,
     /// `true` when this browsing context is hosted in a separate OS renderer process (OOPIF).
     pub remote_process: bool,
     /// `true` once the host reported that this remote document loaded.
@@ -62,12 +64,19 @@ pub struct FrameTreeSnapshot {
 /// Engine-owned tree of frames for a single top-level page, independent of any JS `Vm`.
 #[derive(Debug, Clone)]
 pub struct EngineFrameTree {
-    root_frame_id: u64,
-    next_frame_id: u64,
+    pub(super) root_frame_id: u64,
+    pub(super) next_frame_id: u64,
     pub(super) nodes: HashMap<u64, FrameTreeNode>,
     pub(super) by_doc_id: HashMap<Option<u32>, u64>,
-    by_parent_slot: HashMap<(Option<u32>, u32), u64>,
-    next_nested_doc_id: u32,
+    pub(super) by_parent_slot: HashMap<(Option<u32>, u32), u64>,
+    pub(super) next_nested_doc_id: u32,
+    /// Scroll position of the main document, in CSS pixels.
+    pub(crate) page_scroll: (f32, f32),
+    /// Windows in other tabs that belong to this page.
+    pub(super) windows: super::related_windows::RelatedWindows,
+    pub(super) page_focus: super::page_attention::PageFocus,
+    /// Files that the host reads.
+    pub(crate) page_files: super::page_files::PageFiles,
 }
 
 impl Default for EngineFrameTree {
@@ -96,6 +105,7 @@ impl EngineFrameTree {
             closed: false,
             viewport_size: (1280, 720),
             referrer: String::new(),
+            referrer_policy: String::new(),
             remote_process: false,
             remote_loaded: false,
         };
@@ -110,6 +120,10 @@ impl EngineFrameTree {
             by_doc_id,
             by_parent_slot: HashMap::new(),
             next_nested_doc_id: 0,
+            page_scroll: (0.0, 0.0),
+            windows: super::related_windows::RelatedWindows::default(),
+            page_focus: Default::default(),
+            page_files: super::page_files::PageFiles::default(),
         }
     }
 
@@ -157,6 +171,7 @@ impl EngineFrameTree {
             closed: false,
             viewport_size: (300, 150),
             referrer: String::new(),
+            referrer_policy: String::new(),
             remote_process: false,
             remote_loaded: false,
         };
@@ -170,7 +185,7 @@ impl EngineFrameTree {
         (frame_id, doc_id)
     }
 
-    fn insert_child_sorted(&mut self, parent_id: u64, child_id: u64) {
+    pub(super) fn insert_child_sorted(&mut self, parent_id: u64, child_id: u64) {
         if let Some(mut parent_node) = self.nodes.remove(&parent_id) {
             if !parent_node.children.contains(&child_id) {
                 parent_node.children.push(child_id);
@@ -257,212 +272,13 @@ impl EngineFrameTree {
             closed: false,
             viewport_size: (300, 150),
             referrer: String::new(),
+            referrer_policy: String::new(),
             remote_process: false,
             remote_loaded: false,
         };
         self.nodes.insert(frame_id, node);
         self.insert_child_sorted(parent_frame_id, frame_id);
         (frame_id, doc_id)
-    }
-
-    /// Attach or update a remote out-of-process child `<iframe>` in the parent's frame tree.
-    pub(crate) fn attach_remote_child_frame(
-        &mut self,
-        parent_frame_id: u64,
-        child_frame_id: u64,
-        iframe_slot: u32,
-        name: &str,
-        url: &str,
-        origin: &str,
-    ) {
-        let prev = self.nodes.get(&child_frame_id);
-        let next_epoch = prev.map_or(1, |n| n.epoch.wrapping_add(1));
-        let node = FrameTreeNode {
-            frame_id: child_frame_id,
-            doc_id: None,
-            parent: Some(parent_frame_id),
-            iframe_slot: Some(iframe_slot),
-            children: Vec::new(),
-            name: name.to_owned(),
-            url: url.to_owned(),
-            origin: origin.to_owned(),
-            opaque_origin: origin == "null",
-            allow_scripts: true,
-            epoch: next_epoch,
-            closed: false,
-            viewport_size: (300, 150),
-            referrer: String::new(),
-            remote_process: true,
-            remote_loaded: false,
-        };
-        self.nodes.insert(child_frame_id, node);
-        self.by_parent_slot
-            .insert((None, iframe_slot), child_frame_id);
-        self.insert_child_sorted(parent_frame_id, child_frame_id);
-    }
-
-    /// Build a frame tree for a child site renderer process hosting an OOPIF document.
-    #[must_use]
-    pub(crate) fn new_remote_child(
-        child_frame_id: u64,
-        parent_frame_id: u64,
-        top_frame_id: u64,
-        parent_length: u32,
-        url: &str,
-        viewport_size: (u32, u32),
-        referrer: &str,
-    ) -> Self {
-        let origin = origin_from_url_str((!url.is_empty()).then_some(url));
-        let mut nodes = HashMap::new();
-        let mut by_doc_id = HashMap::new();
-        let top_children = if top_frame_id != parent_frame_id {
-            vec![parent_frame_id]
-        } else {
-            Vec::new()
-        };
-        let mut parent_children = Vec::with_capacity(parent_length.max(1) as usize);
-        parent_children.push(child_frame_id);
-        for idx in 1..parent_length {
-            let sibling_id = u64::MAX - u64::from(idx);
-            if sibling_id != child_frame_id
-                && sibling_id != parent_frame_id
-                && sibling_id != top_frame_id
-            {
-                parent_children.push(sibling_id);
-                nodes.insert(
-                    sibling_id,
-                    Self::remote_placeholder_node(
-                        sibling_id,
-                        Some(parent_frame_id),
-                        Vec::new(),
-                        (300, 150),
-                    ),
-                );
-            }
-        }
-        nodes.insert(
-            parent_frame_id,
-            Self::remote_placeholder_node(
-                parent_frame_id,
-                (top_frame_id != parent_frame_id).then_some(top_frame_id),
-                parent_children,
-                (1280, 720),
-            ),
-        );
-        if top_frame_id != parent_frame_id {
-            nodes.insert(
-                top_frame_id,
-                Self::remote_placeholder_node(top_frame_id, None, top_children, (1280, 720)),
-            );
-        }
-        nodes.insert(
-            child_frame_id,
-            FrameTreeNode {
-                frame_id: child_frame_id,
-                doc_id: None,
-                parent: Some(parent_frame_id),
-                iframe_slot: None,
-                children: Vec::new(),
-                name: String::new(),
-                url: url.to_owned(),
-                origin,
-                opaque_origin: false,
-                allow_scripts: true,
-                epoch: 1,
-                closed: false,
-                viewport_size: (viewport_size.0.max(1), viewport_size.1.max(1)),
-                referrer: referrer.to_owned(),
-                remote_process: false,
-                remote_loaded: false,
-            },
-        );
-        by_doc_id.insert(None, child_frame_id);
-        Self {
-            root_frame_id: top_frame_id,
-            next_frame_id: child_frame_id.wrapping_add(1),
-            nodes,
-            by_doc_id,
-            by_parent_slot: HashMap::new(),
-            next_nested_doc_id: 0,
-        }
-    }
-
-    fn remote_placeholder_node(
-        frame_id: u64,
-        parent: Option<u64>,
-        children: Vec<u64>,
-        viewport_size: (u32, u32),
-    ) -> FrameTreeNode {
-        FrameTreeNode {
-            frame_id,
-            doc_id: None,
-            parent,
-            iframe_slot: None,
-            children,
-            name: String::new(),
-            url: String::new(),
-            origin: "null".to_owned(),
-            opaque_origin: true,
-            allow_scripts: false,
-            epoch: 1,
-            closed: false,
-            viewport_size,
-            referrer: String::new(),
-            remote_process: true,
-            remote_loaded: false,
-        }
-    }
-
-    /// Update the placeholder sibling count reported for `parent.length` in a remote child process.
-    pub(crate) fn set_remote_parent_length(&mut self, child_frame_id: u64, parent_length: u32) {
-        let Some(parent_id) = self.nodes.get(&child_frame_id).and_then(|n| n.parent) else {
-            return;
-        };
-        let Some(mut parent) = self.nodes.remove(&parent_id) else {
-            return;
-        };
-        parent.children.retain(|&cid| cid == child_frame_id);
-        if !parent.children.contains(&child_frame_id) {
-            parent.children.push(child_frame_id);
-        }
-        for idx in 1..parent_length {
-            let sibling_id = u64::MAX - u64::from(idx);
-            if sibling_id != child_frame_id && sibling_id != parent_id {
-                parent.children.push(sibling_id);
-                self.nodes.entry(sibling_id).or_insert_with(|| {
-                    Self::remote_placeholder_node(
-                        sibling_id,
-                        Some(parent_id),
-                        Vec::new(),
-                        (300, 150),
-                    )
-                });
-            }
-        }
-        self.nodes.insert(parent_id, parent);
-    }
-
-    /// Return `true` when `frame_id` represents a remote OOPIF browsing context.
-    #[must_use]
-    pub fn is_remote_frame(&self, frame_id: u64) -> bool {
-        self.nodes.get(&frame_id).is_some_and(|n| n.remote_process)
-    }
-
-    /// Return `(child_frame_id, iframe_slot)` pairs for all remote children of `parent_frame_id`.
-    #[must_use]
-    pub fn remote_children_of(&self, parent_frame_id: u64) -> Vec<(u64, u32)> {
-        self.nodes
-            .get(&parent_frame_id)
-            .map(|p| {
-                p.children
-                    .iter()
-                    .filter_map(|&cid| {
-                        let node = self.nodes.get(&cid)?;
-                        (node.remote_process && !node.closed).then_some((cid, node.iframe_slot?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// Return the local `frame_id` currently hosted as `by_doc_id[None]`.
@@ -472,13 +288,6 @@ impl EngineFrameTree {
             .get(&None)
             .copied()
             .unwrap_or(self.root_frame_id)
-    }
-
-    /// Return the `frame_id` attached at `(None, iframe_slot)` if it is remote.
-    #[must_use]
-    pub fn remote_child_for_slot(&self, iframe_slot: u32) -> Option<u64> {
-        let fid = self.by_parent_slot.get(&(None, iframe_slot))?;
-        self.nodes.get(fid)?.remote_process.then_some(*fid)
     }
 
     /// Look up `(parent_doc_id, iframe_slot)` for a previously attached child `doc_id`.
@@ -560,6 +369,10 @@ impl EngineFrameTree {
             by_doc_id,
             by_parent_slot,
             next_nested_doc_id: self.next_nested_doc_id,
+            page_scroll: (0.0, 0.0),
+            windows: self.windows.clone(),
+            page_focus: self.focus_for_agent(),
+            page_files: self.page_files.clone(),
         }
     }
 
@@ -677,6 +490,20 @@ impl EngineFrameTree {
             node.referrer.clear();
             node.referrer.push_str(referrer);
         }
+    }
+
+    /// Record how the document of `frame_id` was requested.
+    pub(super) fn set_document_source(
+        &mut self,
+        frame_id: u64,
+        source: axp_browser_ipc::WireDocumentSource,
+    ) {
+        if let Some(node) = self.nodes.get_mut(&frame_id) {
+            node.referrer = source.referrer;
+            node.referrer_policy = source.referrer_policy;
+        }
+        self.set_attention(source.window.attention);
+        self.set_window_context(source.window);
     }
 
     /// Return the referrer string for `frame_id`, or `""` when unknown.

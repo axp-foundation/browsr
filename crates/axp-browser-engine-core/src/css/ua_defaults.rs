@@ -6,23 +6,8 @@ use crate::text_shaping::TextDirection;
 use super::border_props::{BorderSide, BorderSideStyle, BorderSides};
 use super::parser::parse_size;
 use super::text_props::{TextAlign, TextDecoration, TextDecorationLine};
-use super::types::{
-    BoxEdges, Color, ComputedStyle, Display, Length, MarginAuto, Overflow, Position, WhiteSpace,
-};
+use super::types::{BoxEdges, Color, ComputedStyle, Display, Length, Overflow, WhiteSpace};
 use super::units::LengthContext;
-
-const CANVAS: Color = Color {
-    r: 255,
-    g: 255,
-    b: 255,
-    a: 255,
-};
-const CANVAS_TEXT: Color = Color {
-    r: 0,
-    g: 0,
-    b: 0,
-    a: 255,
-};
 
 const LINK_COLOR: Color = Color {
     r: 0,
@@ -61,6 +46,13 @@ const CONTROL_BG: Color = Color {
     b: 255,
     a: 255,
 };
+const CONTROL_COLOR: Color = Color {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+
 const DISABLED_CONTROL_COLOR: Color = Color {
     r: 16,
     g: 16,
@@ -228,7 +220,7 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
         }
         "slot" => Display::Contents,
         "dialog" => {
-            if slot.attr("open").is_some() {
+            if slot.attr("open").is_some() || slot.popover_open {
                 Display::Block
             } else {
                 Display::None
@@ -244,6 +236,11 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
         | "button" | "textarea" | "select" | "img" | "svg" | "video" | "canvas" => Display::Inline,
         _ => Display::Block,
     }
+}
+
+/// Return whether `tag` is a form control, which does not take the text style around it.
+pub(super) fn is_form_control(tag: &str) -> bool {
+    matches!(tag, "button" | "input" | "select" | "textarea")
 }
 
 fn resolve_font_size(tag: &str, parent_font_size: f32) -> f32 {
@@ -266,6 +263,7 @@ fn resolve_font_family(tag: &str, parent_family: &Option<String>) -> Option<Stri
         "code" | "kbd" | "samp" | "tt" | "pre" | "xmp" | "plaintext" | "listing" | "textarea" => {
             Some("monospace".to_owned())
         }
+        "button" | "input" | "select" => Some("Arial".to_owned()),
         _ => parent_family.clone(),
     }
 }
@@ -382,18 +380,8 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
         "dialog" if slot.attr("open").is_some() => UaBoxDefaults {
             padding: edges(font_size, font_size, font_size, font_size),
             border_width: 3.0,
-            background: Some(CANVAS),
             ..UaBoxDefaults::ZERO
         },
-        _ if slot.attr("popover").is_some() && slot.popover_open => {
-            let pad = 0.25 * font_size;
-            UaBoxDefaults {
-                padding: edges(pad, pad, pad, pad),
-                border_width: 3.0,
-                background: Some(CANVAS),
-                ..UaBoxDefaults::ZERO
-            }
-        }
         "button" => UaBoxDefaults {
             padding: edges(1.0, 6.0, 1.0, 6.0),
             border_width: 1.0,
@@ -449,21 +437,20 @@ fn resolve_ua_color_and_decoration(tag: &str, slot: &NodeSlot) -> (TextDecoratio
         TextDecoration::default()
     };
     let is_disabled_button = tag == "button" && slot.attr("disabled").is_some();
-    let is_dialog_open = tag == "dialog" && slot.attr("open").is_some();
-    let is_popover_open = slot.attr("popover").is_some() && slot.popover_open;
+    let is_control = is_form_control(tag);
     let color = if is_link {
         Some(LINK_COLOR)
     } else if is_disabled_button {
         Some(DISABLED_CONTROL_COLOR)
-    } else if is_dialog_open || is_popover_open {
-        Some(CANVAS_TEXT)
+    } else if is_control {
+        Some(CONTROL_COLOR)
     } else {
         None
     };
     (text_decoration, color)
 }
 
-fn apply_ua_element_overrides(tag: &str, slot: &NodeSlot, style: &mut ComputedStyle) {
+fn apply_ua_element_overrides(tag: &str, style: &mut ComputedStyle) {
     let font_size = style.font_size;
     match tag {
         "hr" => {
@@ -487,61 +474,16 @@ fn apply_ua_element_overrides(tag: &str, slot: &NodeSlot, style: &mut ComputedSt
             });
             style.min_width = Length::MinContent;
         }
+        "textarea" => {
+            style.overflow_x = Overflow::Auto;
+            style.overflow_y = Overflow::Auto;
+        }
         "meter" | "progress" => {
             style.display = Display::Inline;
             style.display_computed = Some("inline-block".into());
             style.vertical_align = crate::css::VerticalAlign::Px(-0.2 * font_size);
         }
-        "dialog" if slot.attr("open").is_some() => {
-            style.position = Position::Absolute;
-            style.left = Length::Px(0.0);
-            style.right = Length::Px(0.0);
-            style.width = Length::FitContent(None);
-            style.height = Length::FitContent(None);
-            style.margin_auto = MarginAuto {
-                top: true,
-                right: true,
-                bottom: true,
-                left: true,
-            };
-            style.margin_lengths = [Length::Auto; 4];
-            if slot.dialog_modal {
-                let inset_calc = Length::Calc {
-                    px: -(6.0 + 2.0 * font_size),
-                    pct: 100.0,
-                };
-                style.position = Position::Fixed;
-                style.top = Length::Px(0.0);
-                style.bottom = Length::Px(0.0);
-                style.max_width = inset_calc;
-                style.max_height = inset_calc;
-                style.overflow_x = Overflow::Auto;
-                style.overflow_y = Overflow::Auto;
-            }
-        }
         _ => {}
-    }
-    if slot.attr("popover").is_some() && slot.popover_open {
-        style.position = Position::Fixed;
-        style.left = Length::Px(0.0);
-        style.right = Length::Px(0.0);
-        style.top = Length::Px(0.0);
-        style.bottom = Length::Px(0.0);
-        style.width = Length::FitContent(None);
-        style.height = Length::FitContent(None);
-        style.margin_auto = MarginAuto {
-            top: true,
-            right: true,
-            bottom: true,
-            left: true,
-        };
-        style.margin_lengths = [Length::Auto; 4];
-        style.overflow_x = Overflow::Auto;
-        style.overflow_y = Overflow::Auto;
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert("overlay".to_owned(), "auto".to_owned());
     }
 }
 
@@ -557,10 +499,12 @@ pub(super) fn ua_default_style(
     let white_space = resolve_white_space(tag, parent_style.white_space);
     let font_weight = match tag {
         "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => 700,
+        _ if is_form_control(tag) => 400,
         _ => parent_style.font_weight,
     };
     let font_italic = match tag {
         "i" | "em" | "cite" | "var" | "dfn" | "address" => true,
+        _ if is_form_control(tag) => false,
         _ => parent_style.font_italic,
     };
     let (text_decoration, color) = resolve_ua_color_and_decoration(tag, slot);
@@ -634,7 +578,7 @@ pub(super) fn ua_default_style(
         border_box_sizing: is_border_box_by_default(tag, slot),
         ..ComputedStyle::default()
     };
-    apply_ua_element_overrides(tag, slot, &mut style);
+    apply_ua_element_overrides(tag, &mut style);
     (style, direction_set)
 }
 
@@ -663,13 +607,13 @@ mod tests {
             checked: None,
             disabled: false,
             popover_open: false,
-            dialog_modal: false,
             dirty_checked: None,
             dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
             natural_size: None,
             script_already_started: false,
+            same_attr: None,
         }
     }
 
@@ -909,88 +853,6 @@ mod tests {
                 .display,
             Display::Block
         );
-    }
-
-    #[test]
-    fn dialog_and_popover_ua_defaults() {
-        let non_modal = ua_style("dialog", &[("open", "")]);
-        assert_eq!(non_modal.display, Display::Block);
-        assert_eq!(non_modal.position, Position::Absolute);
-        assert_eq!(non_modal.left, Length::Px(0.0));
-        assert_eq!(non_modal.right, Length::Px(0.0));
-        assert_eq!(non_modal.width, Length::FitContent(None));
-        assert_eq!(non_modal.height, Length::FitContent(None));
-        assert_eq!(
-            non_modal.margin_auto,
-            MarginAuto {
-                top: true,
-                right: true,
-                bottom: true,
-                left: true,
-            }
-        );
-        assert_close(non_modal.border_width, 3.0);
-        assert_eq!(non_modal.border_sides.top.style, BorderSideStyle::Solid);
-        assert_eq!(non_modal.padding, edges(16.0, 16.0, 16.0, 16.0));
-        assert_eq!(non_modal.background, Some(CANVAS));
-        assert_eq!(non_modal.color, Some(CANVAS_TEXT));
-
-        let mut modal_slot = make_slot("dialog", &[("open", "")]);
-        modal_slot.dialog_modal = true;
-        let modal = ua_default_style("dialog", &modal_slot, &ComputedStyle::default(), false).0;
-        assert_eq!(modal.position, Position::Fixed);
-        assert_eq!(modal.top, Length::Px(0.0));
-        assert_eq!(modal.bottom, Length::Px(0.0));
-        assert_eq!(
-            modal.max_width,
-            Length::Calc {
-                px: -38.0,
-                pct: 100.0
-            }
-        );
-        assert_eq!(
-            modal.max_height,
-            Length::Calc {
-                px: -38.0,
-                pct: 100.0
-            }
-        );
-        assert_eq!(modal.overflow_x, Overflow::Auto);
-        assert_eq!(modal.overflow_y, Overflow::Auto);
-    }
-
-    #[test]
-    fn popover_ua_defaults() {
-        let closed_popover = ua_style("div", &[("popover", "")]);
-        assert_eq!(closed_popover.display, Display::None);
-
-        let mut open_popover_slot = make_slot("div", &[("popover", "")]);
-        open_popover_slot.popover_open = true;
-        let pop = ua_default_style("div", &open_popover_slot, &ComputedStyle::default(), false).0;
-        assert_eq!(pop.display, Display::Block);
-        assert_eq!(pop.position, Position::Fixed);
-        assert_eq!(pop.left, Length::Px(0.0));
-        assert_eq!(pop.right, Length::Px(0.0));
-        assert_eq!(pop.top, Length::Px(0.0));
-        assert_eq!(pop.bottom, Length::Px(0.0));
-        assert_eq!(pop.width, Length::FitContent(None));
-        assert_eq!(pop.height, Length::FitContent(None));
-        assert_eq!(
-            pop.margin_auto,
-            MarginAuto {
-                top: true,
-                right: true,
-                bottom: true,
-                left: true,
-            }
-        );
-        assert_close(pop.border_width, 3.0);
-        assert_eq!(pop.border_sides.top.style, BorderSideStyle::Solid);
-        assert_eq!(pop.padding, edges(4.0, 4.0, 4.0, 4.0));
-        assert_eq!(pop.overflow_x, Overflow::Auto);
-        assert_eq!(pop.overflow_y, Overflow::Auto);
-        assert_eq!(pop.background, Some(CANVAS));
-        assert_eq!(pop.color, Some(CANVAS_TEXT));
     }
 
     #[test]

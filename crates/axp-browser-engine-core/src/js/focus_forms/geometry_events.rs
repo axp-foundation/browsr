@@ -511,6 +511,7 @@ fn install_dom_matrix(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
 fn event_ctor_with_field(
     vm: &mut Vm,
     args: &[JsValue],
+    interface: &str,
     field: &str,
     default_null: bool,
 ) -> EcmaResult<JsValue> {
@@ -539,6 +540,8 @@ fn event_ctor_with_field(
         )
     };
     let ev = build_event_object(vm, &ev_type, bubbles, cancelable, None, js_null())?;
+    crate::js::event_ctors::mark_untrusted(vm, ev)?;
+    crate::js::idl_core_ctors::set_instance_proto(vm, ev, interface);
     let val = if field_val.is_undefined() && !default_null {
         js_str(vm, "")?
     } else if field_val.is_undefined() {
@@ -555,10 +558,10 @@ type EventCtorFn = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
 fn install_editing_events(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let specs: [(&str, EventCtorFn); 2] = [
         ("ClipboardEvent", |vm, _, a| {
-            event_ctor_with_field(vm, a, "clipboardData", true)
+            event_ctor_with_field(vm, a, "ClipboardEvent", "clipboardData", true)
         }),
         ("CompositionEvent", |vm, _, a| {
-            event_ctor_with_field(vm, a, "data", false)
+            event_ctor_with_field(vm, a, "CompositionEvent", "data", false)
         }),
     ];
     for (name, ctor_fn) in specs {

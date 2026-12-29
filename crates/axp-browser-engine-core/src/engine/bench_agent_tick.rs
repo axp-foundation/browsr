@@ -7,7 +7,7 @@ use crate::js::JsLimits;
 use super::bench_subresources::{
     record_turn_subresource_hints, restore_turn_state, take_turn_state,
 };
-use super::frame_state::{FetchCacheMap, FrameState, apply_turn_side_effects};
+use super::frame_state::{FetchCacheMap, FrameState, apply_turn_side_effects, queue_turn_messages};
 use std::collections::HashMap;
 
 pub(super) type TopAgentTickResult = (
@@ -29,7 +29,7 @@ pub(super) fn run_top_agent_tick(
     local_storage_by_origin: &mut HashMap<(String, String), HashMap<String, String>>,
 ) -> TopAgentTickResult {
     if frame.js_actor.is_none() && crate::js::child_needs_media_realm(&frame.child_frames) {
-        frame.js_actor = Some(crate::js::JsRealmActor::new(frame.document_epoch));
+        super::frame_state_scripts::start_page_actor(frame);
     }
     let rt_events = super::media_frames::take_page_events(frame);
     super::media_frames::follow_video_visibility(frame);
@@ -84,8 +84,6 @@ pub(super) fn finish_turn_outcome(
     max_hints: usize,
 ) {
     apply_turn_side_effects(frame, outcome);
-    frame
-        .queued_agent_messages
-        .extend(outcome.outbound_agent_messages.iter().cloned());
+    queue_turn_messages(frame, outcome);
     record_turn_subresource_hints(frame, outcome, max_hints);
 }

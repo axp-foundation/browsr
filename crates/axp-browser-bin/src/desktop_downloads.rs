@@ -7,38 +7,16 @@ use axp_browser_host::{
     DownloadManager, ProfileContext, ProfileKind, ProfileRegistry, RELEASE_PUBLIC_KEYS,
     ReceiptLedger, UpdateClient, UpdateClientConfig,
 };
-use axp_browser_net::{
-    IpFilterPolicy, NetworkClient, NetworkClientConfig, NetworkRequest, TransferBroker,
-    TransferLimits,
-};
+use axp_browser_net::{TransferBroker, TransferLimits};
 use axp_browser_proto::{BrowserSettings, HostEvent, ShellControlCommand};
 use tokio::sync::{Mutex, mpsc};
 
 use crate::profile_storage::ProfileStorageLayout;
 
-/// Cloneable handle for running download-interception HEAD probes on background tasks.
-#[derive(Clone)]
-pub(crate) struct DesktopDownloadProbe {
-    pub(crate) manager: Arc<Mutex<DownloadManager>>,
-    pub(crate) client: Arc<NetworkClient>,
-}
-
-impl DesktopDownloads {
-    /// Clone the sendable handles needed for background download-interception probes.
-    pub(crate) fn probe_handle(&self) -> DesktopDownloadProbe {
-        DesktopDownloadProbe {
-            manager: Arc::clone(&self.manager),
-            client: Arc::clone(&self.client),
-        }
-    }
-}
-
 /// Active host-backed download manager handle and outbound host-event stream for a desktop session.
 pub struct DesktopDownloads {
     /// Authoritative host download manager handling lifecycle commands.
     pub manager: Arc<Mutex<DownloadManager>>,
-    /// Network client used for lightweight HEAD download-interception probes.
-    pub client: Arc<NetworkClient>,
     /// Outbound [`HostEvent`] sender cloned for background subsystems (e.g. updater, crashes).
     pub event_tx: mpsc::Sender<HostEvent>,
     /// Outbound [`HostEvent`] stream forwarded to the viewer.
@@ -109,37 +87,13 @@ pub(crate) fn open_desktop_profile_registry(
 #[cfg(test)]
 pub(crate) fn create_host_backed_downloads(
     manager: Arc<Mutex<DownloadManager>>,
-    allow_loopback: bool,
-) -> Result<DesktopDownloads, String> {
+) -> DesktopDownloads {
     let (event_tx, event_rx) = mpsc::channel(64);
-    create_host_backed_downloads_with_events(manager, allow_loopback, event_tx, event_rx)
-}
-
-/// Construct a [`DesktopDownloads`] handle using a caller-supplied [`HostEvent`] channel pair.
-pub(crate) fn create_host_backed_downloads_with_events(
-    manager: Arc<Mutex<DownloadManager>>,
-    allow_loopback: bool,
-    event_tx: mpsc::Sender<HostEvent>,
-    event_rx: mpsc::Receiver<HostEvent>,
-) -> Result<DesktopDownloads, String> {
-    let net_config = NetworkClientConfig {
-        ip_policy: if allow_loopback {
-            IpFilterPolicy::AllowLoopback
-        } else {
-            IpFilterPolicy::PublicOnly
-        },
-        ..NetworkClientConfig::default()
-    };
-    let client = Arc::new(
-        NetworkClient::new(net_config)
-            .map_err(|err| format!("download network client init failed: {err}"))?,
-    );
-    Ok(DesktopDownloads {
+    DesktopDownloads {
         manager,
-        client,
         event_tx,
         event_rx,
-    })
+    }
 }
 
 /// Dispatch download lifecycle [`ShellControlCommand`] variants to `manager`.
@@ -156,6 +110,7 @@ pub(crate) async fn handle_download_control(
             | ShellControlCommand::ResumeDownload { .. }
             | ShellControlCommand::CancelDownload { .. }
             | ShellControlCommand::RetryDownload { .. }
+            | ShellControlCommand::PlaceDownload { .. }
             | ShellControlCommand::ClearDownloads
             | ShellControlCommand::OpenDownloadFolder { .. }
     ) {
@@ -171,6 +126,14 @@ pub(crate) async fn handle_download_control(
         ShellControlCommand::ResumeDownload { id } => guard.resume(*id).await,
         ShellControlCommand::CancelDownload { id } => guard.cancel(*id).await,
         ShellControlCommand::RetryDownload { id } => guard.retry(*id).await,
+        ShellControlCommand::PlaceDownload { id, path } => {
+            let placed = guard.place(*id, path.into()).await;
+            if placed.is_err() {
+                // The person sees a canceled download, not one that waits forever.
+                let _ = guard.cancel(*id).await;
+            }
+            placed
+        }
         ShellControlCommand::ClearDownloads => guard.clear_finished().await,
         _ => return false,
     };
@@ -263,32 +226,6 @@ fn apply_staged_update_sync(updates_dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Intercept a navigation response whose headers indicate a file download rather than inline
-/// rendering, starting it on `downloads.manager` and returning the assigned download ID.
-pub async fn maybe_intercept_navigation_download(
-    downloads: &DesktopDownloads,
-    url: &str,
-    content_disposition: Option<&str>,
-    content_type: Option<&str>,
-) -> Option<u64> {
-    if !axp_browser_net::should_trigger_download(content_disposition, content_type) {
-        return None;
-    }
-    let res = downloads
-        .manager
-        .lock()
-        .await
-        .start_download(url, None)
-        .await;
-    match res {
-        Ok(id) => Some(id),
-        Err(err) => {
-            eprintln!("axp-browser desktop: navigation download start({url}) failed: {err}");
-            None
-        }
-    }
-}
-
 fn parse_hex_key_32(hex: &str) -> Option<[u8; 32]> {
     let hex = hex.trim();
     if hex.len() != 64 {
@@ -355,55 +292,6 @@ pub(crate) fn spawn_desktop_update_checker(
     }))
 }
 
-/// Probe an `http://` or `https://` navigation URL with a lightweight `HEAD` request and start a
-/// download if the response headers indicate an attachment or non-renderable file.
-pub(crate) async fn check_http_download_intercept_probe(
-    probe: &DesktopDownloadProbe,
-    url: &str,
-) -> Option<u64> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return None;
-    }
-    let req = NetworkRequest::head(url);
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(2), probe.client.send(req))
-        .await
-        .ok()?
-        .ok()?;
-    if !(200..300).contains(&resp.status) {
-        return None;
-    }
-    let content_disposition = resp
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-disposition"))
-        .map(|(_, v)| v.as_str());
-    let content_type = resp
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .map(|(_, v)| v.as_str());
-    if !axp_browser_net::should_trigger_download(content_disposition, content_type) {
-        return None;
-    }
-    match probe.manager.lock().await.start_download(url, None).await {
-        Ok(id) => Some(id),
-        Err(err) => {
-            eprintln!("axp-browser desktop: navigation download start({url}) failed: {err}");
-            None
-        }
-    }
-}
-
-/// Probe an `http://` or `https://` navigation URL with a lightweight `HEAD` request and start a
-/// download if the response headers indicate an attachment or non-renderable file.
-#[cfg(test)]
-pub(crate) async fn check_http_download_intercept(
-    downloads: &DesktopDownloads,
-    url: &str,
-) -> Option<u64> {
-    check_http_download_intercept_probe(&downloads.probe_handle(), url).await
-}
-
 fn open_desktop_cookie_and_storage(
     layout: &ProfileStorageLayout,
     profile_id: &str,
@@ -466,110 +354,9 @@ pub(crate) fn build_desktop_options(
         state_dir: profile_dir.map(|dir| dir.join("axp-state")),
         default_profile_id: profile_id.to_owned(),
         allow_loopback_downloads: allow_loopback,
+        download_dir: Some(axp_browser_host::resolve_default_download_dir(None)),
         chrome_frame_renderer: Some(crate::shell_chrome_renderer::shell_chrome_frame_renderer()),
         download_event_tx: Some(event_tx.clone()),
         ..axp_browser_host::BrowserServerOptions::default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    async fn spawn_head_server_status(status: &'static str, headers: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf).await;
-                let resp = format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n");
-                let _ = stream.write_all(resp.as_bytes()).await;
-            }
-        });
-        format!("http://{addr}/sample.bin")
-    }
-
-    async fn spawn_head_server(headers: &'static str) -> String {
-        spawn_head_server_status("200 OK", headers).await
-    }
-
-    fn test_downloads(dir: &Path) -> DesktopDownloads {
-        let store = axp_browser_host::DownloadStore::in_memory().expect("store");
-        let client = Arc::new(
-            NetworkClient::new(NetworkClientConfig {
-                ip_policy: IpFilterPolicy::AllowLoopback,
-                ..NetworkClientConfig::default()
-            })
-            .expect("client"),
-        );
-        let (event_tx, event_rx) = mpsc::channel(16);
-        let config = axp_browser_host::DownloadManagerConfig {
-            download_dir: dir.to_path_buf(),
-            ..axp_browser_host::DownloadManagerConfig::default()
-        };
-        let manager = Arc::new(Mutex::new(DownloadManager::new(
-            config,
-            store,
-            Arc::clone(&client),
-            event_tx.clone(),
-        )));
-        DesktopDownloads {
-            manager,
-            client,
-            event_tx,
-            event_rx,
-        }
-    }
-
-    #[tokio::test]
-    async fn head_intercepts_attachment_and_skips_html() {
-        let dir =
-            std::env::temp_dir().join(format!("axp-desktop-downloads-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let dl = test_downloads(&dir);
-
-        let html_url = spawn_head_server("Content-Type: text/html; charset=utf-8\r\n").await;
-        assert_eq!(check_http_download_intercept(&dl, &html_url).await, None);
-
-        let bin_url = spawn_head_server(
-            "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"sample.bin\"\r\nContent-Length: 0\r\n",
-        )
-        .await;
-        let id = check_http_download_intercept(&dl, &bin_url).await;
-        assert!(id.is_some(), "expected attachment HEAD to start download");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn head_skips_non_2xx_error_responses() {
-        let dir =
-            std::env::temp_dir().join(format!("axp-desktop-dl-err-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let dl = test_downloads(&dir);
-
-        let not_found = spawn_head_server_status(
-            "404 Not Found",
-            "Content-Type: application/octet-stream\r\n",
-        )
-        .await;
-        assert_eq!(check_http_download_intercept(&dl, &not_found).await, None);
-
-        let server_err = spawn_head_server_status(
-            "500 Internal Server Error",
-            "Content-Type: application/octet-stream\r\n",
-        )
-        .await;
-        assert_eq!(check_http_download_intercept(&dl, &server_err).await, None);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,6 +13,7 @@ use crate::adapter::{EngineAdapter as _, NavigatedState};
 use crate::error::HostError;
 use crate::multi_process_adapter::{FrameRoute, MultiProcessEngine, site_key_for_url};
 use crate::process_pool::{ProcessSlotId, SiteInstanceKey};
+use crate::socket_adapter::FetchedDocument;
 use crate::spawn::ChildExitStatus;
 use crate::supervisor::SupervisedRenderer;
 
@@ -35,34 +36,30 @@ pub struct RendererCrash {
 }
 
 impl MultiProcessEngine {
-    /// Open `url` in a new root frame.
+    /// Open `request` in a new root frame.
+    ///
+    /// Returns `Ok(None)` when `cancel` becomes `true` during the network fetch.
     pub(crate) async fn open_document(
         &self,
         tab_id: u64,
         profile_id: &str,
-        url: &str,
-    ) -> Result<NavigatedState, HostError> {
+        request: &WireNavigation,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
         let lease = self
-            .resolve_or_spawn_slot(site_key_for_url(profile_id, url)?)
+            .resolve_or_spawn_slot(site_key_for_url(profile_id, &request.url)?)
             .await?;
-        let doc = match lease
-            .renderer
-            .fetch_document(&WireNavigation::get(url), None)
-            .await
-        {
+        let mut doc = match lease.renderer.fetch_document(request, cancel).await {
             Ok(Some(doc)) => doc,
-            Ok(None) => {
+            other => {
                 self.release_lease(lease).await;
-                return Err(HostError::Server(format!("fetch of {url} was cancelled")));
-            }
-            Err(err) => {
-                self.release_lease(lease).await;
-                return Err(err);
+                return other.map(|_| None);
             }
         };
         let lease = self
             .lease_for_final_url(lease, profile_id, &doc.url)
             .await?;
+        self.apply_window_context(tab_id, &mut doc).await;
         let nav = match lease.renderer.commit_document(tab_id, None, doc).await {
             Ok(nav) => nav,
             Err(err) => {
@@ -81,7 +78,16 @@ impl MultiProcessEngine {
             );
             frame_id
         };
-        Ok(NavigatedState { frame_id, ..nav })
+        Ok(Some(NavigatedState { frame_id, ..nav }))
+    }
+
+    /// Tell `doc` which window opened its tab, unless an opener policy cuts the link.
+    async fn apply_window_context(&self, tab_id: u64, doc: &mut FetchedDocument) {
+        let mut state = self.state.lock().await;
+        doc.headers.source.window =
+            state
+                .windows
+                .commit(tab_id, &doc.url, &doc.headers.opener_policy);
     }
 
     /// Load `request` in `frame_id`, moving it to another process when the origin changes.
@@ -110,7 +116,7 @@ impl MultiProcessEngine {
             .as_ref()
             .map_or(&route.renderer, |lease| &lease.renderer);
         let fetched = fetcher.fetch_document(request, cancel).await;
-        let doc = match fetched {
+        let mut doc = match fetched {
             Ok(Some(doc)) => doc,
             other => {
                 if let Some(lease) = fetch_lease {
@@ -130,6 +136,7 @@ impl MultiProcessEngine {
             }
         };
 
+        self.apply_window_context(tab_id, &mut doc).await;
         if Arc::ptr_eq(&lease.renderer, &route.renderer) {
             let nav = lease
                 .renderer

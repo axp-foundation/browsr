@@ -3,8 +3,13 @@
 mod alignment;
 mod anim_eval;
 mod anim_eval_css;
+mod anim_eval_filter;
 mod anim_eval_props;
 mod anim_eval_transitions;
+mod anim_store;
+#[cfg(test)]
+mod anim_test_support;
+mod animation_layers;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -31,7 +36,10 @@ mod color_value_parse;
 mod container_style;
 mod counters;
 mod custom_props;
+mod declaration_split;
 mod display_parse;
+mod easing_linear;
+mod effect_timing;
 mod expand;
 mod filter_canon;
 mod flex_grid;
@@ -55,6 +63,7 @@ mod longhands;
 mod mask_shorthand;
 mod nesting;
 pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
+pub(crate) use user_state::{FOCUS_RING_COLOR, needs_full_restyle};
 mod parser;
 mod parser_edges;
 mod parser_props;
@@ -70,6 +79,7 @@ mod pseudo_cascade;
 mod pseudo_props;
 mod rare_style;
 mod rule_index;
+mod scroll_bar_style;
 mod selector;
 mod selector_match;
 mod selector_pseudo;
@@ -81,6 +91,10 @@ mod single_style;
 mod style_damage;
 mod style_eq;
 pub(crate) use style_eq::style_eq_bits;
+mod running_key;
+mod running_keyframes;
+mod running_transitions;
+mod script_keyframes;
 mod style_map;
 mod style_share;
 mod table_props;
@@ -88,27 +102,28 @@ mod text_props;
 mod token_serialize;
 mod transform_props;
 mod transform_translate;
+mod transition_pass;
 mod transitions;
 mod types;
 mod types_values;
 mod ua_defaults;
+mod ua_dialog;
 mod units;
 mod units_font;
+mod user_state;
 mod values;
 mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
 pub(crate) use anim_eval::ReadOnlyTransitionsGuard;
-pub use anim_eval_css::{
-    ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
-    get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,
+pub(crate) use anim_store::{
+    AnimationNews, AnimationNewsKind, EffectTarget, FrameTime, animation_key, animations_due_ms,
+    block_animations, finish_transition_pass, follow_rendered_boxes, forget_animations,
+    frame_time_ms, kept_document_styles, mark_first_transition_pass, needs_transition_pass,
+    run_animation_frame, set_script_animations_due, set_script_effect,
 };
-pub use anim_eval_transitions::{
-    ActiveTransitionSnapshot, active_transitions_for_dom, active_transitions_for_element,
-    cancel_active_transition, finish_active_transition, get_active_transition_time,
-    set_active_transition_time,
-};
+pub(crate) use animation_layers::animation_property_texts;
 pub use at_rules::{ColorScheme, MediaEnv};
 pub use at_rules_ext::{
     ContainerQuery, ContainerSize, ImportRule, ScopeRule, eval_container_query,
@@ -153,7 +168,9 @@ pub use counters::{
 };
 pub use custom_props::CustomPropScope;
 pub(crate) use custom_props::contains_var_call;
+pub(crate) use declaration_split::split_declarations;
 pub use display_parse::{blockify_display_str, normalize_display_value};
+pub(crate) use effect_timing::EffectTiming;
 pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
 pub use gradient_canon::canonicalize_gradient;
@@ -168,15 +185,14 @@ pub(crate) use imports::{
 };
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::{
-    recompute_styles_incremental_with_damage_detailed,
+    IncrementalRestyleOutcome, recompute_styles_incremental_with_damage_detailed,
     recompute_styles_incremental_with_damage_split,
 };
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
-    KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
-    interpolate_box_shadows, interpolate_color, interpolate_css_value_with_options,
-    interpolate_filters, interpolate_length, interpolate_length_with_viewport, interpolate_number,
-    interpolate_transform_ops,
+    KeyframeComposite, eval_cubic_bezier, eval_steps, eval_timing_function,
+    interpolate_box_shadows, interpolate_color, interpolate_filters, interpolate_length,
+    interpolate_length_with_viewport, interpolate_number, interpolate_transform_ops,
 };
 pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
@@ -196,6 +212,12 @@ pub use pseudo_props::{
     PseudoElementKind, QuotesSpec, format_css_string, format_list_style,
 };
 pub use rare_style::{format_color, format_num, format_px};
+pub use running_key::{
+    RunningAnimation, RunningChange, RunningKind, RunningTime, running_animations,
+    sync_still_animations,
+};
+pub(crate) use script_keyframes::{ScriptKeyframe, ScriptKeyframes};
+pub(crate) use scroll_bar_style::{ScrollBarStyle, ScrollBarStyles};
 pub(crate) use selector::{
     Selector, SelectorList, parse_selector_list_strict, selector_list_matches,
     selector_list_matches_with_scope, selector_list_matches_with_scope_and_state,
@@ -207,7 +229,7 @@ pub(crate) use shorthand_expand::{
     expand_flex_shorthand,
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
-pub(crate) use style_damage::pseudo_styles_box_tree_unchanged;
+pub(crate) use style_damage::{damage_between, pseudo_styles_box_tree_unchanged};
 pub use style_map::StyleMap;
 pub use table_props::{BorderCollapse, CaptionSide, TableLayoutMode};
 #[cfg(test)]
@@ -216,17 +238,17 @@ pub use text_props::{
     FontFeatureSetting, LineHeight, TextAlign, TextDecoration, TextDecorationStyle, TextShadow,
     VerticalAlign, apply_text_transform, chrome_normal_line_height,
 };
+pub(crate) use transform_props::OverscrollBehavior;
 pub use transform_props::{
     Isolation, MixBlendMode, TransformOp, TransformOrigin, TransformStyle, compose_affine,
     compose_matrix3d_with_origin, format_transform_matrix, format_transform_origin,
 };
+pub(crate) use transition_pass::PaintStylesGuard;
 pub use transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, StepPosition, TimingFunction,
-    TransitionBehavior, TransitionSpec, format_animation_direction_list,
-    format_animation_fill_mode_list, format_animation_iteration_count_list,
-    format_animation_name_list, format_animation_play_state_list, format_time_list_ms,
-    format_timing_function_list, format_transition_behavior_list, format_transition_property,
-    format_transition_shorthand, solve_cubic_bezier,
+    TransitionBehavior, TransitionSpec, format_time_list_ms, format_timing_function_list,
+    format_transition_behavior_list, format_transition_property, format_transition_shorthand,
+    solve_cubic_bezier,
 };
 pub use types::{
     AlignKeyword, Alignment, AspectRatio, BaselineSource, BoxEdges, Color, ComputedStyle,

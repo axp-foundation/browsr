@@ -7,15 +7,15 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
-use axp_browser_host::{ActorContext, BrowserServerState, EngineAdapter};
-use axp_browser_ipc::WireNavigation;
+use axp_browser_host::{ActorContext, BrowserServerState, EngineAdapter, cursor_kind};
+use axp_browser_ipc::{WireInputEvent, WireInputFollowUp, WireNavigation};
 use axp_browser_present::ViewerInputEvent;
-use axp_browser_proto::HostEvent;
+use axp_browser_proto::{CursorKind, HostEvent};
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::AbortHandle;
 
 use crate::desktop::DESKTOP_WINDOW_ID;
-use crate::desktop_frame::{PageImage, capture_page_image, viewer_to_wire_input};
+use crate::desktop_frame::{PageImage, capture_page_image, page_menu, viewer_to_wire_input};
 use crate::desktop_settings::PageTitle;
 use crate::desktop_transport::{ViewerInputReader, WindowWriter};
 
@@ -24,6 +24,11 @@ const PAGE_INPUT_CAPACITY: usize = 256;
 
 /// Input events that a page takes before it shows a new image.
 const INPUT_BATCH: usize = 64;
+
+const MIDDLE_BUTTON: u8 = 1;
+
+/// Characters of copied text in one event. Each one takes at most six bytes there.
+const COPY_PART_CHARS: usize = 8 * 1024;
 
 /// Result of page work for the window loop.
 pub(crate) enum PageReport {
@@ -34,6 +39,8 @@ pub(crate) enum PageReport {
         tab_id: u64,
         request: WireNavigation,
     },
+    /// The person pressed a history button of the mouse in the page.
+    Step { tab_id: u64, forward: bool },
     /// The page reported its title.
     Title { tab_id: u64, title: PageTitle },
     /// Work for the window ended with an address to open in a new tab.
@@ -45,6 +52,8 @@ pub(crate) enum PageReport {
 struct Window<A: EngineAdapter + 'static> {
     state: Arc<BrowserServerState<A>>,
     writer: Mutex<(WindowWriter, u64)>,
+    /// Cursor that the window shows over the page.
+    cursor: Mutex<Option<CursorKind>>,
     image: StdMutex<(u32, u32)>,
     devtools_open: AtomicBool,
     reports: mpsc::UnboundedSender<PageReport>,
@@ -81,6 +90,7 @@ impl<A: EngineAdapter + 'static> PageWorkers<A> {
             window: Arc::new(Window {
                 state,
                 writer: Mutex::new((writer, 0)),
+                cursor: Mutex::new(None),
                 image: StdMutex::new(image),
                 devtools_open: AtomicBool::new(false),
                 reports: report_tx,
@@ -115,6 +125,11 @@ impl<A: EngineAdapter + 'static> PageWorkers<A> {
             Some(report) => report,
             None => std::future::pending().await,
         }
+    }
+
+    /// Send `text` to the clipboard of the window.
+    pub(crate) async fn copy_text(&self, text: &str) -> Result<(), String> {
+        self.window.copy_text(text, false).await
     }
 
     /// Send `event` to the window.
@@ -193,9 +208,7 @@ async fn run_page_worker<A: EngineAdapter + 'static>(
         }
         let mut show = false;
         if !events.is_empty() {
-            show = window
-                .send_input(tab_id, join_wheel_events(&mut events))
-                .await;
+            show = window.send_input(tab_id, join_events(&mut events)).await;
         }
         show |= requests.show.swap(false, Ordering::AcqRel);
         if show && let Err(err) = window.show(tab_id).await {
@@ -208,8 +221,8 @@ async fn run_page_worker<A: EngineAdapter + 'static>(
     }
 }
 
-/// Take `events` and join wheel steps that follow each other.
-fn join_wheel_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent> {
+/// Take `events`. Join wheel steps that follow each other, and keep the last of such moves.
+fn join_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent> {
     let mut joined: Vec<ViewerInputEvent> = Vec::with_capacity(events.len());
     for event in events.drain(..) {
         if let ViewerInputEvent::Wheel { dx, dy } = event
@@ -217,6 +230,18 @@ fn join_wheel_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent
         {
             *x += dx;
             *y += dy;
+            continue;
+        }
+        if matches!(event, ViewerInputEvent::PointerMove { .. })
+            && let Some(last @ ViewerInputEvent::PointerMove { .. }) = joined.last_mut()
+        {
+            *last = event;
+            continue;
+        }
+        if matches!(event, ViewerInputEvent::DragStep { .. })
+            && let Some(last @ ViewerInputEvent::DragStep { .. }) = joined.last_mut()
+        {
+            *last = event;
             continue;
         }
         joined.push(event);
@@ -236,6 +261,13 @@ impl<A: EngineAdapter + 'static> Window<A> {
             let Some(event) = viewer_to_wire_input(event) else {
                 continue;
             };
+            let is_middle_click = matches!(
+                event,
+                WireInputEvent::PointerUp {
+                    button: MIDDLE_BUTTON,
+                    ..
+                }
+            );
             let sent = self
                 .state
                 .commands()
@@ -244,6 +276,21 @@ impl<A: EngineAdapter + 'static> Window<A> {
             match sent {
                 Ok(outcome) => {
                     changed |= outcome.applied && outcome.navigation.is_none();
+                    if let Some(text) = outcome.copied_text
+                        && let Err(err) = self.copy_text(&text, false).await
+                    {
+                        eprintln!("axp-browser desktop: send copied text failed: {err}");
+                    }
+                    if let Some(cursor) = outcome.pointer {
+                        self.show_cursor(tab_id, cursor_kind(cursor)).await;
+                    }
+                    // A page gets the selection of another program only by a middle click.
+                    let is_allowed = |follow_up: &WireInputFollowUp| {
+                        is_middle_click || *follow_up != WireInputFollowUp::PasteSelected
+                    };
+                    if let Some(follow_up) = outcome.follow_up.filter(is_allowed) {
+                        self.follow_up(tab_id, follow_up).await;
+                    }
                     if let Some(request) = outcome.navigation {
                         let _ = self.reports.send(PageReport::Navigate { tab_id, request });
                     }
@@ -253,6 +300,81 @@ impl<A: EngineAdapter + 'static> Window<A> {
         }
         let _ = self.reports.send(PageReport::InputDone { tab_id });
         changed
+    }
+
+    /// Tell the window the cursor of the page when it changes.
+    async fn show_cursor(&self, tab_id: u64, cursor: CursorKind) {
+        if !self.is_active(tab_id) {
+            return;
+        }
+        let mut shown = self.cursor.lock().await;
+        if *shown == Some(cursor) {
+            return;
+        }
+        let event = HostEvent::CursorChanged { tab_id, cursor };
+        match self.writer.lock().await.0.send_event(&event).await {
+            Ok(()) => *shown = Some(cursor),
+            Err(err) => eprintln!("axp-browser desktop: send cursor failed: {err}"),
+        }
+    }
+
+    /// Do what the browser does after an input that the page let through.
+    async fn follow_up(&self, tab_id: u64, follow_up: WireInputFollowUp) {
+        let forward = match follow_up {
+            WireInputFollowUp::Menu(target) => {
+                let menu = page_menu(*target);
+                let event = HostEvent::PageMenuRequested { tab_id, menu };
+                let sent = self.writer.lock().await.0.send_event(&event).await;
+                if let Err(err) = sent {
+                    eprintln!("axp-browser desktop: send page menu failed: {err}");
+                }
+                return;
+            }
+            WireInputFollowUp::Selected(text) => {
+                if let Err(err) = self.copy_text(&text, true).await {
+                    eprintln!("axp-browser desktop: send selected text failed: {err}");
+                }
+                return;
+            }
+            WireInputFollowUp::PasteSelected => {
+                let event = HostEvent::SelectionPasteRequested { tab_id };
+                let sent = self.writer.lock().await.0.send_event(&event).await;
+                if let Err(err) = sent {
+                    eprintln!("axp-browser desktop: ask for the selection failed: {err}");
+                }
+                return;
+            }
+            // The host moved the focus already.
+            WireInputFollowUp::TabInto { .. } | WireInputFollowUp::TabOut { .. } => return,
+            WireInputFollowUp::Back => false,
+            WireInputFollowUp::Forward => true,
+        };
+        let _ = self.reports.send(PageReport::Step { tab_id, forward });
+    }
+
+    /// Send `text` to the clipboard of the window, or to its primary selection, in parts that fit
+    /// into one event.
+    async fn copy_text(&self, text: &str, is_selection: bool) -> Result<(), String> {
+        let mut writer = self.writer.lock().await;
+        let mut rest = text;
+        loop {
+            let split = rest
+                .char_indices()
+                .nth(COPY_PART_CHARS)
+                .map_or(rest.len(), |(index, _)| index);
+            let (part, tail) = rest.split_at(split);
+            rest = tail;
+            let event = HostEvent::TextCopied {
+                text: part.to_owned(),
+                is_last: rest.is_empty(),
+                is_selection,
+            };
+            let sent = writer.0.send_event(&event).await;
+            sent.map_err(|err| err.to_string())?;
+            if rest.is_empty() {
+                return Ok(());
+            }
+        }
     }
 
     async fn has_page(&self, tab_id: u64) -> bool {
@@ -332,11 +454,8 @@ impl ViewerInput {
                         return;
                     }
                 };
-                // Pages get no pointer moves yet, and images need no acknowledgement.
-                let unused = matches!(
-                    event,
-                    ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PointerMove { .. }
-                );
+                // Images need no acknowledgement.
+                let unused = matches!(event, ViewerInputEvent::AckFrame { .. });
                 if !unused && tx.send(event).await.is_err() {
                     return;
                 }
@@ -357,5 +476,36 @@ impl ViewerInput {
 impl Drop for ViewerInput {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_moves_and_wheel_steps_that_follow_each_other_are_joined() {
+        let down = ViewerInputEvent::PointerDown {
+            x: 2,
+            y: 2,
+            button: 0,
+        };
+        let mut events = vec![
+            ViewerInputEvent::PointerMove { x: 1, y: 1 },
+            ViewerInputEvent::PointerMove { x: 2, y: 2 },
+            down.clone(),
+            ViewerInputEvent::PointerMove { x: 3, y: 3 },
+            ViewerInputEvent::Wheel { dx: 0.0, dy: 1.0 },
+            ViewerInputEvent::Wheel { dx: 0.0, dy: 2.0 },
+        ];
+        assert_eq!(
+            join_events(&mut events),
+            [
+                ViewerInputEvent::PointerMove { x: 2, y: 2 },
+                down,
+                ViewerInputEvent::PointerMove { x: 3, y: 3 },
+                ViewerInputEvent::Wheel { dx: 0.0, dy: 3.0 },
+            ]
+        );
     }
 }

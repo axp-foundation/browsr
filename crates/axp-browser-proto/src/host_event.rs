@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::page_menu::PageMenu;
 use crate::permissions::PermissionKind;
 
 /// Maximum serialized JSON byte length permitted for a single [`HostEvent`].
@@ -62,6 +63,30 @@ pub enum CursorKind {
     ContextMenu,
     /// Hidden cursor.
     None,
+    /// Spreadsheet cell selection cursor.
+    Cell,
+    /// I-beam for vertical text.
+    VerticalText,
+    /// Drop target that takes nothing.
+    NoDrop,
+    /// Scrolling in every direction.
+    AllScroll,
+    /// North edge resize cursor.
+    NResize,
+    /// East edge resize cursor.
+    EResize,
+    /// South edge resize cursor.
+    SResize,
+    /// West edge resize cursor.
+    WResize,
+    /// North-east corner resize cursor.
+    NeResize,
+    /// North-west corner resize cursor.
+    NwResize,
+    /// South-east corner resize cursor.
+    SeResize,
+    /// South-west corner resize cursor.
+    SwResize,
 }
 
 /// Lifecycle state of a browser-managed download.
@@ -123,6 +148,13 @@ pub enum HostEvent {
     },
     /// A download item was created or updated.
     DownloadUpdated(DownloadProgressEvent),
+    /// The person chooses where a download goes. It waits for the answer.
+    DownloadNeedsPlace {
+        /// Download identifier.
+        id: u64,
+        /// Absolute path that the browser proposes.
+        path: String,
+    },
     /// A page requested a runtime permission from the user.
     PermissionRequested {
         /// Opaque identifier correlating this prompt with a decision or cancel.
@@ -181,6 +213,37 @@ pub enum HostEvent {
         tab_id: u64,
         /// Requested cursor shape.
         cursor: CursorKind,
+    },
+    /// A page load needs the consent of the person, because it sends a form again.
+    FormResendNeeded {
+        /// Tab of the page.
+        tab_id: u64,
+        /// History entry to load, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the form.
+        form: u64,
+    },
+    /// The person wants the menu for a place in a page.
+    PageMenuRequested {
+        /// Tab of the page.
+        tab_id: u64,
+        /// What the menu is about.
+        menu: PageMenu,
+    },
+    /// The person copied text in a page. A long text comes in parts.
+    TextCopied {
+        /// Next part of the text.
+        text: String,
+        /// Whether the text is complete now.
+        is_last: bool,
+        /// The person only selected the text. It goes to the primary selection.
+        #[serde(default)]
+        is_selection: bool,
+    },
+    /// A middle click in a page pastes the primary selection.
+    SelectionPasteRequested {
+        /// Tab of the page.
+        tab_id: u64,
     },
 }
 

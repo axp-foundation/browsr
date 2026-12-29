@@ -9,7 +9,7 @@ use crate::js::dom_bridge::{check_string_limit, read_str_arg, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{define_stateless_method, js_undef, throw_dom_exception};
 use crate::js::element::{ElementHandle, make_element_object, reclaim_unwrapped_subtrees};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, with_doc_dom};
 
 fn is_script_slot(dom: &SlabDom, slot: u32) -> bool {
     dom.get(slot)
@@ -139,7 +139,8 @@ fn insert_html_children(
     safe: bool,
 ) -> EcmaResult<JsValue> {
     let parent = crate::js::element::require_live_handle(vm, this)?;
-    let slots = parse_html_fragment_slots(vm, &parent, &read_str_arg(vm, args, 0), safe)?;
+    let html = read_str_arg(vm, args, 0);
+    let slots = parse_html_fragment_slots(vm, &parent, &html, safe)?;
     let res = with_doc_dom(vm, parent.doc_id, |state| {
         check_hierarchy_insert(&state.dom, parent.slot, &slots, None)?;
         let first = state
@@ -189,7 +190,8 @@ fn insert_html_relative(
     else {
         return Ok(js_undef());
     };
-    let slots = parse_html_fragment_slots(vm, &parent, &read_str_arg(vm, args, 0), safe)?;
+    let html = read_str_arg(vm, args, 0);
+    let slots = parse_html_fragment_slots(vm, &parent, &html, safe)?;
     let exclude = replace.then_some(target.slot);
     let res = with_doc_dom(vm, target.doc_id, |state| {
         check_hierarchy_insert(&state.dom, parent.slot, &slots, exclude)?;
@@ -315,7 +317,7 @@ pub(crate) fn element_set_html_unsafe(
     check_string_limit(&html, max_bytes, "setHTMLUnsafe")?;
     let is_empty = html.is_empty();
     let is_plain_text = !is_empty && !html.contains('<') && !html.contains('&');
-    let removed_iframes = with_doc_dom(vm, handle.doc_id, |state| {
+    let removed_iframes = change_doc_dom(vm, handle.doc_id, |vm, state| {
         if state
             .dom
             .get_checked(handle.slot, handle.generation)

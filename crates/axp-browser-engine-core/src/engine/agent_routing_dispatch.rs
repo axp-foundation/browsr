@@ -97,7 +97,8 @@ pub(super) fn drain_agent_messages(
                 ),
                 CrossAgentMessage::Focus { .. }
                 | CrossAgentMessage::Blur { .. }
-                | CrossAgentMessage::Close { .. } => {}
+                | CrossAgentMessage::Close { .. }
+                | CrossAgentMessage::Window(_) => {}
             }
         }
     }

@@ -156,6 +156,36 @@ fn a_box_that_appears_moves_the_boxes_below() {
     }
 }
 
+#[test]
+fn a_new_page_does_not_keep_the_layout_of_the_old_page() {
+    let page = |color: &str, height: u32| {
+        format!(
+            "<!doctype html><body style='margin:0'>\
+             <div id=a style='width:40px;height:{height}px;background:{color}'></div>\
+             <script>setInterval(function() {{ document.getElementById('a').offsetWidth }}, 10)</script>\
+             </body>"
+        )
+    };
+    let mut renderer = CoreRenderer::new();
+    let opened = renderer.open_url(1, "https://a.example/", Some(&page("red", 20)), Vec::new());
+    let RendererToHost::Navigated { frame_id, .. } = opened.expect("open") else {
+        panic!("not opened");
+    };
+    assert_eq!(pixel_after_turn(&mut renderer, frame_id, 5, 5), RED);
+    // Both pages have the same number of elements and changes.
+    renderer
+        .navigate(
+            1,
+            frame_id,
+            "https://a.example/b",
+            Some(&page("green", 40)),
+            Vec::new(),
+        )
+        .expect("navigate");
+    assert_eq!(pixel(&mut renderer, frame_id, 5, 5), GREEN);
+    assert_eq!(pixel(&mut renderer, frame_id, 5, 35), GREEN);
+}
+
 const RESTYLE_CSS: &str = r#"body{margin:8px;font:16px/20px Arial}.g{display:grid;grid-template-columns:400px 400px;gap:8px 20px}.r{height:62px;position:relative;width:380px;background:#f4f4f4}.r i{font-style:normal;background:#fc9}
 .a1.on i{display:block}.a2 i{display:block}.a2.on i{display:inline}.a3.on{display:flex;justify-content:space-between}.a4.on i{position:absolute;right:0;top:30px}
 .a5.on i{float:right}.a6.on::before{content:'BEFORE ';color:red}.a7::before{content:'old '}.a7.on::before{content:'new text ';color:blue}.a8::after{content:' gone'}.a8.on::after{content:none}
@@ -292,4 +322,66 @@ fn restyle_rows_reuse_matches_fresh_layout_in_all_directions() {
         reused_all_off, fresh_all_off,
         "all 22 rows toggled OFF mismatch"
     );
+}
+
+/// Load `body`, run `later` in a timer after the page is built, and return the text of `#o`.
+fn text_after_timer(body: &str, later: &str) -> String {
+    let html = format!(
+        "<!doctype html><style>body{{margin:0;font:16px/20px sans-serif}}</style>{body}\
+         <p id=o></p><script>var el=id=>document.getElementById(id);\
+         var h=id=>el(id).getBoundingClientRect().height;h('t');</script>\
+         <script>setTimeout(function(){{{later}}},10);</script>"
+    );
+    let mut renderer = CoreRenderer::new();
+    let fid = match renderer
+        .open_url(1, "https://a.example/", Some(&html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected: {other:?}"),
+    };
+    renderer.tick_frame(fid, 10).expect("tick");
+    element_text_by_id(&renderer, fid, "o")
+}
+
+#[test]
+fn a_timer_sees_changes_made_before_the_page_was_painted() {
+    let body = "<div id=t></div><script>document.getElementById('t').getBoundingClientRect();\
+                document.getElementById('t').textContent='text';</script>";
+    // The first script measures, changes the text, and nothing measures again before the paint.
+    let html = format!(
+        "<!doctype html><style>body{{margin:0;font:16px/20px sans-serif}}</style>{body}\
+         <p id=o></p><script>setTimeout(function(){{\
+         document.getElementById('o').textContent=\
+         document.getElementById('t').getBoundingClientRect().height;}},10);</script>"
+    );
+    let mut renderer = CoreRenderer::new();
+    let fid = match renderer
+        .open_url(1, "https://a.example/", Some(&html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected: {other:?}"),
+    };
+    renderer.tick_frame(fid, 10).expect("tick");
+    assert_eq!(element_text_by_id(&renderer, fid, "o"), "20");
+}
+
+#[test]
+fn attributes_and_children_change_a_measured_box() {
+    // Text in an empty box, with no change of any style.
+    let text = "h('t');el('t').textContent='text';el('o').textContent=h('t');";
+    assert_eq!(text_after_timer("<div id=t></div>", text), "20");
+    // The size of an image comes from its attributes.
+    let image = "h('t');el('t').setAttribute('height','70');el('o').textContent=h('t');";
+    let body = "<img id=t width=10 height=30 style='display:block'>";
+    assert_eq!(text_after_timer(body, image), "70");
+    // An empty editor has one line. Without the attribute it has none.
+    let editor = "var a=h('t');el('t').contentEditable='true';var b=h('t');\
+                  el('t').removeAttribute('contenteditable');el('o').textContent=[a,b,h('t')];";
+    assert_eq!(text_after_timer("<div id=t></div>", editor), "0,20,0");
+    // A closed `<details>` shows only its summary.
+    let details = "var a=h('t');el('t').open=true;el('o').textContent=[a,h('t')];";
+    let body = "<details id=t><summary>s</summary><div style='height:50px'></div></details>";
+    assert_eq!(text_after_timer(body, details), "20,70");
 }

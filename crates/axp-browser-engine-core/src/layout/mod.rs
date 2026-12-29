@@ -5,17 +5,22 @@ mod box_model_tests;
 mod box_tree;
 mod cis_cache;
 mod entry;
+mod field_text;
 mod geometry;
 mod intrinsic;
 mod layout_arena;
 mod multicol;
 mod multicol_fragment;
+mod reveal;
+mod scroll_bars;
 mod taffy_style;
 mod taffy_tracks;
 mod text_measure;
 mod text_wrap_shaped;
 mod tree;
 
+pub(crate) use box_tree::is_not_rendered;
+pub(crate) use box_tree::resolve_transform_translation;
 pub use box_tree::{
     AvailableSize, BoxId, BoxKind, BoxTree, CachedBoxTree, CachedFragment, ConstraintSpace,
     FloatRect, FloatSide, FloatSpace, FontContext, FormattingContext, Fragment, FragmentBoxGeom,
@@ -32,8 +37,11 @@ pub use entry::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,
 };
+pub(crate) use field_text::{FieldFont, has_wrap_off};
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
+pub(crate) use reveal::Align;
+pub(crate) use scroll_bars::{ScrollBar, Scrolled};
 pub(crate) use taffy_style::is_collapsed_select;
 #[cfg(test)]
 pub(crate) use text_measure::measure_text_block_with_axes_identified;
@@ -45,6 +53,7 @@ pub(crate) use text_measure::{
 pub use text_measure::{
     measure_text_block, render_wrapped_line, wrap_text_lines, wrap_text_lines_with_mode,
 };
+pub(crate) use tree::ScrollArea;
 pub use tree::{
     BoxPaintEffects, HitLayer, HitTestOutcome, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
 };

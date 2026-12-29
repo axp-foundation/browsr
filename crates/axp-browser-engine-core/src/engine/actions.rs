@@ -5,15 +5,28 @@ use url::Url;
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::error::CoreEngineError;
-use crate::js::activation::UserEvent;
+use crate::js::activation::{Mouse, UserEvent};
 use crate::js::element::ElementHandle;
 use crate::layout::HitTestOutcome;
 
+use super::child_frames::element_scrollers;
 use super::frame_state::{FrameState, dispatch_dom_event_to_frame, record_ime_sequence};
-use super::frame_state_scripts::dispatch_user_event_to_frame;
+use super::frame_state_scripts::{dispatch_user_event_to_frame, type_key_in_frame};
+use super::input_scroll::{ScrollStep, scroll_chain};
 use super::renderer::CoreRenderer;
+use super::reveal::{bring_to_pointer, show_to_agent};
 
-fn page_element(slot: u32, generation: u32) -> ElementHandle {
+/// Return the center of the element at `slot` in the viewport.
+fn center_in_viewport(frame: &FrameState, slot: u32) -> (f32, f32) {
+    frame.layout.get(slot).map_or((0.0, 0.0), |b| {
+        (
+            b.bounds.x + b.bounds.width * 0.5 - frame.viewport.scroll_x,
+            b.bounds.y + b.bounds.height * 0.5 - frame.viewport.scroll_y,
+        )
+    })
+}
+
+pub(super) fn page_element(slot: u32, generation: u32) -> ElementHandle {
     ElementHandle {
         slot,
         generation,
@@ -54,6 +67,18 @@ impl CoreRenderer {
             ) {
                 return Ok(rejection);
             }
+            let is_shown_by_action = matches!(
+                op,
+                WireActionOp::Scroll { .. }
+                    | WireActionOp::Activate
+                    | WireActionOp::Hover
+                    | WireActionOp::DoubleClick
+                    | WireActionOp::RightClick
+                    | WireActionOp::DragAndDrop { .. }
+            );
+            if !is_shown_by_action {
+                show_to_agent(frame, slot_index, slot_generation);
+            }
             (frame.url.clone(), frame.mutation_seq)
         };
 
@@ -74,7 +99,7 @@ impl CoreRenderer {
             WireActionOp::SetDate { value } => self.apply_set_date(frame_id, slot_index, value),
             WireActionOp::Activate => self.apply_activate(frame_id, slot_index, &frame_url),
             WireActionOp::Focus => self.apply_focus(frame_id, slot_index),
-            WireActionOp::Scroll { dx, dy } => self.apply_scroll(frame_id, dx, dy),
+            WireActionOp::Scroll { dx, dy } => self.apply_scroll(frame_id, slot_index, dx, dy),
             WireActionOp::Hover => self.apply_pointer_event(frame_id, slot_index, "hover"),
             WireActionOp::DoubleClick => self.apply_pointer_event(frame_id, slot_index, "dblclick"),
             WireActionOp::RightClick => {
@@ -157,10 +182,11 @@ impl CoreRenderer {
         let slot_gen = {
             let frame = self
                 .frames
-                .get(&frame_id)
+                .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            check_activation_hit_test(frame, slot_index)?;
-            frame.dom.get(slot_index).map_or(0, |slot| slot.generation)
+            let slot_gen = frame.dom.get(slot_index).map_or(0, |slot| slot.generation);
+            bring_to_pointer(frame, slot_index, slot_gen)?;
+            slot_gen
         };
         let frame = self
             .frames
@@ -169,26 +195,17 @@ impl CoreRenderer {
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         if event_kind == "hover" {
-            frame.hovered_slot = Some((slot_index, slot_gen));
-            let _ = dispatch_dom_event_to_frame(
+            let from = frame.hovered_slot.replace((slot_index, slot_gen));
+            // `:hover` rules depend on it.
+            frame.styles_dirty |= from != Some((slot_index, slot_gen));
+            let mouse = Mouse {
+                at: center_in_viewport(frame, slot_index),
+                ..Mouse::default()
+            };
+            let _ = dispatch_user_event_to_frame(
                 frame,
-                slot_index,
-                slot_gen,
-                "mouseover",
-                true,
-                true,
-                None,
-                &self.fetch_cache,
-                local_storage,
-            );
-            let _ = dispatch_dom_event_to_frame(
-                frame,
-                slot_index,
-                slot_gen,
-                "mousemove",
-                true,
-                true,
-                None,
+                page_element(slot_index, slot_gen),
+                UserEvent::PointerMove { mouse, from },
                 &self.fetch_cache,
                 local_storage,
             );
@@ -359,14 +376,10 @@ impl CoreRenderer {
         let slot_gen = frame.dom.get(slot_index).map_or(0, |slot| slot.generation);
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let _ = dispatch_dom_event_to_frame(
+        type_key_in_frame(
             frame,
-            slot_index,
-            slot_gen,
-            "keydown",
-            true,
-            true,
-            Some(&key),
+            &page_element(slot_index, slot_gen),
+            &key,
             &self.fetch_cache,
             local_storage,
         );
@@ -380,9 +393,11 @@ impl CoreRenderer {
         })
     }
 
+    /// Scroll the innermost area around the element `slot_index` that can still move.
     fn apply_scroll(
         &mut self,
         frame_id: u64,
+        slot_index: u32,
         dx: f32,
         dy: f32,
     ) -> Result<RendererToHost, CoreEngineError> {
@@ -395,15 +410,13 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        frame.viewport.scroll_x = (frame.viewport.scroll_x + dx).max(0.0);
-        frame.viewport.scroll_y = (frame.viewport.scroll_y + dy).max(0.0);
-        frame.layout_dirty = true;
-        frame.mutation_seq = frame.mutation_seq.saturating_add(1);
-        frame.cursor = frame.cursor.saturating_add(1);
+        frame.ensure_layout_fresh();
+        let scrollers: Vec<_> = element_scrollers(&frame.layout, None, slot_index).collect();
+        let is_moved = scroll_chain(frame, &scrollers, ScrollStep::Pixels(dx, dy), true);
         Ok(RendererToHost::ActionOutcome {
             applied: true,
             mutation_seq: frame.mutation_seq,
-            detail: None,
+            detail: (!is_moved).then(|| "nothing around the element scrolls further".to_owned()),
             dialogs: std::mem::take(&mut frame.pending_dialogs),
         })
     }
@@ -467,8 +480,8 @@ impl CoreRenderer {
                 .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
             frame.ensure_layout_fresh();
-            check_activation_hit_test(frame, slot_index)?;
             let slot_gen = frame.dom.get(slot_index).map_or(0, |slot| slot.generation);
+            bring_to_pointer(frame, slot_index, slot_gen)?;
             (
                 build_activation_post(frame, slot_index, frame_url)?,
                 slot_gen,
@@ -481,12 +494,7 @@ impl CoreRenderer {
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let (x, y) = frame.layout.get(slot_index).map_or((0.0, 0.0), |b| {
-            (
-                b.bounds.x + b.bounds.width * 0.5 - frame.viewport.scroll_x,
-                b.bounds.y + b.bounds.height * 0.5 - frame.viewport.scroll_y,
-            )
-        });
+        let (x, y) = center_in_viewport(frame, slot_index);
         let default_prevented = dispatch_user_event_to_frame(
             frame,
             page_element(slot_index, slot_gen),
@@ -543,8 +551,8 @@ impl CoreRenderer {
             ) {
                 return Ok(rejection);
             }
-            check_activation_hit_test(frame, source_slot_index)?;
-            check_activation_hit_test(frame, target_slot_index)?;
+            bring_to_pointer(frame, source_slot_index, source_slot_generation)?;
+            bring_to_pointer(frame, target_slot_index, target_slot_generation)?;
         }
         let frame = self
             .frames
@@ -593,7 +601,7 @@ fn validate_act_target(
     } else if let Some(slot) = frame.dom.get_checked(slot_index, slot_generation) {
         if slot.disabled {
             Some("target node is disabled")
-        } else if frame.dom.ancestor_with_attr(slot_index, "inert").is_some() {
+        } else if frame.dom.is_inert(slot_index) {
             Some("target node is inert")
         } else if !frame.layout.is_rendered(slot_index) {
             Some("target node is hidden or not rendered")
@@ -611,7 +619,10 @@ fn validate_act_target(
     })
 }
 
-fn check_activation_hit_test(frame: &FrameState, slot_index: u32) -> Result<(), CoreEngineError> {
+pub(super) fn check_activation_hit_test(
+    frame: &FrameState,
+    slot_index: u32,
+) -> Result<(), CoreEngineError> {
     let Some(bounds) = frame.layout.bounds(slot_index) else {
         return Err(CoreEngineError::ActionRejected(
             "target node has no layout box".to_owned(),

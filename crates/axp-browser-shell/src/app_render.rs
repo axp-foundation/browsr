@@ -147,7 +147,7 @@ pub(crate) fn should_draw_web_pane(state: &ShellState, web_pane_valid: bool) -> 
     web_pane_valid
         && state
             .active_tab()
-            .is_some_and(|t| !crate::internal_pages::is_internal_url(&t.url))
+            .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()))
 }
 
 /// Render dirty layers via GPU SDF + `R8Unorm` glyph/icon atlas, upload only web-pane damage
@@ -179,7 +179,7 @@ pub(crate) fn render_window_frame(
         }
         let active_is_web = state
             .active_tab()
-            .is_some_and(|t| !crate::internal_pages::is_internal_url(&t.url));
+            .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()));
         if active_is_web {
             if !*web_pane_valid {
                 *web_pane_valid = true;
@@ -377,6 +377,8 @@ fn render_window_frame_gpu(
         }
         crate::gpu::PresentOutcome::SkippedZeroSize => {}
     }
+    // A menu can close under a pointer that does not move.
+    ctx.refresh_cursor();
     Ok(())
 }
 

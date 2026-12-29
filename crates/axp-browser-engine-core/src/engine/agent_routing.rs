@@ -74,13 +74,14 @@ pub(super) fn take_agent_turn_state(
     parent_frame_tree: &super::frame_tree::EngineFrameTree,
 ) -> TurnState {
     let local_docs = build_agent_local_docs(agent);
-    let agent_tree = parent_frame_tree.for_agent(&local_docs);
+    let mut agent_tree = parent_frame_tree.for_agent(&local_docs);
     let primary_fid = agent.primary_frame_id;
     let mut primary_dom = SlabDom::new();
     let mut primary_session = HashMap::new();
     let mut child_frames = HashMap::new();
     for (&fid, doc) in &mut agent.docs {
         if fid == primary_fid {
+            agent_tree.page_scroll = (doc.scroll_x, doc.scroll_y);
             primary_dom = std::mem::take(&mut doc.dom);
             primary_session = std::mem::take(&mut doc.session_storage);
         } else if let Some(doc_id) = doc.doc_id {
@@ -92,7 +93,8 @@ pub(super) fn take_agent_turn_state(
                     generation: doc.generation,
                     loaded: true,
                     refetch: false,
-                    scroll: (0.0, 0.0),
+                    keeps_document: false,
+                    scroll: (doc.scroll_x, doc.scroll_y),
                     write_buf: String::new(),
                     opaque_origin: doc.opaque_origin,
                     allow_scripts: doc.allow_scripts,
@@ -121,15 +123,20 @@ pub(super) fn take_agent_turn_state(
 pub(super) fn restore_agent_turn_state(agent: &mut OriginAgent, returned: TurnState) {
     let primary_fid = agent.primary_frame_id;
     agent.local_storage = returned.local_storage;
+    if let Some(doc) = agent.docs.get_mut(&primary_fid) {
+        // A copy would be another document for the caches and for the running animations.
+        doc.dom = returned.dom;
+        (doc.scroll_x, doc.scroll_y) = returned.frame_tree.page_scroll;
+        doc.session_storage = returned.session_storage;
+    }
     let mut child_frames = returned.child_frames;
     for (&fid, doc) in &mut agent.docs {
-        if fid == primary_fid {
-            doc.dom = returned.dom.clone();
-            doc.session_storage = returned.session_storage.clone();
-        } else if let Some(doc_id) = doc.doc_id
+        if fid != primary_fid
+            && let Some(doc_id) = doc.doc_id
             && let Some(cf) = child_frames.remove(&doc_id)
         {
             doc.dom = cf.dom;
+            (doc.scroll_x, doc.scroll_y) = cf.scroll;
         }
     }
 }
@@ -147,6 +154,12 @@ pub(super) fn record_child_outcome(
     pending_fetch_meta: &mut PendingFetchMetaMap,
     outbound_queue: &mut Vec<CrossAgentMessage>,
 ) {
+    if outcome.scroll_to.is_some() {
+        frame.layout_dirty = true;
+    }
+    if outcome.uncaught_error.is_some() {
+        frame.last_script_error.clone_from(&outcome.uncaught_error);
+    }
     for log in &outcome.console_logs {
         if frame.console_logs.len() < 256 {
             frame.console_logs.push(log.clone());
@@ -343,8 +356,14 @@ fn resolve_iframe_nav_target(
         allow_scripts,
     );
     let vp_size = super::iframe_paint::compute_iframe_viewport_size(frame, iframe_slot);
-    let policy = crate::js::dom_bridge_doc::extract_meta_referrer_policy(&frame.dom);
-    let referrer = crate::js::dom_bridge_doc::apply_referrer_policy(policy, &frame.url, iframe_url);
+    let element = crate::js::referrer::element_referrer_policy(&frame.dom, iframe_slot);
+    let policy = if element.is_empty() {
+        super::request_referrer::page_policy(frame)
+    } else {
+        element
+    };
+    let referrer =
+        axp_browser_proto::referrer_for(policy, &frame.url, iframe_url).unwrap_or_default();
     frame.frame_tree.set_viewport_size(child_frame_id, vp_size);
     frame.frame_tree.set_referrer(child_frame_id, &referrer);
     if !opaque_origin && child_origin == top_origin {
@@ -508,6 +527,7 @@ fn insert_agent_limit_error_doc(
             generation,
             loaded: true,
             refetch: false,
+            keeps_document: false,
             scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin: true,

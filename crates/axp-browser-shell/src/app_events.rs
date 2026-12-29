@@ -7,12 +7,12 @@ use std::time::Instant;
 
 use winit::event::{MouseButton, MouseScrollDelta};
 use winit::event_loop::EventLoopProxy;
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{Window, WindowId};
 
 use axp_browser_present::{DamageRect, ViewerInputEvent};
 use axp_browser_proto::{
-    CrashKind, CrashReport, CursorKind, HostEvent, LastTabCloseBehavior, ShellControlCommand,
-    sanitize_report_url,
+    CrashKind, CrashReport, CursorKind, DownloadProgressEvent, HostEvent, LastTabCloseBehavior,
+    PageMenu, ShellControlCommand, sanitize_report_url,
 };
 
 use crate::a11y::{A11yActionOutcome, translate_a11y_action};
@@ -34,35 +34,6 @@ use crate::sideband_bridge::{ShellUserEvent, SidebandBridgeHandle};
 const MAX_DOWNLOAD_ENTRIES: usize = 500;
 const MAX_CRASH_REPORTS: usize = 20;
 
-/// Map a protocol [`CursorKind`] reported by `HostEvent::CursorChanged` to a `winit` [`CursorIcon`].
-#[must_use]
-pub fn cursor_kind_to_icon(kind: CursorKind) -> CursorIcon {
-    match kind {
-        CursorKind::Default | CursorKind::None => CursorIcon::Default,
-        CursorKind::Pointer => CursorIcon::Pointer,
-        CursorKind::Text => CursorIcon::Text,
-        CursorKind::Crosshair => CursorIcon::Crosshair,
-        CursorKind::Move => CursorIcon::Move,
-        CursorKind::Grab => CursorIcon::Grab,
-        CursorKind::Grabbing => CursorIcon::Grabbing,
-        CursorKind::NotAllowed => CursorIcon::NotAllowed,
-        CursorKind::Wait => CursorIcon::Wait,
-        CursorKind::Progress => CursorIcon::Progress,
-        CursorKind::Help => CursorIcon::Help,
-        CursorKind::ColResize => CursorIcon::ColResize,
-        CursorKind::RowResize => CursorIcon::RowResize,
-        CursorKind::EwResize => CursorIcon::EwResize,
-        CursorKind::NsResize => CursorIcon::NsResize,
-        CursorKind::NeswResize => CursorIcon::NeswResize,
-        CursorKind::NwseResize => CursorIcon::NwseResize,
-        CursorKind::ZoomIn => CursorIcon::ZoomIn,
-        CursorKind::ZoomOut => CursorIcon::ZoomOut,
-        CursorKind::Copy => CursorIcon::Copy,
-        CursorKind::Alias => CursorIcon::Alias,
-        CursorKind::ContextMenu => CursorIcon::ContextMenu,
-    }
-}
-
 /// Follow-up action requested after handling a [`ShellUserEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UserEventOutcome {
@@ -73,7 +44,15 @@ pub(crate) enum UserEventOutcome {
     /// Settings changed (e.g. download folder picked); enqueue off-UI-thread persist and redraw.
     SettingsChangedAndRedraw,
     /// Renderer cursor changed via `HostEvent::CursorChanged`.
-    CursorChanged(CursorIcon),
+    CursorChanged(CursorKind),
+    /// The person copied text in a page, or only selected it. Put it on the system clipboard.
+    CopyText { text: String, is_selection: bool },
+    /// Paste the primary selection into the page.
+    PasteSelection,
+    /// A download waits until the person chooses its place.
+    AskDownloadPlace,
+    /// The person wants the menu for a place in the page in front.
+    PageMenu(Box<PageMenu>),
     /// Async control, settings, or AccessKit feedback is ready to drain immediately.
     WakeAsyncFeedback,
     /// Sideband bridge disconnected; transition to disconnected state with reason.
@@ -117,7 +96,7 @@ pub(crate) fn apply_user_event(
         } => {
             let active_is_web = state
                 .active_tab()
-                .is_some_and(|t| !crate::internal_pages::is_internal_url(&t.url));
+                .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()));
             if !rgba.is_empty() && active_is_web {
                 let was_invalid = !*web_pane_valid;
                 *latest_web_frame = Some((width, height, damage, rgba));
@@ -137,9 +116,12 @@ pub(crate) fn apply_user_event(
             UserEventOutcome::Redraw { a11y_dirty: false }
         }
         ShellUserEvent::HostEvent(host_event) => {
-            let prev_active = state
-                .active_tab()
-                .map(|t| (t.tab_id, crate::internal_pages::is_internal_url(&t.url)));
+            let prev_active = state.active_tab().map(|t| {
+                (
+                    t.tab_id,
+                    crate::internal_pages::is_internal_url(t.shown_url()),
+                )
+            });
             let outcome = apply_host_event(
                 host_event,
                 state,
@@ -147,9 +129,12 @@ pub(crate) fn apply_user_event(
                 pending_commands,
                 host_revision,
             );
-            let next_active = state
-                .active_tab()
-                .map(|t| (t.tab_id, crate::internal_pages::is_internal_url(&t.url)));
+            let next_active = state.active_tab().map(|t| {
+                (
+                    t.tab_id,
+                    crate::internal_pages::is_internal_url(t.shown_url()),
+                )
+            });
             let tab_changed_or_non_web = match (prev_active, next_active) {
                 (_, None) => true,
                 (_, Some((_, true))) => true,
@@ -197,18 +182,13 @@ fn apply_host_event(
 ) -> UserEventOutcome {
     match host_event {
         HostEvent::DownloadUpdated(ev) => {
-            let entry = DownloadEntry::from_progress_event(&ev);
-            if let Some(existing) = state.downloads.iter_mut().find(|d| d.id == ev.id) {
-                *existing = entry;
-            } else {
-                state.downloads.push(entry);
-                if state.downloads.len() > MAX_DOWNLOAD_ENTRIES {
-                    let excess = state.downloads.len() - MAX_DOWNLOAD_ENTRIES;
-                    state.downloads.drain(0..excess);
-                }
-            }
+            record_download(state, &ev);
             *chrome_dirty = true;
             UserEventOutcome::Redraw { a11y_dirty: false }
+        }
+        HostEvent::DownloadNeedsPlace { id, path } => {
+            state.unplaced_downloads.push_back((id, path));
+            UserEventOutcome::AskDownloadPlace
         }
         HostEvent::PermissionRequested {
             request_id,
@@ -277,10 +257,97 @@ fn apply_host_event(
             *chrome_dirty = true;
             UserEventOutcome::Redraw { a11y_dirty: true }
         }
-        HostEvent::CursorChanged { cursor, .. } => {
-            UserEventOutcome::CursorChanged(cursor_kind_to_icon(cursor))
+        HostEvent::CursorChanged { cursor, .. } => UserEventOutcome::CursorChanged(cursor),
+        HostEvent::FormResendNeeded {
+            tab_id,
+            delta,
+            form,
+        } => {
+            if !ask_about_form(state, tab_id, delta, form) {
+                return UserEventOutcome::None;
+            }
+            *chrome_dirty = true;
+            UserEventOutcome::Redraw { a11y_dirty: true }
         }
+        HostEvent::PageMenuRequested { tab_id, menu } => offer_page_menu(state, tab_id, menu),
+        HostEvent::TextCopied {
+            text,
+            is_last,
+            is_selection,
+        } => {
+            state.incoming_copy.push_str(&text);
+            take_copied_text(state, is_last, is_selection)
+        }
+        HostEvent::SelectionPasteRequested { tab_id } => offer_selection(state, tab_id),
     }
+}
+
+/// Return the directory where files go now.
+pub(crate) fn download_dir(state: &ShellState) -> PathBuf {
+    state
+        .settings
+        .download_dir
+        .as_ref()
+        .map_or_else(axp_browser_proto::default_download_dir, PathBuf::from)
+}
+
+/// Show `menu` when its page is in front and no dialog covers it.
+/// Return the copied text when it is complete.
+fn take_copied_text(state: &mut ShellState, is_last: bool, is_selection: bool) -> UserEventOutcome {
+    if !is_last {
+        return UserEventOutcome::None;
+    }
+    let text = std::mem::take(&mut state.incoming_copy);
+    UserEventOutcome::CopyText { text, is_selection }
+}
+
+fn offer_selection(state: &ShellState, tab_id: u64) -> UserEventOutcome {
+    if shows_page(state, tab_id) {
+        UserEventOutcome::PasteSelection
+    } else {
+        UserEventOutcome::None
+    }
+}
+
+/// Return whether the person uses the page of `tab_id` now.
+fn shows_page(state: &ShellState, tab_id: u64) -> bool {
+    let is_shown = state.active_tab().is_some_and(|tab| tab.tab_id == tab_id);
+    is_shown && !state.modal_dialog.is_open()
+}
+
+fn offer_page_menu(state: &ShellState, tab_id: u64, menu: PageMenu) -> UserEventOutcome {
+    if shows_page(state, tab_id) {
+        UserEventOutcome::PageMenu(Box::new(menu))
+    } else {
+        UserEventOutcome::None
+    }
+}
+
+fn record_download(state: &mut ShellState, event: &DownloadProgressEvent) {
+    let entry = DownloadEntry::from_progress_event(event);
+    if let Some(existing) = state.downloads.iter_mut().find(|d| d.id == event.id) {
+        *existing = entry;
+        return;
+    }
+    state.downloads.push(entry);
+    let excess = state.downloads.len().saturating_sub(MAX_DOWNLOAD_ENTRIES);
+    state.downloads.drain(0..excess);
+}
+
+/// Open the dialog that asks whether the form of `tab_id` goes out again.
+///
+/// Return `false` when another tab is in front, or another dialog is open.
+fn ask_about_form(state: &mut ShellState, tab_id: u64, delta: i32, form: u64) -> bool {
+    let is_shown = state.active_tab().is_some_and(|tab| tab.tab_id == tab_id);
+    if !is_shown || state.modal_dialog.is_open() {
+        return false;
+    }
+    state.form_resend = Some(ShellControlCommand::ResendForm {
+        tab_id,
+        delta,
+        form,
+    });
+    state.modal_dialog.open("resend-form")
 }
 
 fn record_renderer_crash(
@@ -576,7 +643,7 @@ pub(crate) fn apply_internal_page_click(
         *next_dialog_request_id = req_id.saturating_add(1);
         *active_dialog_request = Some(req_id);
         *active_dialog_kind = Some(PendingFileDialogKind::ChangeDownloadDir);
-        let default_path = state.settings.download_dir.as_ref().map(PathBuf::from);
+        let default_path = Some(download_dir(state));
         let req = FileDialogRequest {
             mode: FileDialogMode::PickDirectory,
             title: "Choose Download Folder".to_owned(),
@@ -820,6 +887,67 @@ mod tests {
     }
 
     #[test]
+    fn copied_text_reaches_the_clipboard_after_its_last_part() {
+        let mut state = ShellState::new("default", None);
+        let mut pending = PendingCommandTracker::default();
+        let mut send = |text: &str, is_last| {
+            let text = text.to_owned();
+            let event = HostEvent::TextCopied {
+                text,
+                is_last,
+                is_selection: false,
+            };
+            apply_host_event(event, &mut state, &mut false, &mut pending, &mut 0)
+        };
+        let copy = |text: &str| UserEventOutcome::CopyText {
+            text: text.to_owned(),
+            is_selection: false,
+        };
+        assert_eq!(send("one ", false), UserEventOutcome::None);
+        assert_eq!(send("two", true), copy("one two"));
+        assert_eq!(send("three", true), copy("three"));
+    }
+
+    #[test]
+    fn a_form_goes_out_again_only_after_the_dialog_is_confirmed() {
+        use crate::shell::control_hit::{ChromeControlOutcome, apply_modal_dialog_confirm};
+        let first = 10;
+        let url = "https://a.test/sent".to_owned();
+        let mut state = ShellState::new("default", Some(&url));
+        state.apply_host_tab_sync(&[(first, "Sent".to_owned(), url)], Some(first));
+        let mut pending = PendingCommandTracker::default();
+        let mut ask = |state: &mut ShellState, tab_id| {
+            let event = HostEvent::FormResendNeeded {
+                tab_id,
+                delta: -1,
+                form: 5,
+            };
+            apply_host_event(event, state, &mut false, &mut pending, &mut 0)
+        };
+        assert_eq!(ask(&mut state, first + 1), UserEventOutcome::None);
+        assert!(!state.modal_dialog.is_open());
+
+        let shown = UserEventOutcome::Redraw { a11y_dirty: true };
+        assert_eq!(ask(&mut state, first), shown);
+        assert_eq!(state.modal_dialog.active_id(), Some("resend-form"));
+        // The dialog opens on Cancel, so Enter alone does not send the form.
+        let cancelled = Some(crate::dialogs::DialogOutcome::Cancelled);
+        assert_eq!(state.modal_dialog.handle_enter(), cancelled);
+        assert_eq!(ask(&mut state, first), shown);
+
+        let command = ShellControlCommand::ResendForm {
+            tab_id: first,
+            delta: -1,
+            form: 5,
+        };
+        assert_eq!(
+            apply_modal_dialog_confirm(&mut state),
+            ChromeControlOutcome::Command(command)
+        );
+        assert!(!state.modal_dialog.is_open() && state.form_resend.is_none());
+    }
+
+    #[test]
     fn cursor_changed_event_maps_to_winit_cursor_icon() {
         let mut state = ShellState::new("default", None);
         let mut chrome_dirty = false;
@@ -837,7 +965,7 @@ mod tests {
         );
         assert_eq!(
             outcome,
-            UserEventOutcome::CursorChanged(CursorIcon::Pointer)
+            UserEventOutcome::CursorChanged(CursorKind::Pointer)
         );
         assert!(!chrome_dirty);
     }

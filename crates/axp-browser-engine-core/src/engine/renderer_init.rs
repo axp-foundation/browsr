@@ -17,7 +17,7 @@ pub(super) fn build_initial_frame_state(
     session_storage: HashMap<String, String>,
     allow_jit: bool,
 ) -> FrameState {
-    FrameState {
+    let mut frame = FrameState {
         tab_id,
         frame_id,
         origin_id,
@@ -38,9 +38,13 @@ pub(super) fn build_initial_frame_state(
         ime_cancelled: false,
         focused_slot: None,
         child_input: super::child_frames::ChildInput::default(),
+        keys: super::input_edit::KeyState::default(),
+        selecting: super::page_select::Selecting::default(),
         last_pointer_xy: None,
         hovered_slot: None,
+        styled_for: crate::css::InteractionState::default(),
         pointer_down_slot: None,
+        buttons: Default::default(),
         media: super::media_frames::FrameMedia::default(),
         canvas_frames: prep.built.canvas_frames,
         first_script_error: prep.built.last_script_error.clone(),
@@ -70,7 +74,7 @@ pub(super) fn build_initial_frame_state(
         pending_cancelled_fetch_ids: Vec::new(),
         pending_cookie_writes: Vec::new(),
         pending_child_storage_writes: Vec::new(),
-        remote_top_site: None,
+        remote_page: None,
         pending_cross_process_messages: Vec::new(),
         pending_idb_ops: Vec::new(),
         pending_realtime_commands: prep.built.pending_realtime_commands,
@@ -94,7 +98,9 @@ pub(super) fn build_initial_frame_state(
         pending_navigation: prep.built.pending_navigation,
         queued_agent_messages: prep.built.queued_agent_messages,
         queued_fetches: Vec::new(),
-        renavigated_iframes: HashSet::new(),
+        renavigated_iframes: HashMap::new(),
+        query_texts: HashMap::new(),
+        subresource_scan: None,
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,
@@ -104,6 +110,11 @@ pub(super) fn build_initial_frame_state(
         pending_font_urls: HashSet::new(),
         pending_stylesheet_urls: HashSet::new(),
         pending_image_urls: HashSet::new(),
-        font_wait_ticks: 0,
-    }
+        style_waits: super::frame_state::StyleWaits::default(),
+        autofocus_done: false,
+        history_scroll: super::history_steps::HistoryScroll::default(),
+    };
+    super::input_context::apply_focus_change(&mut frame, &prep.built.focus_change);
+    super::history_steps::begin_history(&mut frame);
+    frame
 }

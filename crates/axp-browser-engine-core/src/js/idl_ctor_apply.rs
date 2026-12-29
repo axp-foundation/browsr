@@ -1,9 +1,10 @@
 //! Apply generated Web IDL constructor metadata (`name`, `length`, `Symbol.toStringTag`)
 //! to exposed globals after realm installation.
 
-use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
+use ecmar::{EcmaResult, Handle, HeapKind, JsValue, PropertyAttributes, Vm};
 
 use crate::js::ecmar_rt::{define_ctor_meta, define_to_string_tag, get_prop};
+use crate::js::idl_core_ctors::{resolve_exposed_parent_proto, set_proto_handle};
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
 
 fn lookup_idl_parent(name: &str) -> Option<&'static str> {
@@ -53,9 +54,12 @@ fn sym_to_string_tag_key(vm: &mut Vm) -> Option<String> {
 
 /// Apply Web IDL `name`, `length`, and prototype `[Symbol.toStringTag]` metadata
 /// to every exposed Window interface present in `window` or the global scope.
+///
+/// An interface that inherits from nothing yet gets the parent that Web IDL gives it.
 pub(crate) fn apply_idl_ctor_metadata(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let tag_key = sym_to_string_tag_key(vm);
-    for &(name, _parent, expected_len, _has_ctor) in IDL_WINDOW_INTERFACES {
+    let object_proto = vm.object_proto();
+    for &(name, parent, expected_len, _has_ctor) in IDL_WINDOW_INTERFACES {
         let val = vm
             .get_global(name)
             .filter(|v| !v.is_undefined())
@@ -76,6 +80,13 @@ pub(crate) fn apply_idl_ctor_metadata(vm: &mut Vm, window: Handle) -> EcmaResult
             .and_then(|v| v.as_handle())
             .filter(|h| matches!(h.kind(), HeapKind::Object | HeapKind::Function));
         if let Some(proto_h) = proto_h {
+            let current = vm.heap.obj(proto_h).and_then(|obj| obj.proto());
+            if parent.is_some()
+                && (current.is_none() || current == object_proto)
+                && let Some(parent_proto) = resolve_exposed_parent_proto(vm, window, name)
+            {
+                set_proto_handle(vm, proto_h, parent_proto);
+            }
             let has_own_tag = tag_key.as_deref().is_some_and(|key| {
                 vm.heap
                     .get_property_descriptor(proto_h, key, &vm.shapes)
@@ -84,10 +95,25 @@ pub(crate) fn apply_idl_ctor_metadata(vm: &mut Vm, window: Handle) -> EcmaResult
             if !has_own_tag {
                 define_to_string_tag(vm, proto_h, name)?;
             }
+            define_own_constructor(vm, proto_h, ctor_h)?;
         }
     }
     wire_idl_ctor_inheritance(vm, window);
     Ok(())
+}
+
+/// Give `proto` a hidden `constructor` that names `ctor`, unless it belongs to another interface.
+fn define_own_constructor(vm: &mut Vm, proto: Handle, ctor: Handle) -> EcmaResult<()> {
+    let own = vm
+        .heap
+        .get_property_descriptor(proto, "constructor", &vm.shapes)
+        .is_some();
+    let ctor = JsValue::from_handle(ctor);
+    if own && get_prop(vm, proto, "constructor")? != ctor {
+        return Ok(());
+    }
+    let attrs = PropertyAttributes::new(true, false, true);
+    vm.define_property(proto, "constructor", ctor, attrs)
 }
 
 fn wire_idl_ctor_inheritance(vm: &mut Vm, window: Handle) {
@@ -306,5 +332,39 @@ mod tests {
             console.log(failed.length === 0 ? "ok" : "fail:" + failed.join(","));
             "#,
         );
+    }
+
+    #[test]
+    fn every_interface_inherits_from_its_parent() {
+        let mut names = String::new();
+        for (name, parent, ..) in super::IDL_WINDOW_INTERFACES {
+            if let Some(parent) = parent {
+                names.push_str(&format!("['{name}','{parent}'],"));
+            }
+        }
+        let script = format!(
+            r#"
+            var failed = [];
+            for (var [name, parent] of [{names}]) {{
+                var child = globalThis[name], base = globalThis[parent];
+                if (typeof child !== "function" || typeof base !== "function") continue;
+                if (!base.prototype.isPrototypeOf(child.prototype)) failed.push(name);
+            }}
+            for (var [name, init] of [
+                ["ClipboardEvent", {{}}], ["CompositionEvent", {{ data: "x" }}],
+                ["TransitionEvent", {{ propertyName: "top" }}],
+                ["ProgressEvent", {{ loaded: 3 }}], ["CloseEvent", {{ code: 1000 }}],
+            ]) {{
+                var event = new globalThis[name]("t", {{ ...init, cancelable: true }});
+                event.preventDefault();
+                var is_right = event instanceof globalThis[name] && event instanceof Event
+                    && event.defaultPrevented && !event.isTrusted
+                    && Object.keys(init).every(key => event[key] === init[key]);
+                if (!is_right) failed.push("new " + name);
+            }}
+            console.log(failed.length === 0 ? "ok" : "fail:" + failed.join(","));
+            "#
+        );
+        eval_core_check("<!doctype html><body></body>", &script);
     }
 }

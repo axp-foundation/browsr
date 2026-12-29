@@ -177,11 +177,15 @@ impl NodeSlot {
         if name.eq_ignore_ascii_case("value") && self.value.is_none() {
             self.value = Some(value.to_owned());
         }
-        if let Some((_, existing)) = self
+        if let Some((index, (_, existing))) = self
             .attrs
             .iter_mut()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .enumerate()
+            .find(|(_, (k, _))| k.eq_ignore_ascii_case(name))
         {
+            if existing == value {
+                self.same_attr = u16::try_from(index).ok();
+            }
             existing.clear();
             existing.push_str(value);
         } else {
@@ -537,7 +541,20 @@ impl SlabDom {
 
     /// Update the live control value of `slot_index`.
     pub fn set_value(&mut self, slot_index: u32, value: String) -> bool {
+        let is_laid_out = |slot: &NodeSlot| {
+            slot.tag()
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"))
+                || crate::engine::input_button_label(slot).is_some()
+        };
+        let changes = |slot: &NodeSlot| slot.value.as_ref() != Some(&value) && is_laid_out(slot);
+        if self.get(slot_index).is_some_and(changes) {
+            // The text decides how far a text area scrolls, and how wide a button is.
+            self.mark_style_dirty(slot_index);
+        }
         if let Some(slot) = self.get_mut(slot_index) {
+            if slot.value.as_ref() != Some(&value) {
+                slot.selection = None;
+            }
             slot.value = Some(value);
             return true;
         }

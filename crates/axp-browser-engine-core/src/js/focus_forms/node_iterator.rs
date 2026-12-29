@@ -12,7 +12,8 @@ use crate::js::ecmar_rt::{
     install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, type_error,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
-use crate::js::iframe::with_doc_dom;
+use crate::js::html_serialize::{attribute_name, tag_name};
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 use super::dom_tools::{
     FILTER_ACCEPT, MAX_ANCESTOR_HOPS, MAX_WALKER_STEPS, SHOW_ALL, read_node_or_doc_handle,
@@ -93,7 +94,7 @@ fn iter_next_in_tree(
     node: &ElementHandle,
     root: &ElementHandle,
 ) -> EcmaResult<Option<ElementHandle>> {
-    if let Some(first) = with_doc_dom(vm, node.doc_id, |state| {
+    if let Some(first) = read_doc_dom(vm, node.doc_id, |state| {
         let c = state.dom.get(node.slot)?.children.first().copied()?;
         let g = state.dom.get(c)?.generation;
         Some(ElementHandle {
@@ -109,7 +110,7 @@ fn iter_next_in_tree(
         if cursor == *root {
             return Ok(None);
         }
-        let step = with_doc_dom(vm, cursor.doc_id, |state| {
+        let step = read_doc_dom(vm, cursor.doc_id, |state| {
             let parent = state.dom.get(cursor.slot)?.parent;
             if parent == NO_NODE {
                 return None;
@@ -153,7 +154,7 @@ fn iter_prev_in_tree(
     if *node == *root {
         return Ok(None);
     }
-    with_doc_dom(vm, node.doc_id, |state| {
+    read_doc_dom(vm, node.doc_id, |state| {
         let parent = state.dom.get(node.slot)?.parent;
         if parent == NO_NODE {
             return None;
@@ -341,11 +342,12 @@ fn serialize_node(dom: &SlabDom, slot: u32, out: &mut String, depth: usize, visi
             }
         }
         NodeKind::Element { tag } => {
+            let tag = tag_name(tag);
             out.push('<');
             out.push_str(tag);
             for (k, v) in &node.attrs {
                 out.push(' ');
-                out.push_str(k);
+                out.push_str(attribute_name(k));
                 out.push_str("=\"");
                 out.push_str(&escape_xml(v, true));
                 out.push('"');

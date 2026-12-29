@@ -13,7 +13,7 @@ use super::frame_tree::EngineFrameTree;
 pub(super) use super::ime::ImeTraceEvent;
 use super::subresource_ingest::resolve_url_against_base;
 use super::subresource_ingest_helpers::{find_element_slot, is_data_url};
-use crate::css::{InteractionState, StyleMap, recompute_styles_incremental};
+use crate::css::{InteractionState, StyleMap, needs_full_restyle, recompute_styles_incremental};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::{
     ChildFrameDoc, FarblingSeed, ImportMap, JsLimits, JsPendingFetch, JsRealmActor, JsRunOutcome,
@@ -42,6 +42,35 @@ pub(super) struct PendingDynamicScript {
     pub(super) is_module: bool,
 }
 
+/// Fonts, style sheets, and the animation frame that a document waits for.
+#[derive(Debug, Default)]
+pub(super) struct StyleWaits {
+    /// Ticks since the document waits for a font.
+    pub(super) font_ticks: u8,
+    /// `<link>` elements `(slot, generation)` whose style sheet was requested.
+    pub(super) sheets: Vec<(u32, u32)>,
+    /// Milliseconds since the last animation frame of the documents without scripts.
+    pub(super) unseen_ms: u64,
+}
+
+/// Page in another process that shows a frame of this process.
+#[derive(Debug)]
+pub(super) struct RemotePage {
+    /// Site of the top-level page.
+    pub(super) top_site: String,
+    /// The page knows that the document of the frame loaded.
+    pub(super) is_load_reported: bool,
+}
+
+impl RemotePage {
+    pub(super) const fn new(top_site: String) -> Self {
+        Self {
+            top_site,
+            is_load_reported: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct FrameState {
     pub(super) tab_id: u64,
@@ -65,9 +94,14 @@ pub(super) struct FrameState {
     pub(super) ime_cancelled: bool,
     pub(super) focused_slot: Option<(u32, u32)>,
     pub(super) child_input: super::child_frames::ChildInput,
+    pub(super) keys: super::input_edit::KeyState,
+    pub(super) selecting: super::page_select::Selecting,
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
+    /// Focus and mouse state that `styles` match.
+    pub(super) styled_for: InteractionState,
     pub(super) pointer_down_slot: Option<(u32, u32)>,
+    pub(super) buttons: super::input_buttons::MouseButtons,
     pub(super) media: super::media_frames::FrameMedia,
     pub(super) canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     pub(super) first_script_error: Option<String>,
@@ -97,8 +131,8 @@ pub(super) struct FrameState {
     pub(super) pending_cancelled_fetch_ids: Vec<u64>,
     pub(super) pending_cookie_writes: Vec<(String, String)>,
     pub(super) pending_child_storage_writes: Vec<(String, String, Option<String>)>,
-    /// Site of the top-level page when it runs in another process.
-    pub(super) remote_top_site: Option<String>,
+    /// The page around this frame when it runs in another process.
+    pub(super) remote_page: Option<RemotePage>,
     pub(super) pending_cross_process_messages: Vec<axp_browser_ipc::WireCrossProcessMessage>,
     pub(super) pending_idb_ops: Vec<axp_browser_ipc::WireIdbOp>,
     pub(super) pending_realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
@@ -124,8 +158,12 @@ pub(super) struct FrameState {
     pub(super) queued_agent_messages: Vec<super::agent_pool::CrossAgentMessage>,
     /// Requests of event handlers and evaluated scripts that the next tick sends.
     pub(super) queued_fetches: Vec<JsPendingFetch>,
-    /// Iframes that load a new document because a link, form, or script asked for it.
-    pub(super) renavigated_iframes: HashSet<u32>,
+    /// Address that a link, form, or script loads in each iframe, until its answer is here.
+    pub(super) renavigated_iframes: HashMap<u32, String>,
+    /// Answers to text queries, by selector.
+    pub(super) query_texts: HashMap<String, super::bench::QueryTextCacheEntry>,
+    /// DOM state at the last scan for new subresources. `None` before the first scan.
+    pub(super) subresource_scan: Option<super::bench_subresources::SubresourceScanEpoch>,
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
     pub(super) font_faces_epoch: u64,
@@ -135,10 +173,20 @@ pub(super) struct FrameState {
     pub(super) pending_font_urls: HashSet<String>,
     pub(super) pending_stylesheet_urls: HashSet<String>,
     pub(super) pending_image_urls: HashSet<String>,
-    pub(super) font_wait_ticks: u8,
+    pub(super) style_waits: StyleWaits,
+    /// Whether the `autofocus` attribute has no effect any more.
+    pub(super) autofocus_done: bool,
+    /// Scroll positions of the history entries of this document.
+    pub(super) history_scroll: super::history_steps::HistoryScroll,
 }
 
 impl FrameState {
+    /// Hand the frame tree to a script turn, with the current scroll position of the page.
+    pub(super) fn take_frame_tree(&mut self) -> EngineFrameTree {
+        self.frame_tree.page_scroll = (self.viewport.scroll_x, self.viewport.scroll_y);
+        std::mem::take(&mut self.frame_tree)
+    }
+
     pub(super) fn reset_js_realm(&mut self) {
         self.js_epoch = self.document_epoch;
         if let Some(actor) = self.js_actor.as_mut() {
@@ -148,8 +196,10 @@ impl FrameState {
         self.canvas_frames.clear();
         self.pending_navigation = None;
         self.queued_agent_messages.clear();
+        self.history_scroll = super::history_steps::HistoryScroll::default();
         self.queued_fetches.clear();
         self.renavigated_iframes.clear();
+        self.subresource_scan = None;
         self.completed_script_slots.clear();
         self.executed_script_slots.clear();
         self.pending_dynamic_scripts.clear();
@@ -164,30 +214,24 @@ impl FrameState {
         self.last_pointer_xy = None;
     }
 
-    pub(super) fn interaction_state(&self) -> InteractionState {
-        let live = |pair: Option<(u32, u32)>| {
-            pair.and_then(|(slot, slot_gen)| self.dom.get_checked(slot, slot_gen).map(|_| slot))
-        };
-        InteractionState {
-            hovered_slot: live(self.hovered_slot),
-            focused_slot: live(self.focused_slot),
-            active_slot: live(self.pointer_down_slot),
-        }
-    }
-
+    /// Bring the styles up to date with the document and with the focus and mouse of the user.
     pub(crate) fn recompute_styles(&mut self) {
-        let interaction = self.interaction_state();
-        let media_env = self.media_env();
-        let (full, roots) = self.dom.take_style_dirty();
+        self.sync_user_state();
+        let state = self.dom.interaction_state();
+        let env = self.media_env();
+        let (mut full, mut roots) = self.dom.take_style_dirty();
+        full |= needs_full_restyle(&self.dom, &env, &[], &self.styled_for, &state, &mut roots);
+        let _paint = crate::css::PaintStylesGuard::enter();
         let _ = recompute_styles_incremental(
             &self.dom,
             &mut self.styles,
             &roots,
             full,
-            &media_env,
+            &env,
             &self.cosmetic_selectors,
-            &interaction,
+            &state,
         );
+        self.styled_for = state;
         self.styles_dirty = false;
     }
 
@@ -209,26 +253,35 @@ impl FrameState {
     }
 
     pub(super) fn try_reuse_shared_layout(&mut self) -> bool {
+        self.sync_user_state();
         let Some(snap) = self.shared_layout.as_ref() else {
             return false;
         };
-        // The styles of a script know no pointer, focus, or element filter.
-        if self.interaction_state() != InteractionState::default()
-            || !self.cosmetic_selectors.is_empty()
+        // The styles of a script know no element filter.
+        if !self.cosmetic_selectors.is_empty()
             || !snap.matches(&self.dom, self.resource_epoch, self.viewport)
         {
             return false;
         }
         self.layout = (*snap.layout).clone();
         self.styles = (*snap.styles).clone();
+        self.styled_for = snap.user;
         self.styles_dirty = false;
         self.layout_dirty = false;
         self.layout_partial = false;
-        self.dom.clear_style_dirty();
+        // The layout that scripts keep still needs its own list of changes.
+        let _ = self.dom.take_style_dirty();
         true
     }
 
     pub(crate) fn ensure_layout_fresh(&mut self) {
+        self.refresh_layout();
+        if super::history_steps::restore_scroll(self) {
+            self.refresh_layout();
+        }
+    }
+
+    fn refresh_layout(&mut self) {
         if self.try_reuse_shared_layout() {
             return;
         }
@@ -296,12 +349,13 @@ pub(super) fn take_frame_turn(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
 ) -> TurnState {
+    frame.sync_user_state();
     TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: std::mem::take(local_storage),
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
-        frame_tree: std::mem::take(&mut frame.frame_tree),
+        frame_tree: frame.take_frame_tree(),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,
@@ -322,6 +376,7 @@ pub(super) fn build_document_state(
     preserved_root_name: Option<&str>,
     pending_idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
     page_size: (u32, u32),
+    source: axp_browser_ipc::WireDocumentSource,
 ) -> BuiltDocumentState {
     let mut viewport = super::viewport::viewport_of_size(page_size);
     let has_scripts =
@@ -329,6 +384,7 @@ pub(super) fn build_document_state(
     let script_start = std::time::Instant::now();
     let mut initial_tree = EngineFrameTree::new(0, url);
     initial_tree.set_viewport_size(0, page_size);
+    initial_tree.set_document_source(0, source);
     if let Some(name) = preserved_root_name
         && !name.is_empty()
     {
@@ -363,8 +419,8 @@ pub(super) fn build_document_state(
         *local_storage = returned.local_storage;
         *session_storage = returned.session_storage;
         (
-            outcome,
-            err.map(|e| e.to_string()),
+            outcome.clone(),
+            err.map(|e| e.to_string()).or(outcome.uncaught_error),
             returned.child_frames,
             returned.frame_tree,
             Some(actor),
@@ -393,8 +449,9 @@ pub(super) fn build_document_state(
         &mut child_frames,
         &mut frame_tree,
     );
-    let styles = super::viewport::styles_in_viewport(&dom, viewport);
-    dom.clear_style_dirty();
+    let styles = super::viewport::first_page_styles(&dom, viewport);
+    // The layout that scripts keep still needs its own list of changes.
+    let _ = dom.take_style_dirty();
     let layout_start = std::time::Instant::now();
     let layout = compute_layout(&dom, &styles, viewport);
     let layout_us = elapsed_us(layout_start);
@@ -466,12 +523,14 @@ pub(super) fn discover_subresource_hints(
                 continue;
             }
             let mut hint = WireSubresourceHint::get(kind, trimmed.to_owned());
+            hint.referrer = super::request_referrer::element_referrer(dom, slot.slot_index);
             if is_document {
                 hint.iframe_slot = Some(slot.slot_index);
                 hint.iframe_size = Some(super::iframe_paint::iframe_attr_viewport_size(
                     dom,
                     slot.slot_index,
                 ));
+                hint.blocks_files = crate::js::sandbox_blocks_files(slot.attr("sandbox"));
                 if crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0 {
                     hint.request_origin = Some("null".to_owned());
                 }
@@ -491,7 +550,10 @@ pub(super) fn enqueue_static_srcdoc_iframes(frame: &mut FrameState, max_hints: u
         .child_frames
         .iter()
         .filter(|(slot, c)| {
-            !c.loaded && c.url == "about:srcdoc" && !frame.pending_iframes.contains_key(slot)
+            !c.loaded
+                && !c.keeps_document
+                && c.url == "about:srcdoc"
+                && !frame.pending_iframes.contains_key(slot)
         })
         .map(|(&slot, c)| (slot, c.generation, c.allow_scripts))
         .collect();
@@ -548,16 +610,35 @@ pub(super) fn seed_seen_subresources(
         .iter()
         .map(|h| resolve_url_against_base(base_url, &h.raw_url))
         .collect();
+    let urls_of = |kind: WireSubresourceKind| -> HashSet<String> {
+        let same_kind = hints.iter().filter(|hint| hint.kind == kind);
+        same_kind
+            .map(|hint| resolve_url_against_base(base_url, &hint.raw_url))
+            .collect()
+    };
+    let images = urls_of(WireSubresourceKind::Image);
+    let sheets = urls_of(WireSubresourceKind::Stylesheet);
     for slot in dom.iter_slots() {
-        if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"))
-            && let Some(src) = slot.attr("src").map(str::trim).filter(|s| !s.is_empty())
-        {
-            let resolved = resolve_url_against_base(base_url, src);
-            seen.insert(format!(
-                "script:{}:{}:{resolved}",
-                slot.slot_index, slot.generation
-            ));
+        let (kind, attribute, hinted) = match slot.tag() {
+            Some(tag) if tag.eq_ignore_ascii_case("script") => ("script", "src", None),
+            Some(tag) if tag.eq_ignore_ascii_case("img") => ("img", "src", Some(&images)),
+            Some(tag) if tag.eq_ignore_ascii_case("link") => ("stylesheet", "href", Some(&sheets)),
+            _ => continue,
+        };
+        let Some(url) = slot
+            .attr(attribute)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
+            continue;
+        };
+        let resolved = resolve_url_against_base(base_url, url);
+        // An image or a style sheet past the limit has no hint yet. A later turn requests it.
+        if hinted.is_some_and(|urls| !urls.contains(&resolved)) {
+            continue;
         }
+        let (index, generation) = (slot.slot_index, slot.generation);
+        seen.insert(format!("{kind}:{index}:{generation}:{resolved}"));
     }
     seen
 }
@@ -678,90 +759,6 @@ pub(super) fn extract_css_image_urls(css: &str) -> Vec<String> {
     urls
 }
 
-/// Select the best candidate URL from an HTML `srcset` attribute using `sizes`, viewport width,
-/// and device pixel ratio.
-fn select_srcset_url(
-    srcset: &str,
-    sizes: Option<&str>,
-    viewport_w: f32,
-    dpr: f32,
-) -> Option<String> {
-    let mut width_cands: Vec<(f32, &str)> = Vec::new();
-    let mut density_cands: Vec<(f32, &str)> = Vec::new();
-    let mut rest = srcset.trim();
-    while !rest.is_empty() {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
-        if rest.is_empty() {
-            break;
-        }
-        let url_end = rest
-            .find(|c: char| c.is_ascii_whitespace())
-            .unwrap_or(rest.len());
-        let raw_url = rest[..url_end].trim_end_matches(',');
-        let had_trailing_comma = rest[..url_end].ends_with(',');
-        rest = &rest[url_end..];
-        if raw_url.is_empty() {
-            continue;
-        }
-        if had_trailing_comma {
-            density_cands.push((1.0, raw_url));
-            continue;
-        }
-        let desc_end = rest.find(',').unwrap_or(rest.len());
-        let desc = rest[..desc_end].trim();
-        rest = &rest[desc_end..];
-        if let Some(w_str) = desc.strip_suffix('w')
-            && let Ok(w) = w_str.trim().parse::<f32>()
-            && w > 0.0
-        {
-            width_cands.push((w, raw_url));
-        } else if let Some(x_str) = desc.strip_suffix('x')
-            && let Ok(x) = x_str.trim().parse::<f32>()
-            && x > 0.0
-        {
-            density_cands.push((x, raw_url));
-        } else if desc.is_empty() {
-            density_cands.push((1.0, raw_url));
-        }
-    }
-    if !width_cands.is_empty() {
-        let target_w = parse_sizes_fallback_px(sizes, viewport_w) * dpr.max(1.0);
-        return pick_best_candidate(&width_cands, target_w);
-    }
-    pick_best_candidate(&density_cands, dpr.max(1.0))
-}
-
-fn parse_sizes_fallback_px(sizes: Option<&str>, viewport_w: f32) -> f32 {
-    let Some(raw) = sizes else {
-        return viewport_w;
-    };
-    for part in raw.split(',') {
-        let tok = part.split_ascii_whitespace().last().unwrap_or("").trim();
-        if let Some(px) = tok.strip_suffix("px").and_then(|v| v.parse::<f32>().ok())
-            && px.is_finite()
-            && px > 0.0
-        {
-            return px;
-        }
-        if let Some(vw) = tok.strip_suffix("vw").and_then(|v| v.parse::<f32>().ok())
-            && vw.is_finite()
-            && vw > 0.0
-        {
-            return viewport_w * vw / 100.0;
-        }
-    }
-    viewport_w
-}
-
-fn pick_best_candidate(cands: &[(f32, &str)], target: f32) -> Option<String> {
-    cands
-        .iter()
-        .filter(|(val, _)| *val >= target)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .or_else(|| cands.iter().max_by(|a, b| a.0.total_cmp(&b.0)))
-        .map(|(_, url)| (*url).to_owned())
-}
-
 pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) -> u32 {
     let parent = find_element_slot(dom, "head")
         .or_else(|| find_element_slot(dom, "html"))
@@ -779,6 +776,7 @@ pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) -> u32 {
 }
 
 pub(super) use super::frame_font::primary_document_font_style;
+use super::srcset::select_srcset_url;
 pub(super) use super::subresource_hints::wrap_stylesheet_media_query;
 
 pub(super) use super::fetch_hints::{append_pending_fetch_hints, drain_subresource_hints};
@@ -786,5 +784,5 @@ pub(super) use super::frame_state_scripts::{
     SubresourceKind, apply_isolated_scripts_to_frame, apply_script_to_frame,
     apply_script_to_frame_with_current, apply_turn_side_effects, classify_subresource,
     dispatch_dom_event_to_frame, is_module_script_url, parse_fetch_subresource_meta,
-    replay_document_scripts, target_frame_id,
+    queue_turn_messages, replay_document_scripts, target_frame_id,
 };

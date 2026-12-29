@@ -62,6 +62,7 @@ pub(crate) fn build_box_tree_with_resources(
         replaced_meta: HashMap::new(),
         select_options: HashMap::new(),
         textarea_text: HashMap::new(),
+        button_labels: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
         quirks_mode: dom.quirks_mode() == QuirksMode::Quirks,
@@ -199,7 +200,7 @@ pub(super) fn visit_child_slot(
         return;
     };
     let style = styles.get(&child_slot);
-    if should_skip_node(slot, style) {
+    if is_not_rendered(slot, style) {
         return;
     }
     if let NodeKind::Text(text) = &slot.kind {
@@ -304,6 +305,9 @@ fn push_element_box(
     );
     collect_select_options(tree, box_id, dom, slot.slot_index);
     collect_textarea_text(tree, box_id, dom, slot.slot_index);
+    if let Some(label) = crate::engine::input_button_label(slot) {
+        tree.button_labels.insert(box_id.0, label.to_owned());
+    }
     let parent_is_flex_or_grid = matches!(
         node_kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
@@ -325,7 +329,9 @@ fn push_element_box(
     {
         next_frame.collected_children.push(marker_id);
     }
-    if is_closed_details(slot) {
+    if dom.top_layer_place(child_slot).is_some() {
+        tree.html_hints.insert(box_id.0, HtmlLayoutHint::TopLayer);
+    } else if is_closed_details(slot) {
         tree.html_hints
             .insert(box_id.0, HtmlLayoutHint::ClosedDetails);
     } else if slot
@@ -524,7 +530,8 @@ fn flush_anon_block(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxI
     run.clear();
 }
 
-pub(super) fn should_skip_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+/// Return whether nothing at or below `slot` is laid out.
+pub(crate) fn is_not_rendered(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     if matches!(
         slot.kind,
         NodeKind::Comment(_)

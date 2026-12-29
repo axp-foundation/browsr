@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axp_browser_ipc::WireModifiers;
 use url::Url;
 
 use super::bench_subresources::{apply_nav_outcome, restore_turn_state};
 use super::frame_state::{FetchCacheMap, FrameState, take_frame_turn};
 use crate::dom::{SlabDom, parse_html_chunked};
 use crate::error::CoreEngineError;
-use crate::js::activation::UserEvent;
+use crate::js::activation::{KeyPhase, UserEvent, fires_keypress};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::FocusChange;
 use crate::js::{
@@ -179,6 +180,32 @@ pub(super) fn replay_document_scripts(
     frame.cursor = frame.cursor.saturating_add(1);
 }
 
+/// Make the script actor of the page when it has none. It knows which element has the focus.
+pub(super) fn start_page_actor(frame: &mut FrameState) {
+    if frame.js_actor.is_some() {
+        return;
+    }
+    let mut actor = JsRealmActor::new(frame.document_epoch);
+    let in_page = frame.focused_slot.map(|(slot, generation)| ElementHandle {
+        slot,
+        generation,
+        doc_id: None,
+    });
+    let in_child = || {
+        let element = frame.child_input.focused?;
+        let doc_id = frame.frame_tree.doc_id_for_frame(element.frame_id)??;
+        Some(ElementHandle {
+            slot: element.slot,
+            generation: element.generation,
+            doc_id: Some(doc_id),
+        })
+    };
+    if let Some(element) = in_page.or_else(in_child) {
+        actor.start_with_focus(element);
+    }
+    frame.js_actor = Some(actor);
+}
+
 pub(super) fn apply_script_to_frame(
     frame: &mut FrameState,
     source: &str,
@@ -216,6 +243,7 @@ pub(super) fn apply_script_to_frame_with_current(
     let farbling_seed = frame.js_farbling_seed;
     let module_sources = Arc::clone(&frame.module_sources);
     let import_map = Arc::clone(&frame.import_map);
+    start_page_actor(frame);
     let turn_state = take_frame_turn(frame, local_storage);
     let actor = frame
         .js_actor
@@ -241,9 +269,7 @@ pub(super) fn apply_script_to_frame_with_current(
         }
     };
     apply_turn_side_effects(frame, &outcome);
-    frame
-        .queued_agent_messages
-        .extend(outcome.outbound_agent_messages.iter().cloned());
+    queue_turn_messages(frame, &outcome);
     Ok(outcome)
 }
 
@@ -293,6 +319,30 @@ pub(super) fn dispatch_dom_event_to_frame(
     dispatch_user_event_to_frame(frame, target, event, fetch_cache, local_storage).prevented
 }
 
+/// Press and release `key` on an element of the page. Return whether a listener canceled it.
+pub(super) fn type_key_in_frame(
+    frame: &mut FrameState,
+    target: &ElementHandle,
+    key: &str,
+    fetch_cache: &Arc<FetchCacheMap>,
+    local_storage: &mut HashMap<String, String>,
+) -> bool {
+    let modifiers = WireModifiers::default();
+    let mut send = |phase| {
+        let event = UserEvent::Key {
+            phase,
+            key: key.to_owned(),
+            modifiers,
+        };
+        dispatch_user_event_to_frame(frame, target.clone(), event, fetch_cache, local_storage)
+            .prevented
+    };
+    let prevented =
+        send(KeyPhase::Down) || (fires_keypress(key, modifiers) && send(KeyPhase::Press));
+    send(KeyPhase::Up);
+    prevented
+}
+
 /// Result of [`dispatch_user_event_to_frame`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Dispatched {
@@ -310,6 +360,7 @@ pub(super) fn dispatch_user_event_to_frame(
     fetch_cache: &Arc<FetchCacheMap>,
     local_storage: &mut HashMap<String, String>,
 ) -> Dispatched {
+    let had_realm = frame.js_actor.as_ref().is_some_and(JsRealmActor::has_realm);
     if frame.js_actor.is_none() {
         // A page without scripts still needs a realm for inline handlers, links, and forms.
         let dom = match target.doc_id {
@@ -319,7 +370,7 @@ pub(super) fn dispatch_user_event_to_frame(
         if !dom.is_some_and(|dom| event.needs_realm(dom, target.slot)) {
             return Dispatched::default();
         }
-        frame.js_actor = Some(JsRealmActor::new(frame.document_epoch));
+        start_page_actor(frame);
     }
     let url = frame.url.clone();
     let raf_mode = frame.js_raf_mode;
@@ -333,6 +384,17 @@ pub(super) fn dispatch_user_event_to_frame(
         restore_turn_state(frame, local_storage, turn_state);
         return Dispatched::default();
     };
+    let by_user = match event {
+        UserEvent::Click { .. } => true,
+        // The input that came before the realm counts too.
+        UserEvent::PointerDown { .. } | UserEvent::PointerUp { .. } | UserEvent::Key { .. } => {
+            !had_realm
+        }
+        _ => false,
+    };
+    if by_user {
+        actor.start_with_user_activation(crate::js::monotonic_now_ms());
+    }
     let (returned, result) = actor.dispatch_user_event(
         turn_state,
         target,
@@ -369,6 +431,12 @@ pub(super) fn dispatch_user_event_to_frame(
     }
 }
 
+/// Keep the messages of a script turn until the next tick of `frame` sends them.
+pub(super) fn queue_turn_messages(frame: &mut FrameState, outcome: &JsRunOutcome) {
+    let messages = outcome.outbound_agent_messages.iter().cloned();
+    frame.queued_agent_messages.extend(messages);
+}
+
 pub(super) fn elapsed_us(start: std::time::Instant) -> u32 {
     u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX)
 }
@@ -403,7 +471,13 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
         &outcome.unhandled_rejections,
         MAX_CONSOLE_LOGS,
     );
-    if let Some((x, y)) = outcome.scroll_to {
+    if outcome.uncaught_error.is_some() {
+        frame.last_script_error.clone_from(&outcome.uncaught_error);
+    }
+    let restored = super::history_steps::follow_history(frame, &outcome.outbound_agent_messages);
+    let scroll_to = outcome.scroll_to.or(restored);
+    if let Some((x, y)) = scroll_to {
+        frame.history_scroll.cancel_restore();
         (frame.viewport.scroll_x, frame.viewport.scroll_y) = (x.max(0.0), y.max(0.0));
     }
     super::input_context::apply_focus_change(frame, &outcome.focus_change);
@@ -442,11 +516,11 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
     if canvas_changed {
         frame.canvas_frames.clone_from(&outcome.canvas_frames);
     }
-    if outcome.dom_mutated || outcome.scroll_to.is_some() {
+    if outcome.dom_mutated || scroll_to.is_some() {
         frame.styles_dirty |= outcome.dom_mutated;
         frame.layout_dirty = true;
     }
-    if outcome.dom_mutated || outcome.scroll_to.is_some() || canvas_changed {
+    if outcome.dom_mutated || scroll_to.is_some() || canvas_changed {
         frame.mutation_seq = frame.mutation_seq.saturating_add(1);
         frame.cursor = frame.cursor.saturating_add(1);
     }

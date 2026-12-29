@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ecmar::{EcmaResult, Vm};
 
-use crate::css::{ColorScheme, MediaEnv, PseudoStyleMap, StyleMap};
+use crate::css::{ColorScheme, InteractionState, MediaEnv, PseudoStyleMap, StyleMap};
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::images::{DecodedImage, DecodedImageCache};
@@ -15,7 +15,8 @@ use crate::js::cssom_sheet::{active_adopted_css_for_doc, has_adopted_css_for_doc
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
-use crate::js::iframe::with_doc_dom;
+use crate::js::element::ElementHandle;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::layout::{
     CachedBoxTree, FragmentBoxGeom, LayoutTree, PlacedChild, Viewport, fragment_to_layout_tree,
     query_fragment_geometry,
@@ -54,6 +55,10 @@ pub(crate) struct SharedLayoutSnapshot {
     pub(crate) resource_epoch: u64,
     pub(crate) vw: u32,
     pub(crate) vh: u32,
+    pub(crate) scroll_epoch: u64,
+    /// Scroll position of the layout. Fixed and sticky boxes move with it.
+    pub(crate) scroll: (u32, u32),
+    pub(crate) user: InteractionState,
     pub(crate) layout: Arc<LayoutTree>,
     pub(crate) styles: Arc<StyleMap>,
 }
@@ -66,8 +71,9 @@ impl SharedLayoutSnapshot {
             && self.resource_epoch == resource_epoch
             && self.vw == viewport.width.to_bits()
             && self.vh == viewport.height.to_bits()
-            // Sticky boxes move with the scroll position, and scripts lay out the unscrolled page.
-            && (viewport.scroll_x, viewport.scroll_y) == (0.0, 0.0)
+            && self.scroll_epoch == dom.scroll_epoch()
+            && self.user == dom.interaction_state()
+            && self.scroll == (viewport.scroll_x.to_bits(), viewport.scroll_y.to_bits())
     }
 }
 
@@ -87,6 +93,10 @@ impl std::fmt::Debug for SharedLayoutSnapshot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct LayoutCacheKey {
     epoch: u64,
+    /// Number of the last scroll of an element. It moves boxes and keeps their sizes.
+    pub(super) scroll_epoch: u64,
+    /// What the `:hover`, `:active`, and `:focus` selectors match.
+    pub(super) user: InteractionState,
     style_epoch: u64,
     style_change_seq: u64,
     resource_epoch: u64,
@@ -102,6 +112,14 @@ pub(super) struct LayoutCacheKey {
 }
 
 impl LayoutCacheKey {
+    const fn at_scroll_of(self, other: Self) -> Self {
+        Self {
+            scroll_x: other.scroll_x,
+            scroll_y: other.scroll_y,
+            ..self
+        }
+    }
+
     pub(super) fn same_style_inputs(self, other: Self) -> bool {
         self.style_epoch == other.style_epoch
             && self.vw == other.vw
@@ -133,6 +151,12 @@ pub(super) struct DocLayoutEntry {
     pub(super) old_paint: bool,
     pub(super) cached_box_tree: CachedBoxTree,
     pub(super) relayout_runs: u64,
+}
+
+impl DocLayoutEntry {
+    fn is_at(&self, (x, y): (f32, f32)) -> bool {
+        (self.key.scroll_x, self.key.scroll_y) == (x.to_bits(), y.to_bits())
+    }
 }
 
 fn ensure_entry_layout(entry: &mut DocLayoutEntry, dom: &SlabDom) -> Arc<LayoutTree> {
@@ -217,7 +241,7 @@ pub(crate) fn lookup_active_image(
 pub(crate) fn main_document_has_pending_images(vm: &Vm) -> EcmaResult<bool> {
     let base_url = with_bridge(vm, |s| s.base_url.clone()).ok().flatten();
     let cache = get_vm_data::<ActiveImages>(vm).map(|i| Arc::clone(&i.cache));
-    with_doc_dom(vm, None, |state| {
+    read_doc_dom(vm, None, |state| {
         state.dom.iter_slots().any(|slot| {
             if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")) {
                 return false;
@@ -242,9 +266,7 @@ pub(crate) fn main_document_has_pending_images(vm: &Vm) -> EcmaResult<bool> {
 fn layout_cache_key(
     env: &MediaEnv,
     adopted: &[String],
-    epoch: u64,
-    style_epoch: u64,
-    style_change_seq: u64,
+    dom: &SlabDom,
     resource_epoch: u64,
     font_epoch: u64,
     image_epoch: u64,
@@ -263,9 +285,11 @@ fn layout_cache_key(
         ah.finish()
     };
     LayoutCacheKey {
-        epoch,
-        style_epoch,
-        style_change_seq,
+        epoch: dom.mutation_epoch(),
+        scroll_epoch: dom.scroll_epoch(),
+        user: dom.interaction_state(),
+        style_epoch: dom.style_epoch(),
+        style_change_seq: dom.style_change_seq(),
         resource_epoch,
         font_epoch,
         image_epoch,
@@ -313,35 +337,21 @@ pub(crate) fn take_top_doc_shared_layout(
         return None;
     }
     cache.top_layout_dirty = false;
-    let entry = cache.entries.get(&None).filter(|e| !e.old_paint)?;
-    if let Some(ref layout) = entry.layout {
-        return Some(SharedLayoutSnapshot {
-            dom_epoch: entry.key.epoch,
-            style_epoch: entry.key.style_epoch,
-            style_change_seq: entry.key.style_change_seq,
-            resource_epoch: entry.key.resource_epoch,
-            vw: entry.key.vw,
-            vh: entry.key.vh,
-            layout: Arc::clone(layout),
-            styles: Arc::clone(&entry.styles),
-        });
-    }
-    let mut entry = cache.entries.remove(&None)?;
-    let layout = ensure_entry_layout(&mut entry, dom);
-    let snap = SharedLayoutSnapshot {
+    let entry = cache.entries.get_mut(&None).filter(|e| !e.old_paint)?;
+    let layout = ensure_entry_layout(entry, dom);
+    Some(SharedLayoutSnapshot {
         dom_epoch: entry.key.epoch,
         style_epoch: entry.key.style_epoch,
         style_change_seq: entry.key.style_change_seq,
         resource_epoch: entry.key.resource_epoch,
         vw: entry.key.vw,
         vh: entry.key.vh,
+        scroll_epoch: entry.key.scroll_epoch,
+        scroll: (entry.key.scroll_x, entry.key.scroll_y),
+        user: entry.key.user,
         layout,
         styles: Arc::clone(&entry.styles),
-    };
-    if let Some(cache) = get_vm_data_mut::<DocLayoutCache>(vm) {
-        cache.entries.insert(None, entry);
-    }
-    Some(snap)
+    })
 }
 
 /// Remove any cached layout and style state for child document `doc_id`.
@@ -425,24 +435,12 @@ pub(crate) fn compute_doc_layout<R>(
     compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
 }
 
-/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id` with
-/// the given scroll offset, calling `f` with the document DOM and fresh layout tree.
-pub(crate) fn compute_doc_layout_with_scroll<R>(
-    vm: &mut Vm,
-    doc_id: Option<u32>,
-    scroll: (f32, f32),
-    f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
-) -> EcmaResult<R> {
-    compute_doc_layout_and_styles_with_scroll(vm, doc_id, scroll, |dom, tree, _| f(dom, tree))
-}
-
 struct LayoutQueryCtx {
     env: MediaEnv,
     vw: u32,
     vh: u32,
-    scroll: (f32, f32),
-    scroll_x: u32,
-    scroll_y: u32,
+    /// Wanted scroll position. `None` accepts any.
+    scroll: Option<(f32, f32)>,
     scheme: u8,
     has_adopted: bool,
     font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
@@ -452,12 +450,10 @@ struct LayoutQueryCtx {
 }
 
 impl LayoutQueryCtx {
-    fn from_vm(vm: &Vm, doc_id: Option<u32>, scroll: (f32, f32)) -> Self {
+    fn from_vm(vm: &Vm, doc_id: Option<u32>, scroll: Option<(f32, f32)>) -> Self {
         let env = media_env_for_doc(vm, doc_id);
         let vw = env.viewport_width.to_bits();
         let vh = env.viewport_height.to_bits();
-        let scroll_x = scroll.0.to_bits();
-        let scroll_y = scroll.1.to_bits();
         let scheme = color_scheme_tag(env.color_scheme);
         let has_adopted = has_adopted_css_for_doc(vm, doc_id);
         let font_faces =
@@ -471,8 +467,6 @@ impl LayoutQueryCtx {
             vw,
             vh,
             scroll,
-            scroll_x,
-            scroll_y,
             scheme,
             has_adopted,
             font_faces,
@@ -500,21 +494,22 @@ impl LayoutQueryCtx {
         if entry.key.adopted != 0
             || entry.key.vw != self.vw
             || entry.key.vh != self.vh
-            || entry.key.scroll_x != self.scroll_x
-            || entry.key.scroll_y != self.scroll_y
+            || self.scroll.is_some_and(|at| !entry.is_at(at))
             || entry.key.color_scheme != self.scheme
             || entry.key.font_epoch != self.font_epoch
             || entry.key.image_epoch != self.image_epoch
         {
             return Ok(None);
         }
-        with_doc_dom(vm, doc_id, |state| {
+        read_doc_dom(vm, doc_id, |state| {
             let res_epoch = if doc_id.is_none() {
                 state.layout_resources.resource_epoch
             } else {
                 0
             };
             if entry.key.epoch == state.dom.mutation_epoch()
+                && entry.key.scroll_epoch == state.dom.scroll_epoch()
+                && entry.key.user == state.dom.interaction_state()
                 && entry.key.style_epoch == state.dom.style_epoch()
                 && entry.key.style_change_seq == state.dom.style_change_seq()
                 && entry.key.resource_epoch == res_epoch
@@ -527,61 +522,65 @@ impl LayoutQueryCtx {
     }
 }
 
-/// Query border-box, border, padding, and offset-parent geometry for `dom_slot`
-/// directly from the cached [`PlacedChild`] without materializing a [`LayoutTree`].
-pub(crate) fn compute_doc_fragment_geom<R>(
+type ScrollPosition = (f32, f32);
+type GeomQuery<'a> = &'a dyn Fn(u32) -> Option<FragmentBoxGeom>;
+
+/// Query the geometry of single boxes from the cached [`PlacedChild`], without a [`LayoutTree`].
+///
+/// Fixed and sticky boxes can stand where they were at an earlier scroll position.
+/// [`compute_client_geom`] has them in the right place.
+pub(crate) fn compute_doc_geom<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
-    dom_slot: u32,
-    f: impl FnOnce(&SlabDom, Option<&FragmentBoxGeom>) -> R,
+    f: impl FnOnce(&SlabDom, GeomQuery<'_>) -> R,
 ) -> EcmaResult<R> {
-    compute_doc_fragment_geom_with_scroll(vm, doc_id, dom_slot, (0.0, 0.0), f)
+    compute_doc_geom_at(vm, doc_id, None, f)
 }
 
-/// Query border-box, border, padding, and offset-parent geometry for `dom_slot`
-/// with the given scroll offset directly from the cached [`PlacedChild`].
-pub(crate) fn compute_doc_fragment_geom_with_scroll<R>(
+/// Query the geometry of the element `handle` and the boxes around it in the right place.
+///
+/// `f` also gets the scroll position to subtract.
+pub(crate) fn compute_client_geom<R>(
     vm: &mut Vm,
-    doc_id: Option<u32>,
-    dom_slot: u32,
-    scroll: (f32, f32),
-    f: impl FnOnce(&SlabDom, Option<&FragmentBoxGeom>) -> R,
+    handle: &ElementHandle,
+    f: impl FnOnce(&SlabDom, GeomQuery<'_>, (f32, f32)) -> R,
 ) -> EcmaResult<R> {
-    let ctx = LayoutQueryCtx::from_vm(vm, doc_id, scroll);
-    let mut f = Some(f);
-    if let Some(out) = ctx.fast_hit(vm, doc_id, |dom, entry| {
-        let geom = query_entry_fragment_geom(entry, dom, dom_slot);
-        f.take().map(|cb| cb(dom, geom.as_ref()))
-    })? {
-        return Ok(out);
-    }
-    let Some(cb) = f else {
-        return Err(type_error("missing fragment geometry callback"));
-    };
-    ensure_doc_entry_slow(vm, doc_id, &ctx, |dom, entry| {
-        let geom = query_entry_fragment_geom(entry, dom, dom_slot);
-        cb(dom, geom.as_ref())
-    })
+    let (now, wanted) = client_scroll(vm, handle)?;
+    compute_doc_geom_at(vm, handle.doc_id, wanted, |dom, query| f(dom, query, now))
 }
 
-/// Run repeated single-slot fragment geometry queries over the cached [`PlacedChild`]
-/// without materializing a [`LayoutTree`].
-#[allow(dead_code)]
-pub(crate) fn compute_doc_fragment_query<R>(
+/// Return the scroll position of the document of `handle`, and the one its layout needs.
+///
+/// Only a fixed or sticky element, or one inside it, needs a new layout after the document
+/// scrolled.
+fn client_scroll(
     vm: &mut Vm,
-    doc_id: Option<u32>,
-    f: impl FnOnce(&SlabDom, &dyn Fn(u32) -> Option<FragmentBoxGeom>) -> R,
-) -> EcmaResult<R> {
-    compute_doc_fragment_query_with_scroll(vm, doc_id, (0.0, 0.0), f)
+    handle: &ElementHandle,
+) -> EcmaResult<(ScrollPosition, Option<ScrollPosition>)> {
+    let now = crate::js::page_scroll::doc_scroll(vm, handle.doc_id);
+    let is_current = get_vm_data::<DocLayoutCache>(vm)
+        .and_then(|cache| cache.entries.get(&handle.doc_id))
+        .is_some_and(|entry| entry.is_at(now));
+    let moves = !is_current
+        && compute_doc_geom(vm, handle.doc_id, |dom, query| {
+            // The parts of a drawing have no box, so the box around them counts.
+            let mut slot = handle.slot;
+            while let Some(node) = dom.get(slot) {
+                if let Some(geom) = query(slot) {
+                    return geom.moves_with_page;
+                }
+                slot = node.parent;
+            }
+            false
+        })?;
+    Ok((now, moves.then_some(now)))
 }
 
-/// Run repeated single-slot fragment geometry queries with the given scroll offset
-/// over the cached [`PlacedChild`] without materializing a [`LayoutTree`].
-pub(crate) fn compute_doc_fragment_query_with_scroll<R>(
+fn compute_doc_geom_at<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
-    scroll: (f32, f32),
-    f: impl FnOnce(&SlabDom, &dyn Fn(u32) -> Option<FragmentBoxGeom>) -> R,
+    scroll: Option<(f32, f32)>,
+    f: impl FnOnce(&SlabDom, GeomQuery<'_>) -> R,
 ) -> EcmaResult<R> {
     let ctx = LayoutQueryCtx::from_vm(vm, doc_id, scroll);
     let mut f = Some(f);
@@ -592,7 +591,7 @@ pub(crate) fn compute_doc_fragment_query_with_scroll<R>(
         return Ok(out);
     }
     let Some(cb) = f else {
-        return Err(type_error("missing fragment query callback"));
+        return Err(type_error("missing geometry callback"));
     };
     ensure_doc_entry_slow(vm, doc_id, &ctx, |dom, entry| {
         let query = |slot| query_entry_fragment_geom(entry, dom, slot);
@@ -602,18 +601,36 @@ pub(crate) fn compute_doc_fragment_query_with_scroll<R>(
 
 /// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
 /// calling `f` with the document DOM, fresh layout tree, and computed styles.
+///
+/// Fixed and sticky boxes can stand where they were at an earlier scroll position.
+/// [`compute_client_layout`] has them in the right place.
 pub(crate) fn compute_doc_layout_and_styles<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
-    compute_doc_layout_and_styles_with_scroll(vm, doc_id, (0.0, 0.0), f)
+    compute_doc_layout_at(vm, doc_id, None, f)
 }
 
-fn compute_doc_layout_and_styles_with_scroll<R>(
+/// Compute or reuse a layout with the element `handle` in the right place, for its client rects.
+///
+/// `f` also gets the scroll position to subtract.
+pub(crate) fn compute_client_layout<R>(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap, (f32, f32)) -> R,
+) -> EcmaResult<R> {
+    let (now, wanted) = client_scroll(vm, handle)?;
+    compute_doc_layout_at(vm, handle.doc_id, wanted, |dom, tree, styles| {
+        f(dom, tree, styles, now)
+    })
+}
+
+/// Compute or reuse the layout of `doc_id` at `scroll`. `None` accepts any scroll position.
+pub(crate) fn compute_doc_layout_at<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
-    scroll: (f32, f32),
+    scroll: Option<(f32, f32)>,
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
     let ctx = LayoutQueryCtx::from_vm(vm, doc_id, scroll);
@@ -651,19 +668,18 @@ fn ensure_doc_entry_slow<R>(
         } else {
             0
         };
+        let scroll = ctx.scroll.unwrap_or_else(|| state.scroll_of(doc_id));
         let key = layout_cache_key(
             &ctx.env,
             &adopted,
-            state.dom.mutation_epoch(),
-            state.dom.style_epoch(),
-            state.dom.style_change_seq(),
+            &state.dom,
             res_epoch,
             ctx.font_epoch,
             ctx.image_epoch,
-            ctx.scroll,
+            scroll,
         );
         if let Some(ref mut entry) = prev
-            && entry.key == key
+            && (entry.key == key || (ctx.scroll.is_none() && entry.key.at_scroll_of(key) == key))
         {
             let out = f(&state.dom, entry);
             return prev.map(|e| (e, out, false));
@@ -671,8 +687,8 @@ fn ensure_doc_entry_slow<R>(
         let vp = Viewport {
             width: ctx.env.viewport_width,
             height: ctx.env.viewport_height,
-            scroll_x: ctx.scroll.0,
-            scroll_y: ctx.scroll.1,
+            scroll_x: scroll.0,
+            scroll_y: scroll.1,
         };
         let mut entry = build_or_update_doc_layout(
             doc_id,

@@ -15,19 +15,11 @@ use crate::js::ecmar_rt::{
     throw_dom_exception,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
-use crate::js::events::element_dispatch_event;
-use crate::js::iframe::with_doc_dom;
-
-use super::make_toggle_event;
+use crate::js::iframe::{change_doc_dom, with_doc_dom};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
 type NodeKey = (Option<u32>, u32, u32);
-
-#[derive(Default)]
-struct PopoverState {
-    open: HashSet<NodeKey>,
-}
 
 #[derive(Default)]
 struct InternalsState {
@@ -49,7 +41,6 @@ fn node_key(h: &ElementHandle) -> NodeKey {
 
 /// Install standard `HTMLElement.prototype` members.
 pub(super) fn install_html_element_std_members(vm: &mut Vm, html_proto: Handle) -> EcmaResult<()> {
-    crate::js::ecmar_rt::init_vm_data(vm, PopoverState::default());
     crate::js::ecmar_rt::init_vm_data(vm, InternalsState::default());
     define_stateless_accessor(
         vm,
@@ -72,9 +63,7 @@ pub(super) fn install_html_element_std_members(vm: &mut Vm, html_proto: Handle) 
         Some(el_get_popover),
         Some(el_set_popover),
     )?;
-    define_stateless_method(vm, html_proto, "showPopover", el_show_popover)?;
-    define_stateless_method(vm, html_proto, "hidePopover", el_hide_popover)?;
-    define_stateless_method(vm, html_proto, "togglePopover", el_toggle_popover)?;
+    crate::js::top_layer::install_popover_members(vm, html_proto)?;
     define_stateless_method(vm, html_proto, "attachInternals", el_attach_internals)?;
     Ok(())
 }
@@ -177,7 +166,7 @@ fn el_get_popover(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<J
 fn el_set_popover(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let h = require_live_handle(vm, this)?;
     let raw = arg(args, 0);
-    with_doc_dom(vm, h.doc_id, |state| {
+    change_doc_dom(vm, h.doc_id, |vm, state| {
         if let Some(n) = state.dom.get_mut(h.slot)
             && n.generation == h.generation
         {
@@ -191,144 +180,6 @@ fn el_set_popover(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
         }
     })?;
     Ok(js_undef())
-}
-
-fn require_popover_attr(vm: &mut Vm, h: &ElementHandle) -> EcmaResult<()> {
-    let has = with_doc_dom(vm, h.doc_id, |state| {
-        state
-            .dom
-            .get_checked(h.slot, h.generation)
-            .is_some_and(|n| n.attr("popover").is_some())
-    })?;
-    if !has {
-        return Err(throw_dom_exception(
-            vm,
-            "NotSupportedError",
-            "Not supported on elements that do not have a valid value for the 'popover' attribute.",
-        ));
-    }
-    Ok(())
-}
-
-fn close_other_auto_popovers(vm: &mut Vm, h: &ElementHandle) -> EcmaResult<()> {
-    let key = node_key(h);
-    let open_keys: Vec<NodeKey> = get_vm_data::<PopoverState>(vm)
-        .map(|st| {
-            st.open
-                .iter()
-                .copied()
-                .filter(|k| *k != key && k.0 == h.doc_id)
-                .collect()
-        })
-        .unwrap_or_default();
-    if open_keys.is_empty() {
-        return Ok(());
-    }
-    let to_close = with_doc_dom(vm, h.doc_id, |state| {
-        let is_auto = state
-            .dom
-            .get_checked(h.slot, h.generation)
-            .and_then(|n| normalize_popover_attr(n.attr("popover")))
-            == Some("auto");
-        if !is_auto {
-            return Vec::new();
-        }
-        let mut ancestors = HashSet::new();
-        let mut cur = state.dom.get(h.slot).map_or(NO_NODE, |n| n.parent);
-        for _ in 0..MAX_ANCESTOR_HOPS {
-            let Some(node) = state.dom.get(cur) else {
-                break;
-            };
-            ancestors.insert(cur);
-            cur = node.parent;
-        }
-        open_keys
-            .into_iter()
-            .filter(|&(_, slot, generation)| {
-                !ancestors.contains(&slot)
-                    && state.dom.get_checked(slot, generation).is_some_and(|n| {
-                        n.popover_open && normalize_popover_attr(n.attr("popover")) == Some("auto")
-                    })
-            })
-            .map(|(doc_id, slot, generation)| ElementHandle {
-                slot,
-                generation,
-                doc_id,
-            })
-            .collect::<Vec<_>>()
-    })?;
-    for other in to_close {
-        set_popover_open(vm, &other, false)?;
-    }
-    Ok(())
-}
-
-fn set_popover_open(vm: &mut Vm, h: &ElementHandle, open: bool) -> EcmaResult<()> {
-    let key = node_key(h);
-    let was_open = with_doc_dom(vm, h.doc_id, |state| {
-        state
-            .dom
-            .get_checked(h.slot, h.generation)
-            .is_some_and(|n| n.popover_open)
-    })?;
-    if was_open == open {
-        return Ok(());
-    }
-    let old_s = if was_open { "open" } else { "closed" };
-    let new_s = if open { "open" } else { "closed" };
-    let target_val = JsValue::from_handle(make_element_object(h.clone(), vm)?);
-    let before = make_toggle_event(vm, "beforetoggle", old_s, new_s)?;
-    let _ = element_dispatch_event(vm, target_val, &[before])?;
-    if open {
-        close_other_auto_popovers(vm, h)?;
-    }
-    if let Some(st) = get_vm_data_mut::<PopoverState>(vm) {
-        if open {
-            st.open.insert(key);
-        } else {
-            st.open.remove(&key);
-        }
-    }
-    with_doc_dom(vm, h.doc_id, |state| {
-        if let Some(n) = state.dom.get_mut(h.slot)
-            && n.generation == h.generation
-        {
-            n.popover_open = open;
-            state.dom_mutated = true;
-        }
-    })?;
-    let toggle = make_toggle_event(vm, "toggle", old_s, new_s)?;
-    let _ = element_dispatch_event(vm, target_val, &[toggle])?;
-    Ok(())
-}
-
-fn el_show_popover(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    require_popover_attr(vm, &h)?;
-    set_popover_open(vm, &h, true)?;
-    Ok(js_undef())
-}
-
-fn el_hide_popover(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    require_popover_attr(vm, &h)?;
-    set_popover_open(vm, &h, false)?;
-    Ok(js_undef())
-}
-
-fn el_toggle_popover(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    require_popover_attr(vm, &h)?;
-    let key = node_key(&h);
-    let was_open = get_vm_data::<PopoverState>(vm).is_some_and(|st| st.open.contains(&key));
-    let force = arg(args, 0);
-    let next = if force.is_undefined() {
-        !was_open
-    } else {
-        vm.is_truthy(force)
-    };
-    set_popover_open(vm, &h, next)?;
-    Ok(js_bool(next))
 }
 
 #[derive(Default)]

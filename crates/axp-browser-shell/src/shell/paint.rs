@@ -369,7 +369,7 @@ fn paint_content_and_overlays(
             if ctx
                 .state
                 .active_tab()
-                .is_some_and(|t| is_internal_url(&t.url))
+                .is_some_and(|t| is_internal_url(t.shown_url()))
             {
                 render_internal_page_with_interaction(
                     buf,
@@ -452,7 +452,7 @@ fn paint_split_content_panes(
         && ctx
             .state
             .active_tab()
-            .is_some_and(|t| is_internal_url(&t.url));
+            .is_some_and(|t| is_internal_url(t.shown_url()));
     if include_content
         && !active_is_internal
         && let Some((pw, ph, rgba)) = web_pane

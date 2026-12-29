@@ -2,7 +2,9 @@
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::js::ecmar_rt::{alloc_object, arg, define_stateless_method, js_bool, js_str, set_prop};
+use crate::js::ecmar_rt::{
+    alloc_object, arg, define_stateless_method, js_bool, js_str, set_prop, string_of,
+};
 
 /// Install `window.CSS` (`supports`, `escape`) on `win`.
 pub(crate) fn install_css_api(vm: &mut Vm, win: Handle) -> EcmaResult<()> {
@@ -21,11 +23,11 @@ fn css_supports(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
         return Ok(js_bool(false));
     }
     if args.len() >= 2 {
-        let prop = vm.format_value(arg(args, 0));
-        let value = vm.format_value(arg(args, 1));
+        let prop = string_of(vm, arg(args, 0));
+        let value = string_of(vm, arg(args, 1));
         return Ok(js_bool(supports_declaration(&prop, &value)));
     }
-    let condition = vm.format_value(arg(args, 0));
+    let condition = string_of(vm, arg(args, 0));
     Ok(js_bool(eval_supports_condition(condition.trim())))
 }
 
@@ -39,7 +41,7 @@ fn eval_supports_condition(raw: &str) -> bool {
 
 /// `CSS.escape(ident)` per CSSOM §2.1 "The `escape()` method".
 fn css_escape(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let value = vm.format_value(arg(args, 0));
+    let value = string_of(vm, arg(args, 0));
     let mut out = String::with_capacity(value.len());
     let chars: Vec<char> = value.chars().collect();
     let len = chars.len();

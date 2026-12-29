@@ -340,6 +340,8 @@ pub const LONGHAND_PROPERTIES: &[LonghandDef] = &[
     ),
     lh("scroll-snap-align", "none", false, LonghandKind::Keyword),
     lh("scroll-snap-type", "none", false, LonghandKind::Keyword),
+    lh("scrollbar-color", "auto", true, LonghandKind::Raw),
+    lh("scrollbar-width", "auto", false, LonghandKind::Keyword),
     lh("tab-size", "8", true, LonghandKind::Raw),
     lh("table-layout", "auto", false, LonghandKind::Keyword),
     lh("text-align", "start", true, LonghandKind::Keyword),
@@ -434,7 +436,7 @@ mod tests {
 
     #[test]
     fn longhand_table_is_strictly_sorted_and_unique() {
-        assert_eq!(LONGHAND_PROPERTIES.len(), 199);
+        assert_eq!(LONGHAND_PROPERTIES.len(), 201);
         for pair in LONGHAND_PROPERTIES.windows(2) {
             assert!(
                 pair[0].name < pair[1].name,

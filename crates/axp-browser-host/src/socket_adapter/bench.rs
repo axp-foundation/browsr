@@ -4,13 +4,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axp_browser_ipc::{HostToRenderer, MAX_SUBRESOURCE_HINTS, RendererToHost, WireSubresourceHint};
+use axp_browser_ipc::{
+    HostToRenderer, MAX_SUBRESOURCE_HINTS, RendererToHost, WirePageAttention, WireSubresourceHint,
+};
 
 use super::adapter::SocketPairAdapter;
 use super::net_bridge::{MAX_SUBRESOURCE_BYTES, fetch_single_hint, host_key_for_url};
 use super::url_util::{TabFetchLimiter, acquire_fetch_permits};
 use super::wire_codec::unexpected_or_error;
 use crate::error::HostError;
+use crate::window_message::WindowMessage;
 
 /// Maximum multi-round subresource fetch iterations per [`SocketPairAdapter::drain_subresources`] call.
 pub const MAX_SUBRESOURCE_ROUNDS: usize = 32;
@@ -46,8 +49,11 @@ pub struct TickFrameOutcome {
     pub realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
     /// Media commands of the frame and of its child frames in other processes.
     pub media_requests: Vec<crate::media_player::MediaRequest>,
-    /// `true` when a child document in another process changed.
-    pub child_frames_changed: bool,
+    /// `true` when the picture changed without a change of this page: a child document in another
+    /// process changed, or the text caret blinked.
+    pub needs_paint: bool,
+    /// Messages about windows in other tabs, from the page and its child frames.
+    pub window_messages: Vec<crate::window_message::WindowMessage>,
 }
 
 /// Result returned by [`SocketPairAdapter::click_selector`].
@@ -116,12 +122,16 @@ impl SocketPairAdapter {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
+        attention: Option<WirePageAttention>,
     ) -> Result<TickFrameOutcome, HostError> {
         let reply = self
             .call(HostToRenderer::TickFrame {
                 frame_id,
                 advance_ms,
                 run_raf,
+                document_epoch,
+                attention,
             })
             .await?;
         match reply {
@@ -132,6 +142,7 @@ impl SocketPairAdapter {
                 pending_raf,
                 mutation_seq,
                 next_due_ms,
+                needs_paint,
                 last_script_error,
                 navigation,
                 cancelled_fetch_ids,
@@ -141,11 +152,15 @@ impl SocketPairAdapter {
                 mut realtime_commands,
                 idb_ops,
             } => {
-                let mut media_requests = self
+                let media = self
                     .take_media_requests(frame_id, &mut realtime_commands)
                     .await;
-                self.release_commands(frame_id, &mut realtime_commands, &mut media_requests)
-                    .await;
+                let mut commands = crate::PageCommands {
+                    realtime: realtime_commands,
+                    media,
+                    windows: Vec::new(),
+                };
+                self.release_commands(frame_id, &mut commands).await;
                 if !cookie_writes.is_empty()
                     || !child_storage_writes.is_empty()
                     || !idb_ops.is_empty()
@@ -175,9 +190,10 @@ impl SocketPairAdapter {
                     cookie_writes,
                     child_storage_writes,
                     outbound_cross_process_messages,
-                    realtime_commands,
-                    media_requests,
-                    child_frames_changed: false,
+                    realtime_commands: commands.realtime,
+                    media_requests: commands.media,
+                    needs_paint,
+                    window_messages: commands.windows,
                 })
             }
             other => Err(unexpected_or_error(other, "TickFrameResult")),
@@ -191,10 +207,44 @@ impl SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
     ) -> Result<TickFrameOutcome, HostError> {
+        self.tick_document(frame_id, advance_ms, run_raf, None, None)
+            .await
+    }
+
+    async fn tick_document(
+        &self,
+        frame_id: u64,
+        advance_ms: u64,
+        run_raf: bool,
+        document_epoch: Option<u64>,
+        attention: Option<WirePageAttention>,
+    ) -> Result<TickFrameOutcome, HostError> {
         self.reap_crashed_oopif_children(frame_id).await;
+        let focused_child = match self.oopif_bridge.as_ref() {
+            Some(bridge) => bridge.focused_frame(self, frame_id).await,
+            None => None,
+        };
+        let page_attention = match (attention, focused_child) {
+            (Some(WirePageAttention::Focused), Some(child)) => {
+                Some(WirePageAttention::FocusInFrame(child))
+            }
+            _ => attention,
+        };
         let mut out = self
-            .tick_frame_single_process(frame_id, advance_ms, run_raf)
+            .tick_frame_single_process(
+                frame_id,
+                advance_ms,
+                run_raf,
+                document_epoch,
+                page_attention,
+            )
             .await?;
+        let (windows, frames) = crate::window_message::split_window_messages(std::mem::take(
+            &mut out.outbound_cross_process_messages,
+        ));
+        out.outbound_cross_process_messages = frames;
+        out.window_messages
+            .extend(windows.into_iter().map(WindowMessage::of_page));
         if let Some(bridge) = self.oopif_bridge.as_ref() {
             bridge.register_parent_adapter(frame_id, self.clone()).await;
             if !out.outbound_cross_process_messages.is_empty() {
@@ -209,9 +259,11 @@ impl SocketPairAdapter {
                 .resize_children(frame_id, self, frame_id, out.mutation_seq)
                 .await;
             bridge
-                .tick_children_and_route(frame_id, advance_ms, run_raf)
+                .tick_children_and_route(frame_id, advance_ms, run_raf, page_attention)
                 .await
                 .merge_into(&mut out);
+            out.window_messages
+                .extend(bridge.take_window_messages(frame_id).await);
         }
         Ok(out)
     }
@@ -307,6 +359,7 @@ impl SocketPairAdapter {
                 html: Some(html.to_owned()),
                 local_storage_seed,
                 idb_seed,
+                source: axp_browser_ipc::WireDocumentSource::default(),
             })
             .await?;
         self.finish_navigation(reply).await
@@ -317,9 +370,11 @@ impl SocketPairAdapter {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
+        attention: Option<WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let out = self
-            .tick_frame_with_raf(frame_id, advance_ms, run_raf)
+            .tick_document(frame_id, advance_ms, run_raf, document_epoch, attention)
             .await?;
         Ok(crate::adapter::FrameTickResult {
             frame_id: out.frame_id,
@@ -333,7 +388,8 @@ impl SocketPairAdapter {
             cancelled_fetch_ids: out.cancelled_fetch_ids,
             realtime_commands: out.realtime_commands,
             media_requests: out.media_requests,
-            child_frames_changed: out.child_frames_changed,
+            needs_paint: out.needs_paint,
+            window_messages: out.window_messages,
         })
     }
 

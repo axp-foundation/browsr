@@ -209,12 +209,15 @@ impl ShellState {
             context_menu: ContextMenuState::default(),
             popovers: crate::popovers::PopoverStack::new(),
             modal_dialog: crate::dialogs::ModalDialogState::new(),
+            form_resend: None,
             toasts: crate::exceptions::ToastQueue::new(),
             onboarding: crate::internal_pages::OnboardingState::default(),
             agent_sessions: crate::agent_sessions::AgentSessionController::new(),
             devtools_workspace: crate::devtools_suite::DevToolsWorkspace::new(),
             permissions: PermissionQueue::new(),
             autoplay_blocked: None,
+            incoming_copy: String::new(),
+            unplaced_downloads: std::collections::VecDeque::new(),
             stored_permissions: Vec::new(),
             crash_reports: Vec::new(),
             report_site_category: BrokenSiteCategory::Layout,
@@ -327,6 +330,9 @@ impl ShellState {
                     is_pinned: prev.is_some_and(|t| t.is_pinned),
                     tls_secure: url.starts_with("https://"),
                     agent_active: prev.is_some_and(|t| t.agent_active),
+                    can_go_back: prev.is_some_and(|t| t.can_go_back),
+                    can_go_forward: prev.is_some_and(|t| t.can_go_forward),
+                    load_error: prev.filter(|t| t.url == *url).and_then(|t| t.load_error),
                 });
             }
             let valid = |id: u64| next_tabs.iter().any(|t| t.tab_id == id);
@@ -486,11 +492,16 @@ impl ShellState {
             let Some(tab_id) = item.get("tab_id").and_then(Value::as_u64) else {
                 continue;
             };
-            let url = item
-                .get("url")
-                .and_then(Value::as_str)
+            // The tab shows the address that did not load, not the page before it.
+            let failed_url = item.pointer("/load_error/url").and_then(Value::as_str);
+            let url = failed_url
+                .or_else(|| item.get("url")?.as_str())
                 .unwrap_or_default()
                 .to_owned();
+            if failed_url.is_some() {
+                tabs.push((tab_id, derive_tab_title(None, &url), url));
+                continue;
+            }
             let raw_title = item.get("title").and_then(Value::as_str);
             let fallback_prev = existing_titles
                 .get(&tab_id)
@@ -506,6 +517,15 @@ impl ShellState {
         }
         let active_tab_id = value.get("active_tab_id").and_then(Value::as_u64);
         self.apply_host_tab_sync(&tabs, active_tab_id);
+        let Some(ws) = self.active_workspace_mut() else {
+            return;
+        };
+        for item in items {
+            let tab_id = item.get("tab_id").and_then(Value::as_u64);
+            if let Some(tab) = ws.tabs.iter_mut().find(|t| Some(t.tab_id) == tab_id) {
+                tab.apply_position(item);
+            }
+        }
     }
 
     fn apply_bookmarks_snapshot(&mut self, value: &Value) {
@@ -761,6 +781,7 @@ impl ShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axp_browser_proto::LoadErrorKind;
 
     #[test]
     fn host_backed_state_never_mints_local_tab_ids() {
@@ -817,6 +838,44 @@ mod tests {
         assert_eq!(ws.tabs[0].url, "https://new.example");
         assert_eq!(ws.active_tab_id, Some(11));
         assert_eq!(state.omnibox.text, "https://rust-lang.org");
+    }
+
+    #[test]
+    fn an_address_that_did_not_load_shows_the_reason() {
+        let mut state = ShellState::new_host_backed();
+        let tabs = |load_error: &str| {
+            format!(
+                r#"{{"active_tab_id": 1, "tabs": [{{"tab_id": 1, "url": "https://a.test/",
+                    "title": "Before", "can_go_back": true, "load_error": {load_error}}}]}}"#
+            )
+        };
+        let failed = tabs(r#"{"kind": "dns", "url": "https://gone.test/x"}"#);
+        state.reconcile_state_snapshot("state://browser/tabs", 1, &failed);
+        let tab = state.active_tab().expect("tab").clone();
+        assert_eq!(tab.shown_url(), "browsr://dns");
+        assert!(crate::internal_pages::is_internal_url(tab.shown_url()));
+        assert_eq!(state.omnibox.text, "https://gone.test/x");
+        assert_ne!(tab.title, "Before");
+
+        state.reconcile_state_snapshot("state://browser/tabs", 2, &tabs("null"));
+        let tab = state.active_tab().expect("tab");
+        assert_eq!(
+            (tab.shown_url(), tab.title.as_str()),
+            ("https://a.test/", "Before")
+        );
+        for kind in [
+            LoadErrorKind::Offline,
+            LoadErrorKind::Dns,
+            LoadErrorKind::Timeout,
+            LoadErrorKind::Certificate,
+            LoadErrorKind::Unreachable,
+            LoadErrorKind::BadAnswer,
+        ] {
+            assert!(
+                crate::internal_pages::is_internal_url(kind.page()),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

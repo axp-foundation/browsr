@@ -5,14 +5,12 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use super::dom_tools::attach_range_rect_methods;
-use super::editing::{read_clipboard_text, write_clipboard_text};
 use crate::js::dom_extras::{active_viewport_size, document_element_from_point};
 use crate::js::dom_ranges::{RangeInner, make_range_object};
 use crate::js::ecmar_rt::{
-    alloc_object, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
-    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
-    make_resolved_promise, set_prop,
+    alloc_object, arg_f64, define_accessor, define_method, define_readonly_prop, get_prop,
+    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_undef, make_resolved_promise,
+    set_prop,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
@@ -24,7 +22,7 @@ use crate::js::events_plain::{
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{read_doc_id, with_doc_dom};
-use crate::js::iframe_lifecycle::call_in_doc;
+use crate::js::uncaught::call_listener;
 use crate::js::web_apis::find_first_matching;
 
 /// Per-realm pointer capture state mapping `pointerId` -> captured element handle.
@@ -106,7 +104,7 @@ pub(super) fn install_interaction_apis(
         Box::new(doc_caret_position_from_point),
     )?;
 
-    install_navigator_clipboard(vm, window)?;
+    super::clipboard::install_clipboard(vm, window)?;
     install_visual_viewport(vm, window)?;
     Ok(())
 }
@@ -230,6 +228,28 @@ fn target_node_at_point(
     })
 }
 
+/// Return the text node and the offset at the point in `args`, or the start of `element`.
+fn text_at_point(
+    vm: &mut Vm,
+    element: ElementHandle,
+    args: &[JsValue],
+) -> EcmaResult<(ElementHandle, usize)> {
+    let at = (
+        arg_f64(vm, args, 0).unwrap_or(0.0) as f32,
+        arg_f64(vm, args, 1).unwrap_or(0.0) as f32,
+    );
+    let is_field = with_doc_dom(vm, element.doc_id, |state| {
+        let node = state.dom.get(element.slot);
+        node.is_some_and(crate::raster::is_text_field_slot)
+    })?;
+    let found = if is_field {
+        None
+    } else {
+        crate::js::range_rects::text_position(vm, &element, at)?
+    };
+    Ok(found.unwrap_or((element, 0)))
+}
+
 pub(crate) fn doc_caret_range_from_point(
     vm: &mut Vm,
     this: JsValue,
@@ -238,18 +258,18 @@ pub(crate) fn doc_caret_range_from_point(
     let Some(h) = target_node_at_point(vm, this, args)? else {
         return Ok(js_null());
     };
+    let (h, offset) = text_at_point(vm, h, args)?;
     let doc_id = h.doc_id;
     let range = make_range_object(
         vm,
         RangeInner {
             start_container: Some(h.clone()),
-            start_offset: 0,
+            start_offset: offset,
             end_container: Some(h),
-            end_offset: 0,
+            end_offset: offset,
             doc_id,
         },
     )?;
-    attach_range_rect_methods(vm, range)?;
     Ok(JsValue::from_handle(range))
 }
 
@@ -271,10 +291,11 @@ pub(crate) fn doc_caret_position_from_point(
     let Some(h) = target_node_at_point(vm, this, args)? else {
         return Ok(js_null());
     };
+    let (h, text_offset) = text_at_point(vm, h, args)?;
     let node_obj = make_element_object(h.clone(), vm)?;
     let px = arg_f64(vm, args, 0).unwrap_or(0.0);
     let py = arg_f64(vm, args, 1).unwrap_or(0.0);
-    let offset = textarea_caret_offset_at_point(vm, &h, node_obj, px, py);
+    let offset = text_offset.max(textarea_caret_offset_at_point(vm, &h, node_obj, px, py));
     let pos = alloc_object(vm)?;
     define_readonly_prop(vm, pos, "offsetNode", JsValue::from_handle(node_obj))?;
     define_readonly_prop(vm, pos, "offset", js_num(offset as f64))?;
@@ -436,54 +457,6 @@ fn wrap_textarea_lines(value: &str, content_w: f64, font_size: f64) -> Vec<(usiz
     out
 }
 
-fn install_navigator_clipboard(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    let nav_val = get_prop(vm, window, "navigator")
-        .ok()
-        .filter(|v| !v.is_nullish())
-        .or_else(|| vm.get_global("navigator"));
-    let Some(nav) = nav_val.and_then(|v| v.as_handle()) else {
-        return Ok(());
-    };
-    let clip = alloc_object(vm)?;
-    define_method(
-        vm,
-        clip,
-        "readText",
-        Box::new(|vm, _this, _args| {
-            let text = read_clipboard_text(vm);
-            let val = js_str(vm, &text)?;
-            make_resolved_promise(vm, val)
-        }),
-    )?;
-    define_method(
-        vm,
-        clip,
-        "writeText",
-        Box::new(|vm, _this, args| {
-            let text = arg_str(vm, args, 0);
-            write_clipboard_text(vm, text);
-            make_resolved_promise(vm, js_undef())
-        }),
-    )?;
-    define_method(
-        vm,
-        clip,
-        "read",
-        Box::new(|vm, _this, _args| {
-            let arr = crate::js::ecmar_rt::alloc_array(vm, Vec::new())?;
-            make_resolved_promise(vm, JsValue::from_handle(arr))
-        }),
-    )?;
-    define_method(
-        vm,
-        clip,
-        "write",
-        Box::new(|vm, _this, _args| make_resolved_promise(vm, js_undef())),
-    )?;
-    set_prop(vm, nav, "clipboard", JsValue::from_handle(clip))?;
-    Ok(())
-}
-
 /// Fire `resize` at the `visualViewport` of the window that shows `doc_id`.
 pub(crate) fn fire_visual_viewport_resize(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> {
     let window = crate::js::window_proxy::window_proxy_for_doc(vm, doc_id)?;
@@ -502,7 +475,7 @@ pub(crate) fn fire_visual_viewport_resize(vm: &mut Vm, doc_id: Option<u32>) -> E
         let args = [JsValue::from_handle(event)];
         let handler = get_prop(vm, handle, "onresize")?;
         if crate::js::web_std::is_callable(vm, handler) {
-            call_in_doc(vm, doc_id, handler, target, &args)?;
+            call_listener(vm, doc_id, handler, target, &args)?;
         }
         plain_dispatch_event(vm, target, &args)?;
         Ok(())

@@ -263,12 +263,12 @@ pub(crate) fn apply_chrome_control_click(
     use axp_browser_proto::ShellControlCommand as Cmd;
     let tab_id = state.active_workspace().and_then(|w| w.active_tab_id);
     match hit {
-        ShellControlHit::Back => tab_id.map_or(ChromeControlOutcome::None, |tab_id| {
-            ChromeControlOutcome::Command(Cmd::Back { tab_id })
-        }),
-        ShellControlHit::Forward => tab_id.map_or(ChromeControlOutcome::None, |tab_id| {
-            ChromeControlOutcome::Command(Cmd::Forward { tab_id })
-        }),
+        ShellControlHit::Back => state
+            .back_command()
+            .map_or(ChromeControlOutcome::None, ChromeControlOutcome::Command),
+        ShellControlHit::Forward => state
+            .forward_command()
+            .map_or(ChromeControlOutcome::None, ChromeControlOutcome::Command),
         ShellControlHit::Reload => tab_id.map_or(ChromeControlOutcome::None, |tab_id| {
             ChromeControlOutcome::Command(Cmd::Reload { tab_id })
         }),
@@ -427,12 +427,12 @@ pub(crate) fn dispatch_popover_action(
             state.open_home();
             ChromeControlOutcome::Redraw
         }
-        PopoverAction::Back => tab_id.map_or(ChromeControlOutcome::Redraw, |tab_id| {
-            ChromeControlOutcome::Command(Cmd::Back { tab_id })
-        }),
-        PopoverAction::Forward => tab_id.map_or(ChromeControlOutcome::Redraw, |tab_id| {
-            ChromeControlOutcome::Command(Cmd::Forward { tab_id })
-        }),
+        PopoverAction::Back => state
+            .back_command()
+            .map_or(ChromeControlOutcome::Redraw, ChromeControlOutcome::Command),
+        PopoverAction::Forward => state
+            .forward_command()
+            .map_or(ChromeControlOutcome::Redraw, ChromeControlOutcome::Command),
         PopoverAction::Reload => tab_id.map_or(ChromeControlOutcome::Redraw, |tab_id| {
             ChromeControlOutcome::Command(Cmd::Reload { tab_id })
         }),

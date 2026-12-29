@@ -68,7 +68,7 @@ pub(super) fn get_place_shorthand(
 ) -> String {
     let mut align: Option<String> = None;
     let mut justify: Option<String> = None;
-    for part in css.split(';').rev() {
+    for part in crate::css::split_declarations(css).rev() {
         let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
@@ -113,7 +113,7 @@ pub(super) fn get_animation_shorthand(css: &str) -> String {
     ];
     const DEFS: [&str; 7] = ["0s", "ease", "0s", "1", "normal", "none", "running"];
     let mut vals = [None; 8];
-    for part in css.split(';').rev() {
+    for part in crate::css::split_declarations(css).rev() {
         let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
@@ -408,7 +408,7 @@ pub(super) fn expand_text_decoration_shorthand(value: &str) -> Option<Vec<(&'sta
 
 pub(super) fn get_column_rule_shorthand(css: &str) -> String {
     let (mut width, mut style, mut color) = (None::<String>, None::<String>, None::<String>);
-    for part in css.split(';').rev() {
+    for part in crate::css::split_declarations(css).rev() {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
         };

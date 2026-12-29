@@ -157,6 +157,10 @@ pub struct LayoutInput {
     pub split_panes: Option<Vec<(u64, PixelRect)>>,
     /// Whether the optional Home button is displayed in the toolbar.
     pub show_home_button: bool,
+    /// Whether the active tab has an earlier page to go back to.
+    pub can_go_back: bool,
+    /// Whether the active tab has a later page to go forward to.
+    pub can_go_forward: bool,
     /// Current omnibox text value.
     pub omnibox_text: String,
     /// Whether the omnibox currently holds keyboard focus.
@@ -187,6 +191,8 @@ impl Default for LayoutInput {
             tabs: Vec::new(),
             split_panes: None,
             show_home_button: false,
+            can_go_back: false,
+            can_go_forward: false,
             omnibox_text: String::new(),
             omnibox_focused: false,
             active_profile_name: "Default".to_owned(),

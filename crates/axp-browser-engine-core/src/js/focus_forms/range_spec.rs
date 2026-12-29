@@ -11,7 +11,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::focus_forms::range_ops::{range_extract_contents, range_insert_node};
-use crate::js::iframe::{document_element_handle, with_doc_dom};
+use crate::js::iframe::{document_element_handle, read_doc_dom, with_doc_dom};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -156,7 +156,7 @@ pub(crate) fn handles_same_root(vm: &Vm, a: &ElementHandle, b: &ElementHandle) -
     if a.doc_id != b.doc_id {
         return false;
     }
-    with_doc_dom(vm, a.doc_id, |state| {
+    read_doc_dom(vm, a.doc_id, |state| {
         root_of_slot(&state.dom, a.slot) == root_of_slot(&state.dom, b.slot)
     })
     .unwrap_or(false)
@@ -231,7 +231,7 @@ pub(crate) fn compare_points(
     if a.doc_id != b.doc_id {
         return None;
     }
-    with_doc_dom(vm, a.doc_id, |state| {
+    read_doc_dom(vm, a.doc_id, |state| {
         compare_boundary_points_opt(&state.dom, a.slot, a_off, b.slot, b_off)
     })
     .ok()

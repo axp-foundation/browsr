@@ -85,6 +85,12 @@ impl FrameJsRealm {
         if let Some(seeds) = self.pending_idb_seed.take() {
             Self::apply_pending_idb_seed(realm.vm_mut(), &seeds);
         }
+        if let Some(now_ms) = self.pending_activation_ms.take() {
+            super::actor_ops::record_activation(realm.vm_mut(), now_ms);
+        }
+        if let Some(element) = self.pending_focus.take() {
+            crate::js::focus_forms::start_with_focus(realm.vm_mut(), &element);
+        }
         if let Some((epoch, ref registry)) = self.pending_font_faces {
             crate::js::doc_layout_cache::set_vm_font_faces(
                 realm.vm_mut(),
@@ -130,6 +136,7 @@ impl FrameJsRealm {
         guard.console_logs.clear();
         guard.console_errors.clear();
         guard.unhandled_rejections.clear();
+        guard.uncaught_error = None;
         guard.scroll_to = None;
         guard.last_url = None;
         guard.history_entries.clear();
@@ -155,7 +162,9 @@ impl FrameJsRealm {
         }
         if let Some(realm) = self.realm.as_mut() {
             configure_realm_limits(realm.vm_mut(), limits);
+            crate::js::iframe_src::drop_replaced_documents(realm.vm_mut());
             let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
+            let _ = crate::js::page_scroll::sync_scroll_positions(realm.vm_mut());
             if let Some((epoch, ref registry)) = self.pending_font_faces {
                 crate::js::doc_layout_cache::set_vm_font_faces(
                     realm.vm_mut(),
@@ -217,6 +226,8 @@ impl FrameJsRealm {
     ) -> Result<JsRunOutcome, CoreEngineError> {
         if let Some(realm) = self.realm.as_mut() {
             crate::js::viewport_events::note_new_viewports(realm.vm_mut());
+            crate::js::focus_forms::note_first_attention(realm.vm_mut());
+            crate::js::focus_forms::publish_selection(realm.vm_mut());
         }
         let canvas_frames = if snapshot_canvas {
             self.realm
@@ -285,6 +296,7 @@ impl FrameJsRealm {
             console_logs: std::mem::take(&mut guard.console_logs),
             console_errors: std::mem::take(&mut guard.console_errors),
             unhandled_rejections: std::mem::take(&mut guard.unhandled_rejections),
+            uncaught_error: guard.uncaught_error.take(),
             scroll_to: guard.scroll_to.take(),
             last_url,
             pending_navigation,
@@ -342,8 +354,13 @@ pub(super) fn drain_queues(
     max_timer_delay_ms: Option<u64>,
     watchdog: &WatchdogTimer,
 ) -> Result<(), CoreEngineError> {
+    let report_selection = |vm: &mut Vm| {
+        crate::js::focus_forms::report_selection_change(vm)
+            .map_err(|err| CoreEngineError::Script(err.to_string()))
+    };
     drain_all_microtasks_watched(state, vm, Some(watchdog))?;
     watchdog.check()?;
+    report_selection(vm)?;
     drain_mutation_observers(vm, Some(watchdog))?;
     drain_all_microtasks_watched(state, vm, Some(watchdog))?;
     watchdog.check()?;
@@ -353,6 +370,7 @@ pub(super) fn drain_queues(
     drain_timers(vm, max_timer_delay_ms, Some(watchdog))?;
     drain_all_microtasks_watched(state, vm, Some(watchdog))?;
     watchdog.check()?;
+    report_selection(vm)?;
     drain_mutation_observers(vm, Some(watchdog))?;
     drain_all_microtasks_watched(state, vm, Some(watchdog))?;
     Ok(())

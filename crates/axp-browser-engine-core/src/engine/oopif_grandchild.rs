@@ -129,6 +129,7 @@ impl CoreRenderer {
                 generation: 0,
                 loaded: true,
                 refetch: false,
+                keeps_document: false,
                 scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: false,

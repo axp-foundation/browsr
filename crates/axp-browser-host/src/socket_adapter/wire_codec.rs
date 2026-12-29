@@ -47,6 +47,7 @@ pub(crate) fn expect_navigated(reply: RendererToHost) -> Result<NavigatedReply, 
                 origin_id,
                 document_epoch,
                 url,
+                posted: false,
             },
             subresources,
             local_storage_writes,
@@ -301,6 +302,7 @@ fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, H
             pending_raf: 0,
             mutation_seq: 0,
             next_due_ms: None,
+            needs_paint: false,
             last_script_error: None,
             navigation: None,
             cancelled_fetch_ids: Vec::new(),
@@ -356,6 +358,9 @@ async fn dispatch_input<A: EngineAdapter>(
             navigation: o.navigation,
             mutation_seq: o.mutation_seq,
             cursor: o.cursor,
+            copied_text: o.copied_text,
+            follow_up: o.follow_up,
+            pointer: o.pointer,
         })
     })
 }

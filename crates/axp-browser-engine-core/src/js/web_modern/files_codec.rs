@@ -15,8 +15,9 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::fetch_response::{alloc_array_buffer, alloc_uint8_array};
 use crate::js::iframe::with_target_dom;
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::streams::make_byte_readable_stream;
+use crate::js::uncaught::call_listener;
 
 use super::install::{extract_bytes_from_val, is_callable};
 
@@ -50,12 +51,9 @@ pub(super) fn file_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
         .and_then(|o| get_prop(vm, o, "lastModified").ok())
         .filter(|v| !v.is_undefined())
         .map_or(0.0, |v| vm.to_number(v));
+    let name = arg_str(vm, args, 1);
     Ok(JsValue::from_handle(make_file_object(
-        vm,
-        bytes,
-        arg_str(vm, args, 1),
-        mime,
-        last_mod,
+        vm, bytes, name, mime, last_mod,
     )?))
 }
 
@@ -242,7 +240,7 @@ fn fire_fr_event(vm: &mut Vm, obj: Handle, prop: &str) -> EcmaResult<()> {
         let doc_id = vm.host_data::<FileReaderData>(obj).and_then(|d| d.doc_id);
         let ev = alloc_object(vm)?;
         set_prop(vm, ev, "target", JsValue::from_handle(obj))?;
-        let _ = call_in_doc(
+        call_listener(
             vm,
             doc_id,
             cb,
@@ -386,9 +384,10 @@ pub(super) fn text_encoder_ctor(
         obj,
         "encode",
         Box::new(|vm, _, args| {
+            let text = arg_str(vm, args, 0);
             Ok(JsValue::from_handle(alloc_uint8_array(
                 vm,
-                arg_str(vm, args, 0).into_bytes(),
+                text.into_bytes(),
             )?))
         }),
     )?;

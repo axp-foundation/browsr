@@ -2,9 +2,9 @@
 
 use std::time::Instant;
 
-use axp_browser_ipc::WireInputEvent;
+use axp_browser_ipc::{WireEditCommand, WireInputEvent, WireModifiers};
 use axp_browser_present::{DamageRect, SidebandFrameMeta, SidebandServer, ViewerInputEvent};
-use axp_browser_proto::ControlOwner;
+use axp_browser_proto::{ControlOwner, PageEditCommand};
 use tokio::net::UnixStream;
 
 use crate::adapter::{EngineAdapter, InputResult};
@@ -236,7 +236,7 @@ impl ViewerBridge {
 /// Translate a sideband [`ViewerInputEvent`] into an IPC [`WireInputEvent`].
 ///
 /// Returns `Ok(None)` for `AckFrame` and `PageResize`, and rejects non-finite wheel deltas or
-/// invalid `KeyDown` key lengths (`1..=64` bytes).
+/// invalid `KeyDown` and `KeyUp` key lengths (`1..=64` bytes).
 pub fn translate_viewer_input(
     event: ViewerInputEvent,
 ) -> Result<Option<WireInputEvent>, HostError> {
@@ -257,16 +257,60 @@ pub fn translate_viewer_input(
             Ok(Some(WireInputEvent::Wheel { dx, dy }))
         }
         ViewerInputEvent::KeyDown { key } => {
-            if key.is_empty() || key.len() > 64 {
-                return Err(HostError::InvalidParams(
-                    "viewer KeyDown key must be 1..=64 bytes".to_owned(),
-                ));
-            }
+            check_viewer_key("KeyDown", &key)?;
             Ok(Some(WireInputEvent::KeyDown { key }))
         }
+        ViewerInputEvent::KeyUp { key } => {
+            check_viewer_key("KeyUp", &key)?;
+            Ok(Some(WireInputEvent::KeyUp { key }))
+        }
+        ViewerInputEvent::Modifiers {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        } => Ok(Some(WireInputEvent::Modifiers(WireModifiers {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        }))),
+        ViewerInputEvent::PageFocus { focused, .. } => {
+            Ok(Some(WireInputEvent::PageFocus { focused }))
+        }
+        ViewerInputEvent::Edit { command } => {
+            Ok(Some(WireInputEvent::Edit(wire_edit_command(command))))
+        }
+        ViewerInputEvent::DragStep { x, y } => Ok(Some(WireInputEvent::DragStep { x, y })),
+        ViewerInputEvent::PointerLeave => Ok(Some(WireInputEvent::PointerLeave)),
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
+        ViewerInputEvent::Paste { text, is_last } => {
+            Ok(Some(WireInputEvent::Paste { text, is_last }))
+        }
         ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => Ok(None),
     }
+}
+
+/// Return the renderer message for an editing command of a page menu.
+#[must_use]
+pub const fn wire_edit_command(command: PageEditCommand) -> WireEditCommand {
+    match command {
+        PageEditCommand::Undo => WireEditCommand::Undo,
+        PageEditCommand::Redo => WireEditCommand::Redo,
+        PageEditCommand::Cut => WireEditCommand::Cut,
+        PageEditCommand::Copy => WireEditCommand::Copy,
+        PageEditCommand::Delete => WireEditCommand::Delete,
+        PageEditCommand::SelectAll => WireEditCommand::SelectAll,
+    }
+}
+
+fn check_viewer_key(event: &str, key: &str) -> Result<(), HostError> {
+    if key.is_empty() || key.len() > 64 {
+        return Err(HostError::InvalidParams(format!(
+            "viewer {event} key must be 1..=64 bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// Dispatch a viewer input event to `engine` only while human takeover is active
@@ -453,6 +497,10 @@ mod tests {
             ViewerInputEvent::TextInput {
                 text: "ok".to_owned(),
             },
+            ViewerInputEvent::KeyUp {
+                key: "Enter".to_owned(),
+            },
+            ViewerInputEvent::PointerLeave,
         ] {
             let res =
                 dispatch_viewer_input(&engine, &arbiter, nav.frame_id, human_gen, event).await?;
@@ -465,6 +513,10 @@ mod tests {
                 dx: f32::NAN,
                 dy: 0.0
             }),
+            Err(HostError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            translate_viewer_input(ViewerInputEvent::KeyUp { key: String::new() }),
             Err(HostError::InvalidParams(_))
         ));
         assert!(matches!(

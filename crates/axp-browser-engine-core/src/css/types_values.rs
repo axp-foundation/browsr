@@ -267,6 +267,8 @@ pub struct InteractionState {
     pub focused_slot: Option<u32>,
     /// Currently pressed/active DOM slot index, if any.
     pub active_slot: Option<u32>,
+    /// Whether the focused element shows its focus. A text field always does.
+    pub shows_focus: bool,
 }
 
 /// Four-sided box edge lengths in CSS pixels.

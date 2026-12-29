@@ -683,14 +683,24 @@ pub fn is_optional(slot: &NodeSlot) -> bool {
     supports_required(slot) && slot.attr("required").is_none()
 }
 
+/// Types of `<input>` without a text field.
+const NON_TEXT: &[&str] = &[
+    "hidden", "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color",
+];
+
+fn is_text_control(slot: &NodeSlot) -> bool {
+    is_tag(slot, &["textarea"]) || (is_tag(slot, &["input"]) && !input_type_in(slot, NON_TEXT))
+}
+
+/// Return whether the user types into `slot`: a text field, a read-only one too, or an editor.
+pub(super) fn takes_text(dom: &SlabDom, slot: &NodeSlot) -> bool {
+    is_text_control(slot) || is_read_write(dom, slot)
+}
+
 /// Match `:read-write`.
 #[must_use]
 pub fn is_read_write(dom: &SlabDom, slot: &NodeSlot) -> bool {
-    const NON_TEXT: &[&str] = &[
-        "hidden", "checkbox", "radio", "button", "submit", "reset", "file", "image", "range",
-        "color",
-    ];
-    if (is_tag(slot, &["textarea"]) || (is_tag(slot, &["input"]) && !input_type_in(slot, NON_TEXT)))
+    if is_text_control(slot)
         && slot.attr("readonly").is_none()
         && !is_disabled_form_control(dom, slot)
     {

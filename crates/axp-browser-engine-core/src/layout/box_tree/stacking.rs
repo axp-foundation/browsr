@@ -2,7 +2,7 @@
 
 use crate::css::{ComputedStyle, Float, Isolation, MixBlendMode, Position};
 use crate::dom::{NO_NODE, SlabDom};
-use crate::layout::{HitLayer, LayoutBox};
+use crate::layout::LayoutBox;
 
 /// Paint order buckets within a single stacking context (CSS 2.1 Appendix E).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,8 +32,9 @@ pub(super) struct BoxPaintMeta {
 #[derive(Debug)]
 pub(super) struct StackingContext {
     pub(super) parent: Option<usize>,
-    pub(super) layer: HitLayer,
     pub(super) z_index: i32,
+    /// Place among the elements above the document. `None` is an element of the document.
+    pub(super) top_place: Option<usize>,
     pub(super) dom_rank: u32,
     pub(super) walk_seq: u32,
     pub(super) entries: Vec<usize>,
@@ -130,9 +131,8 @@ pub(super) fn classify_paint_bucket(style: &ComputedStyle, is_inline: bool) -> P
 pub(super) fn enter_node_stacking_context(
     contexts: &mut Vec<StackingContext>,
     parent_sc_id: usize,
-    node_layer: HitLayer,
     is_root: bool,
-    enters_top_layer: bool,
+    top_place: Option<usize>,
     dom_slot: Option<u32>,
     dom_ranks: &[u32],
     node_style: &ComputedStyle,
@@ -145,13 +145,13 @@ pub(super) fn enter_node_stacking_context(
     let dom_rank = dom_slot
         .and_then(|s| dom_ranks.get(s as usize).copied())
         .unwrap_or(u32::MAX);
-    let (creates_sc, sc_z) = creates_stacking_context(node_style, false, enters_top_layer);
+    let (creates_sc, sc_z) = creates_stacking_context(node_style, false, top_place.is_some());
     if creates_sc {
         let new_id = contexts.len();
         contexts.push(StackingContext {
             parent: Some(parent_sc_id),
-            layer: node_layer,
             z_index: sc_z,
+            top_place,
             dom_rank,
             walk_seq,
             entries: Vec::new(),
@@ -212,14 +212,8 @@ pub(super) fn sort_boxes_by_stacking_order(
     }
     let mut top_layer_roots = Vec::new();
     for sc_id in 1..contexts.len() {
-        let (parent, layer, z_index) = (
-            contexts[sc_id].parent,
-            contexts[sc_id].layer,
-            contexts[sc_id].z_index,
-        );
-        if layer == HitLayer::TopLayer
-            && parent.is_none_or(|p| contexts[p].layer != HitLayer::TopLayer)
-        {
+        let (parent, z_index) = (contexts[sc_id].parent, contexts[sc_id].z_index);
+        if contexts[sc_id].top_place.is_some() {
             top_layer_roots.push(sc_id);
             continue;
         }
@@ -249,10 +243,7 @@ pub(super) fn sort_boxes_by_stacking_order(
         });
         contexts[sc_id].pos_children = pos;
     }
-    top_layer_roots.sort_by_key(|&id| {
-        let c = &contexts[id];
-        (c.z_index, c.dom_rank, c.walk_seq)
-    });
+    top_layer_roots.sort_by_key(|&id| contexts[id].top_place);
 
     let mut ordered_indices = Vec::with_capacity(boxes.len());
     emit_stacking_context(0, &contexts, metas, &mut ordered_indices);

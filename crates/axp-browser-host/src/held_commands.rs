@@ -20,11 +20,13 @@ pub struct PageCommands {
     pub realtime: Vec<WireRealtimeCommand>,
     /// Media player commands.
     pub media: Vec<MediaRequest>,
+    /// Messages about windows in other tabs.
+    pub windows: Vec<crate::window_message::WindowMessage>,
 }
 
 impl PageCommands {
     fn is_empty(&self) -> bool {
-        self.realtime.is_empty() && self.media.is_empty()
+        self.realtime.is_empty() && self.media.is_empty() && self.windows.is_empty()
     }
 }
 
@@ -48,16 +50,12 @@ impl HeldCommands {
         held.realtime.truncate(MAX_HELD_COMMANDS);
         held.media.append(&mut commands.media);
         held.media.truncate(MAX_HELD_COMMANDS);
+        held.windows.append(&mut commands.windows);
+        held.windows.truncate(MAX_HELD_COMMANDS);
     }
 
     /// Put the waiting commands of `frame_id` before those of its next turn.
-    pub(crate) fn release_into(
-        &self,
-        frame_id: u64,
-        document_epoch: u64,
-        realtime: &mut Vec<WireRealtimeCommand>,
-        media: &mut Vec<MediaRequest>,
-    ) {
+    pub(crate) fn release_into(&self, frame_id: u64, document_epoch: u64, next: &mut PageCommands) {
         let held = self
             .0
             .lock()
@@ -66,8 +64,9 @@ impl HeldCommands {
         if let Some((epoch, held)) = held
             && epoch == document_epoch
         {
-            realtime.splice(..0, held.realtime);
-            media.splice(..0, held.media);
+            next.realtime.splice(..0, held.realtime);
+            next.media.splice(..0, held.media);
+            next.windows.splice(..0, held.windows);
         }
     }
 }
@@ -86,7 +85,7 @@ mod tests {
     fn held(ids: &[u64]) -> PageCommands {
         PageCommands {
             realtime: ids.iter().map(|&id| send(id)).collect(),
-            media: Vec::new(),
+            ..PageCommands::default()
         }
     }
 
@@ -95,11 +94,11 @@ mod tests {
         let store = HeldCommands::default();
         store.hold(1, 5, held(&[1]));
         store.hold(1, 5, held(&[2]));
-        let mut next = vec![send(3)];
-        store.release_into(1, 5, &mut next, &mut Vec::new());
-        assert_eq!(next, [send(1), send(2), send(3)]);
-        store.release_into(1, 5, &mut next, &mut Vec::new());
-        assert_eq!(next.len(), 3);
+        let mut next = held(&[3]);
+        store.release_into(1, 5, &mut next);
+        assert_eq!(next, held(&[1, 2, 3]));
+        store.release_into(1, 5, &mut next);
+        assert_eq!(next.realtime.len(), 3);
     }
 
     #[test]
@@ -107,11 +106,11 @@ mod tests {
         let store = HeldCommands::default();
         store.hold(1, 5, held(&[1]));
         store.hold(1, 6, held(&[2]));
-        let mut next = Vec::new();
-        store.release_into(1, 6, &mut next, &mut Vec::new());
-        assert_eq!(next, [send(2)]);
+        let mut next = PageCommands::default();
+        store.release_into(1, 6, &mut next);
+        assert_eq!(next, held(&[2]));
         store.hold(1, 6, held(&[3]));
-        store.release_into(1, 7, &mut next, &mut Vec::new());
-        assert_eq!(next, [send(2)]);
+        store.release_into(1, 7, &mut next);
+        assert_eq!(next, held(&[2]));
     }
 }

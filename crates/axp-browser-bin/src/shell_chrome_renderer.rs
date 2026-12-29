@@ -106,6 +106,8 @@ fn build_shell_state(input: &axp_browser_ui::LayoutInput) -> ShellState {
         for tab in &mut ws.tabs {
             if let Some(src) = input.tabs.iter().find(|t| t.tab_id == tab.tab_id) {
                 tab.agent_active = src.agent_active;
+                tab.can_go_back = src.active && input.can_go_back;
+                tab.can_go_forward = src.active && input.can_go_forward;
             }
         }
         ws.split_layout = input
@@ -217,6 +219,17 @@ mod tests {
             }],
             ..LayoutInput::default()
         }
+    }
+
+    #[test]
+    fn captures_show_back_and_forward_like_the_window() {
+        let input = LayoutInput {
+            can_go_back: true,
+            ..layout_for_url("https://host.example/", "Host")
+        };
+        let state = build_shell_state(&input);
+        assert!(state.back_command().is_some());
+        assert!(state.forward_command().is_none());
     }
 
     #[test]

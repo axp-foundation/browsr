@@ -322,9 +322,9 @@ pub(super) fn validate_navigate(
 pub(super) fn is_host_only_control_message(msg: &WireCrossProcessMessage) -> bool {
     matches!(
         msg,
-        WireCrossProcessMessage::FrameLoaded { .. }
-            | WireCrossProcessMessage::TreeChanged { .. }
+        WireCrossProcessMessage::TreeChanged { .. }
             | WireCrossProcessMessage::Resize { .. }
+            | WireCrossProcessMessage::Window(_)
     )
 }
 
@@ -464,9 +464,10 @@ pub(super) fn validate_and_prepare_delivery(
             let (adapter, remote_fid) = state.adapter_for_frame(target_frame_id)?;
             Some((adapter, remote_fid, msg, Vec::new()))
         }
-        WireCrossProcessMessage::FrameLoaded { .. }
-        | WireCrossProcessMessage::TreeChanged { .. }
-        | WireCrossProcessMessage::Resize { .. } => None,
+        WireCrossProcessMessage::FrameLoaded { .. } => prepare_own_load(state, sender_fid),
+        WireCrossProcessMessage::TreeChanged { .. }
+        | WireCrossProcessMessage::Resize { .. }
+        | WireCrossProcessMessage::Window(_) => None,
     }
 }
 
@@ -591,6 +592,20 @@ fn prepare_port_message(
         },
         transferred_port_ids,
     ))
+}
+
+/// Tell the page around `sender_fid` that the document of that frame loaded.
+///
+/// The sender speaks only for itself. The host knows its parent and its `<iframe>`.
+fn prepare_own_load(state: &BridgeState, sender_fid: u64) -> Option<PreparedDelivery> {
+    let binding = state.bindings.get(&sender_fid)?;
+    let loaded = WireCrossProcessMessage::FrameLoaded {
+        parent_frame_id: binding.parent_frame_id,
+        child_frame_id: sender_fid,
+        iframe_slot: binding.iframe_slot,
+    };
+    let (adapter, remote_fid) = state.adapter_for_frame(binding.parent_frame_id)?;
+    Some((adapter, remote_fid, loaded, Vec::new()))
 }
 
 fn prepare_host_synthesized_delivery(
@@ -1088,19 +1103,31 @@ mod tests {
         let (bridge, parent1_slot, child1_slot, _parent2_slot, child1_fid) =
             setup_two_tab_bridge().await;
 
-        let forged_loaded = bridge
-            .prepare_cross_process_delivery(
-                child1_slot,
-                child1_fid,
-                WireCrossProcessMessage::FrameLoaded {
-                    parent_frame_id: 10,
-                    child_frame_id: child1_fid,
-                    iframe_slot: 1,
-                },
-                false,
-            )
+        // A frame can report only its own `load`, and only to its own parent.
+        let forged_loaded = || WireCrossProcessMessage::FrameLoaded {
+            parent_frame_id: 20,
+            child_frame_id: 999,
+            iframe_slot: 77,
+        };
+        let own = bridge
+            .prepare_cross_process_delivery(child1_slot, child1_fid, forged_loaded(), false)
             .await;
-        assert!(forged_loaded.is_none());
+        let (_, target, stamped, _) = own.expect("own load");
+        assert_eq!(target, 10);
+        assert_eq!(
+            stamped,
+            WireCrossProcessMessage::FrameLoaded {
+                parent_frame_id: 10,
+                child_frame_id: child1_fid,
+                iframe_slot: 1,
+            }
+        );
+        for (slot, frame) in [(parent1_slot, 10), (parent1_slot, child1_fid)] {
+            let delivery = bridge
+                .prepare_cross_process_delivery(slot, frame, forged_loaded(), false)
+                .await;
+            assert!(delivery.is_none(), "frame {frame} has no such load");
+        }
 
         let forged_tree = bridge
             .prepare_cross_process_delivery(

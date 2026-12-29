@@ -312,17 +312,7 @@ pub(crate) const BLACK: Color = Color {
 /// Format a [`Color`] using canonical CSS `rgb(...)` or `rgba(...)` syntax.
 #[must_use]
 pub fn format_color(c: Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        format!(
-            "rgba({}, {}, {}, {})",
-            c.r,
-            c.g,
-            c.b,
-            format_num(f32::from(c.a) / 255.0)
-        )
-    }
+    super::border_format::format_color_css(c)
 }
 
 /// Format a CSS pixel value (`<n>px`).

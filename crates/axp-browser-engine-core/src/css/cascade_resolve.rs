@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::dom::{NodeSlot, SlabDom};
 
-use super::anim_eval::{apply_active_keyframes, apply_css_transitions_with_starting};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{CascadeContext, CascadeScratch, viewport_from_env};
@@ -14,11 +13,15 @@ use super::cascade_decl::{
 use super::cascade_pseudo::filter_reverted_rules;
 use super::container_style::{LayerKey, apply_two_pass_layered_decls};
 use super::custom_props::{CustomPropScope, collect_custom_props};
-use super::keyframes::animation_elapsed_ms;
 use super::parser::parse_declaration_list;
 use super::presentational::apply_presentational_attributes;
-use super::types::{ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, StyleRule};
-use super::ua_defaults::ua_default_style_in_dom;
+use super::transition_pass::{
+    KeyframeSource, StyleBefore, StyledBox, apply_animations, apply_css_transitions,
+};
+use super::types::{
+    ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, Overflow, StyleRule,
+};
+use super::ua_defaults::{is_form_control, ua_default_style_in_dom};
 
 fn init_element_style(
     dom: &SlabDom,
@@ -26,16 +29,26 @@ fn init_element_style(
     tag: &str,
     nested_list: bool,
     parent_style: &ComputedStyle,
+    cctx: &CascadeContext<'_>,
 ) -> (ComputedStyle, ComputedStyle, InheritedFlags, bool) {
     let (mut style, direction_set) =
         ua_default_style_in_dom(dom, tag, slot, parent_style, nested_list);
+    if let Some(outline) = super::user_state::default_outline(dom, slot, cctx.state) {
+        style.outline = outline;
+    }
+    super::ua_dialog::apply_dialog_defaults(dom, slot, tag, parent_style, cctx.env, &mut style);
     style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
     let ua_style = style.clone();
+    let is_control = is_form_control(tag);
     let mut flags = InheritedFlags {
         direction_set,
         color_set: style.color.is_some(),
-        text_align_set: matches!(tag, "center" | "th" | "caption" | "table" | "button"),
-        line_height_set: matches!(tag, "input" | "button" | "select"),
+        text_align_set: is_control || matches!(tag, "center" | "th" | "caption" | "table"),
+        line_height_set: is_control,
+        letter_spacing_set: is_control,
+        word_spacing_set: is_control,
+        text_transform_set: is_control,
+        text_indent_set: is_control,
         font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
         white_space_set: style.white_space != parent_style.white_space,
         ..InheritedFlags::default()
@@ -103,9 +116,10 @@ pub(super) fn compute_element_style_uncached(
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
+    before: StyleBefore<'_>,
 ) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
     let (mut style, ua_style, mut flags, direction_set) =
-        init_element_style(dom, slot, tag, nested_list, parent_style);
+        init_element_style(dom, slot, tag, nested_list, parent_style, cctx);
     let (has_starting, has_custom_sheet) =
         super::intern_match::partition_rule_decls(cctx.rules, scratch, false);
     let (inline_decls, has_custom_inline) = collect_inline_decls(slot, scratch);
@@ -148,6 +162,19 @@ pub(super) fn compute_element_style_uncached(
     }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
+    let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+    if tag == "textarea" || scrolls(style.overflow_x) || scrolls(style.overflow_y) {
+        // A box that scrolls on one axis scrolls on both, except on an axis with `clip`. A text
+        // area always scrolls its text.
+        for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
+            *overflow = match *overflow {
+                Overflow::Visible => Overflow::Auto,
+                Overflow::Clip if tag == "textarea" => Overflow::Hidden,
+                other => other,
+            };
+        }
+    }
+    super::ua_dialog::lift_top_layer(dom, slot, &mut style);
     if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
         style.text_overflow_ellipsis = true;
     }
@@ -170,6 +197,7 @@ pub(super) fn compute_element_style_uncached(
         containers,
         scratch,
         is_root,
+        before,
     );
     (style, after_change, own_props)
 }
@@ -229,6 +257,7 @@ fn apply_starting_and_animations(
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
     is_root: bool,
+    before: StyleBefore<'_>,
 ) -> ComputedStyle {
     let want_starting =
         has_starting && style.display != Display::None && !style.transitions.is_empty();
@@ -261,17 +290,21 @@ fn apply_starting_and_animations(
             is_root,
         )
     });
-    apply_css_transitions_with_starting(dom, slot, style, flags, starting.as_ref());
-    if style.animation.as_deref().is_some_and(|a| a.name.is_some())
-        && !super::anim_eval::in_full_cascade()
-    {
-        apply_active_keyframes(
-            style,
-            cctx.keyframes,
-            effective_props,
-            animation_elapsed_ms(),
-            viewport_from_env(cctx.env),
-        );
+    let styled = StyledBox {
+        dom,
+        slot,
+        pseudo: None,
+    };
+    apply_css_transitions(styled, style, flags, starting.as_ref(), before);
+    let source = KeyframeSource {
+        keyframes: cctx.keyframes,
+        props: effective_props,
+        viewport: viewport_from_env(cctx.env),
+        parent: parent_style,
+        ua: ua_style,
+    };
+    let is_important = |prop: &str| is_set_important(ordered_decls.iter().map(|(_, d)| *d), prop);
+    if apply_animations(styled, style, source, &is_important) {
         resubstitute_animated_custom_props(
             style,
             flags,
@@ -282,6 +315,19 @@ fn apply_starting_and_animations(
         );
     }
     after_change
+}
+
+/// Return `true` when an `!important` declaration of `decls` sets `prop`.
+pub(super) fn is_set_important<'a>(
+    mut decls: impl Iterator<Item = &'a Declaration>,
+    prop: &str,
+) -> bool {
+    decls.any(|decl| {
+        decl.important
+            && prop
+                .strip_prefix(decl.property.as_ref())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
 fn resubstitute_animated_custom_props(

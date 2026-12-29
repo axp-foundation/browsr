@@ -27,8 +27,8 @@ use crate::js::iframe::{
 use crate::js::modules::{
     ImportMapModuleLoader, evaluate_module_source_with_loader, scope_iframe_module_url,
 };
-use crate::js::stop_timer::is_timeout_error;
-use crate::js::window_events::{fire_at_window, fire_window_error};
+use crate::js::uncaught::{call_reported, report_exception, report_uncaught};
+use crate::js::window_events::fire_at_window;
 
 pub(crate) fn is_callable(val: JsValue) -> bool {
     val.as_handle().is_some_and(|h| {
@@ -314,13 +314,13 @@ fn eval_written_doc_scripts(vm: &mut Vm, doc_id: u32, generation: u32, scripts: 
     }
     for src in scripts {
         if let Err(err) = eval_child_script_in_context(vm, doc_id, generation, src) {
-            report_child_script_error(vm, doc_id, &err.to_string());
+            let _ = report_exception(vm, Some(doc_id), err);
         }
     }
 }
 
 pub(crate) fn report_child_script_error(vm: &mut Vm, doc_id: u32, err_msg: &str) {
-    let _ = fire_window_error(vm, Some(doc_id), err_msg, None);
+    let _ = report_uncaught(vm, Some(doc_id), err_msg, None);
 }
 
 /// Finalize a child iframe's `document.write()` buffer via `document.close()`.
@@ -485,14 +485,7 @@ fn call_load_handler(
     iframe: JsValue,
     event: JsValue,
 ) -> EcmaResult<()> {
-    let Err(err) = vm.call_value(handler, iframe, &[event]) else {
-        return Ok(());
-    };
-    let message = err.to_string();
-    if is_timeout_error(&CoreEngineError::Script(message.clone())) {
-        return Err(err);
-    }
-    fire_window_error(vm, parent_doc_id, &message, None).map(|_| ())
+    call_reported(vm, parent_doc_id, handler, iframe, &[event]).map(|_| ())
 }
 
 /// Fire `load` on the `<iframe>` element: attribute handler, property handler, then listeners.

@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 use axp_browser_ipc::{WireInputOutcome, WireNavigation};
 
-use crate::css::compute_styles_with_state;
 use crate::dom::SlabDom;
 use crate::js::JsLimits;
-use crate::js::activation::{UserEvent, focusable_ancestor};
+use crate::js::activation::{KeyPhase, UserEvent, focusable_ancestor};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::FocusChange;
 
@@ -22,6 +21,7 @@ use super::child_frames::{
 };
 use super::frame_state::{FetchCacheMap, FrameState};
 use super::frame_state_scripts::{Dispatched, dispatch_user_event_to_frame};
+use super::reveal::reveal;
 
 /// `localStorage` of each `(top-level site, origin)`.
 pub(super) type StorageStore = HashMap<(String, String), HashMap<String, String>>;
@@ -32,6 +32,9 @@ pub(super) struct InputContext<'a> {
     pub(super) fetch_cache: &'a Arc<FetchCacheMap>,
     pub(super) storage: &'a mut StorageStore,
     pub(super) fetch_meta: &'a mut PendingFetchMetaMap,
+    /// Document that the event is for, when its iframe is in a page of another process. `None` is
+    /// the page.
+    pub(super) entry: Option<u64>,
 }
 
 /// Element of the page (`child` is `None`) or of an iframe.
@@ -45,6 +48,11 @@ pub(super) struct ElementRef {
 impl InputContext<'_> {
     pub(super) fn dom(&self, child: Option<&ChildRef>) -> Option<&SlabDom> {
         document_dom(self.frame, child)
+    }
+
+    /// Return the document that the event is for. `None` is the page.
+    pub(super) fn entry_document(&self) -> Option<ChildRef> {
+        child_by_frame(self.frame, self.entry?)
     }
 
     /// Return the element with the focus.
@@ -71,11 +79,13 @@ impl InputContext<'_> {
     /// Return the element that receives key events: the focused one, else the `<body>`.
     pub(super) fn key_target(&self) -> Option<ElementRef> {
         self.focused().or_else(|| {
-            let slot = body_slot(&self.frame.dom)?;
+            let child = self.entry_document();
+            let dom = self.dom(child.as_ref())?;
+            let slot = body_slot(dom)?;
             Some(ElementRef {
-                child: None,
+                generation: dom.get(slot)?.generation,
+                child,
                 slot,
-                generation: self.frame.dom.get(slot)?.generation,
             })
         })
     }
@@ -98,6 +108,18 @@ impl InputContext<'_> {
         };
         self.frame.focused_slot = page;
         self.frame.child_input.focused = child;
+        if element.is_some() {
+            let tree = &mut self.frame.frame_tree;
+            let holder = child.map_or(tree.current_doc_frame_id(), |child| child.frame_id);
+            tree.focus_frame(holder);
+        }
+    }
+
+    /// Scroll the focused element into view.
+    pub(super) fn show_focused(&mut self) {
+        if let Some(element) = self.focused() {
+            reveal(self.frame, &element);
+        }
     }
 
     /// Return the nearest element at or above `element` that can take the focus.
@@ -117,6 +139,7 @@ impl InputContext<'_> {
             None => None,
             Some((ChildStore::Local(doc_id), _)) => Some(*doc_id),
             Some((ChildStore::Agent(key), frame_id)) => {
+                self.frame.sync_user_state();
                 let key = key.clone();
                 return self.send_to_agent(&key, frame_id, target, event);
             }
@@ -137,7 +160,6 @@ impl InputContext<'_> {
         target: &ElementRef,
         event_type: &str,
         cancelable: bool,
-        key: Option<&str>,
     ) -> Dispatched {
         self.send(
             target,
@@ -145,7 +167,25 @@ impl InputContext<'_> {
                 event_type: event_type.to_owned(),
                 bubbles: true,
                 cancelable,
-                key: key.map(str::to_owned),
+                key: None,
+            },
+        )
+    }
+
+    /// Deliver one step of a key stroke.
+    pub(super) fn send_key(
+        &mut self,
+        target: &ElementRef,
+        phase: KeyPhase,
+        key: &str,
+    ) -> Dispatched {
+        let modifiers = self.frame.keys.modifiers;
+        self.send(
+            target,
+            UserEvent::Key {
+                phase,
+                key: key.to_owned(),
+                modifiers,
             },
         )
     }
@@ -158,6 +198,11 @@ impl InputContext<'_> {
         event: UserEvent,
     ) -> Dispatched {
         let frame = &mut *self.frame;
+        let is_move = matches!(
+            event,
+            UserEvent::PointerMove { .. } | UserEvent::PointerLeave { .. }
+        );
+        let mut changed = !is_move;
         let limits = JsLimits {
             allow_jit: frame.allow_jit,
             ..JsLimits::default()
@@ -196,6 +241,7 @@ impl InputContext<'_> {
         let mut dispatched = Dispatched::default();
         match result {
             Ok(outcome) => {
+                changed |= outcome.dom_mutated || !outcome.canvas_frames.is_empty();
                 record_child_outcome(frame, &origin, &outcome, self.fetch_meta, &mut outbound);
                 frame
                     .pending_dialogs
@@ -218,7 +264,10 @@ impl InputContext<'_> {
                 self.fetch_meta,
             );
         }
-        bump_version(frame);
+        // Most moves change nothing, so the page keeps its image.
+        if changed {
+            bump_version(frame);
+        }
         dispatched
     }
 
@@ -259,6 +308,9 @@ impl InputContext<'_> {
             navigation,
             mutation_seq: self.frame.mutation_seq,
             cursor: self.frame.cursor,
+            copied_text: self.frame.keys.copied_text.take(),
+            follow_up: None,
+            pointer: self.frame.buttons.cursor.take(),
         }
     }
 }
@@ -268,15 +320,9 @@ pub(super) fn bump_version(frame: &mut FrameState) {
     frame.cursor = frame.cursor.saturating_add(1);
 }
 
+/// Let the next layout follow the focus and the mouse of the user.
 pub(super) fn restyle_for_interaction(frame: &mut FrameState) {
-    let interaction = frame.interaction_state();
-    frame.styles = compute_styles_with_state(
-        &frame.dom,
-        &frame.media_env(),
-        &frame.cosmetic_selectors,
-        &interaction,
-    );
-    frame.styles_dirty = false;
+    frame.styles_dirty = true;
     frame.layout_dirty = true;
     bump_version(frame);
 }
@@ -286,18 +332,18 @@ pub(super) fn apply_focus_change(frame: &mut FrameState, change: &FocusChange) {
     let (page, child) = match change {
         FocusChange::Unchanged => return,
         FocusChange::Cleared => (None, None),
-        FocusChange::To(handle) => match handle.doc_id {
-            None => (Some((handle.slot, handle.generation)), None),
+        FocusChange::To { element, .. } => match element.doc_id {
+            None => (Some((element.slot, element.generation)), None),
             Some(_) => {
-                let element = frame
+                let in_child = frame
                     .frame_tree
-                    .frame_id_for_doc(handle.doc_id)
+                    .frame_id_for_doc(element.doc_id)
                     .map(|frame_id| ChildElement {
                         frame_id,
-                        slot: handle.slot,
-                        generation: handle.generation,
+                        slot: element.slot,
+                        generation: element.generation,
                     });
-                (None, element)
+                (None, in_child)
             }
         },
     };
@@ -312,6 +358,25 @@ pub(super) fn apply_focus_change(frame: &mut FrameState, change: &FocusChange) {
         frame.styles_dirty = true;
         bump_version(frame);
     }
+    show_child_focus(frame, change);
+}
+
+/// Scroll the page around an iframe when a script in it wants to show its focused element.
+fn show_child_focus(frame: &mut FrameState, change: &FocusChange) {
+    if !matches!(change, FocusChange::To { shows: true, .. }) {
+        return;
+    }
+    let Some(focused) = frame.child_input.focused else {
+        return;
+    };
+    if let Some(child) = child_by_frame(frame, focused.frame_id) {
+        let element = ElementRef {
+            child: Some(child),
+            slot: focused.slot,
+            generation: focused.generation,
+        };
+        reveal(frame, &element);
+    }
 }
 
 /// Follow a focus change of the script realm of an iframe. Return whether there was one.
@@ -322,7 +387,7 @@ fn apply_agent_focus_change(frame: &mut FrameState, key: &AgentKey, change: &Foc
             frame.child_input.focused = None;
             return true;
         }
-        FocusChange::To(handle) => handle,
+        FocusChange::To { element, .. } => element,
     };
     let frame_id = frame.agent_pool.get_agent(key).and_then(|agent| {
         agent
@@ -335,10 +400,12 @@ fn apply_agent_focus_change(frame: &mut FrameState, key: &AgentKey, change: &Foc
         return false;
     };
     frame.focused_slot = None;
+    frame.frame_tree.focus_frame(frame_id);
     frame.child_input.focused = Some(ChildElement {
         frame_id,
         slot: handle.slot,
         generation: handle.generation,
     });
+    show_child_focus(frame, change);
     true
 }

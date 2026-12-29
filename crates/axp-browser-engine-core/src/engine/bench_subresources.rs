@@ -1,6 +1,5 @@
 //! Dynamic DOM subresource discovery and epoch caching for benchmark-mode ticks.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -47,7 +46,7 @@ pub(super) fn take_turn_state(
         local_storage: ls,
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
-        frame_tree: std::mem::take(&mut frame.frame_tree),
+        frame_tree: frame.take_frame_tree(),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,
@@ -148,18 +147,13 @@ pub(super) fn should_skip_subresource_src(src: &str, is_iframe: bool) -> bool {
     is_data || (is_iframe && (is_blob || src.eq_ignore_ascii_case("about:blank")))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SubresourceScanEpoch {
-    frame_addr: usize,
+/// DOM state of a frame at its last scan for new subresources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SubresourceScanEpoch {
     document_epoch: u64,
     root_epoch: u64,
     child_count: usize,
     child_digest: u64,
-}
-
-thread_local! {
-    static SUBRESOURCE_SCAN_EPOCHS: RefCell<HashMap<u64, SubresourceScanEpoch>> =
-        RefCell::new(HashMap::new());
 }
 
 fn current_scan_epoch(frame: &mut FrameState) -> SubresourceScanEpoch {
@@ -179,7 +173,6 @@ fn current_scan_epoch(frame: &mut FrameState) -> SubresourceScanEpoch {
         super::agent_routing::agent_pool_scan_digest(&mut frame.agent_pool);
     child_digest = child_digest.wrapping_add(agent_digest);
     SubresourceScanEpoch {
-        frame_addr: std::ptr::from_ref(frame) as usize,
         document_epoch: frame.document_epoch,
         root_epoch: frame.dom.mutation_epoch(),
         child_count: frame.child_frames.len().saturating_add(agent_doc_count),
@@ -227,12 +220,7 @@ pub(super) fn discover_dynamic_dom_subresources(
     max_hints: usize,
 ) -> Vec<super::agent_nested::PendingAgentSrcdoc> {
     let scan_epoch = current_scan_epoch(frame);
-    let unchanged = SUBRESOURCE_SCAN_EPOCHS.with(|c| {
-        c.borrow()
-            .get(&frame.frame_id)
-            .is_some_and(|p| *p == scan_epoch)
-    });
-    if unchanged {
+    if frame.subresource_scan == Some(scan_epoch) {
         return Vec::new();
     }
     prune_stale_iframe_seen_urls(frame);
@@ -405,10 +393,9 @@ fn maybe_queue_dynamic_img(
         .insert(format!("img:{slot_index}:{generation}:{resolved}"))
     {
         frame.pending_image_urls.insert(resolved);
-        newly_found.push(WireSubresourceHint::get(
-            WireSubresourceKind::Image,
-            src_owned,
-        ));
+        let mut hint = WireSubresourceHint::get(WireSubresourceKind::Image, src_owned);
+        hint.referrer = super::request_referrer::element_referrer(&frame.dom, slot_index);
+        newly_found.push(hint);
     }
 }
 
@@ -454,13 +441,7 @@ fn commit_dynamic_subresource_hints(
     scan_epoch: SubresourceScanEpoch,
 ) {
     frame.pending_tick_subresources.extend(newly_found);
-    SUBRESOURCE_SCAN_EPOCHS.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() > 256 && !map.contains_key(&frame.frame_id) {
-            map.clear();
-        }
-        map.insert(frame.frame_id, scan_epoch);
-    });
+    frame.subresource_scan = Some(scan_epoch);
 }
 
 fn queue_dynamic_srcdoc_iframe(
@@ -472,10 +453,9 @@ fn queue_dynamic_srcdoc_iframe(
     max_hints: usize,
 ) {
     let key = format!("srcdoc:{slot_index}:{generation}:{}", srcdoc.len());
-    let loaded = frame
-        .child_frames
-        .get(&slot_index)
-        .is_some_and(|c| c.generation == generation && c.loaded && c.url == "about:srcdoc");
+    let loaded = frame.child_frames.get(&slot_index).is_some_and(|c| {
+        c.generation == generation && (c.loaded || c.keeps_document) && c.url == "about:srcdoc"
+    });
     let pending = frame
         .pending_iframes
         .get(&slot_index)
@@ -512,6 +492,7 @@ fn queue_dynamic_srcdoc_iframe(
             generation,
             loaded: false,
             refetch: false,
+            keeps_document: false,
             scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin,
@@ -544,6 +525,7 @@ fn queue_dynamic_iframe_hint(
     if let Some(child) = frame.child_frames.get_mut(&slot_index)
         && std::mem::take(&mut child.refetch)
     {
+        frame.renavigated_iframes.remove(&slot_index);
         let earlier_requests = format!("iframe:{slot_index}:{generation}:");
         frame
             .seen_subresource_urls
@@ -576,6 +558,8 @@ fn queue_dynamic_iframe_hint(
     } else if !pending && !queued && frame.seen_subresource_urls.insert(key) {
         let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, src.to_owned());
         hint.iframe_slot = Some(slot_index);
+        hint.referrer = super::request_referrer::element_referrer(&frame.dom, slot_index);
+        hint.blocks_files = blocks_files(frame, slot_index);
         frame.styles_dirty = true;
         frame.layout_dirty = true;
         hint.iframe_size = Some(super::iframe_paint::compute_iframe_viewport_size(
@@ -586,6 +570,12 @@ fn queue_dynamic_iframe_hint(
         }
         newly_found.push(hint);
     }
+}
+
+/// Return whether the sandbox of the `<iframe>` at `slot` keeps files away.
+pub(super) fn blocks_files(frame: &FrameState, slot: u32) -> bool {
+    let sandbox = frame.dom.get(slot).and_then(|node| node.attr("sandbox"));
+    crate::js::sandbox_blocks_files(sandbox)
 }
 
 fn collect_inline_script_module_hints(
@@ -859,6 +849,39 @@ mod tests {
             renderer.last_script_error(frame_id).is_none(),
             "modulepreload chunk must not be executed as classic script"
         );
+    }
+
+    #[test]
+    fn same_page_in_a_second_renderer_requests_its_iframe_too() {
+        let html = r#"<!doctype html><body><script>
+            setTimeout(function() {
+              var f = document.createElement('iframe');
+              f.src = '/child.html';
+              document.body.appendChild(f);
+            }, 0);
+            </script></body>"#;
+        for round in 0..4 {
+            let mut renderer = CoreRenderer::new();
+            let RendererToHost::Navigated { frame_id, .. } = renderer
+                .open_url(1, "https://example.test/", Some(html), Vec::new())
+                .expect("open page")
+            else {
+                panic!("expected Navigated");
+            };
+            let RendererToHost::TickFrameResult {
+                pending_subresources,
+                ..
+            } = renderer.tick_frame(frame_id, 16).expect("tick frame")
+            else {
+                panic!("expected TickFrameResult");
+            };
+            assert!(
+                pending_subresources
+                    .iter()
+                    .any(|h| h.kind == WireSubresourceKind::Document),
+                "round {round}: {pending_subresources:?}"
+            );
+        }
     }
 
     #[test]

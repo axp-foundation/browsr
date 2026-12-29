@@ -17,6 +17,7 @@ use crate::client::{NetworkClient, redirect_location};
 use crate::client_http::{
     RequestOptions, TargetUrl, build_request, collect_response_headers, parse_target_url,
 };
+use crate::client_navigation::NavigationHops;
 use crate::client_privacy::{
     apply_cors_set_cookie_policy, apply_post_response_privacy, apply_pre_resolve_privacy,
     find_header_value, is_hsts_host,
@@ -25,7 +26,7 @@ use crate::client_proxy::{
     ProxyConfig, connect_checked_tcp, dial_proxy_stream, establish_connect_tunnel, with_proxy_auth,
 };
 use crate::client_tls::can_retry_h2_as_h1;
-use crate::client_types::NetworkRequest;
+use crate::client_types::{NetworkRequest, shown_referrer, update_referrer_policy};
 use crate::error::NetError;
 use crate::ssrf::{check_ip_allowed, resolve_and_filter_host};
 use crate::tls_info::extract_tls_summary;
@@ -40,16 +41,69 @@ enum TlsStreamOutcome {
     RetryHttp1,
 }
 
+/// Source of the body bytes of a [`StreamingResponse`].
+enum StreamBody {
+    /// Connection to a server.
+    Network(hyper::body::Incoming),
+    /// Parts that another task sends.
+    Parts(tokio::sync::mpsc::Receiver<Result<Bytes, String>>),
+    /// Nothing follows the pending bytes.
+    Done,
+}
+
 /// Streaming HTTP response whose body frames are pulled incrementally in bounded chunks.
 pub struct StreamingResponse {
     final_url: String,
     status: u16,
     headers: Vec<(String, String)>,
-    body: hyper::body::Incoming,
+    body: StreamBody,
     pending: Bytes,
 }
 
+impl std::fmt::Debug for StreamingResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamingResponse")
+            .field("final_url", &self.final_url)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StreamingResponse {
+    /// Build a successful response from a `body` that is already here.
+    ///
+    /// The body counts as decoded, so headers about its encoding and length are replaced.
+    #[must_use]
+    pub fn from_bytes(final_url: String, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+        let total = u64::try_from(body.len()).unwrap_or(u64::MAX);
+        Self {
+            final_url,
+            status: 200,
+            headers: with_length(headers, total),
+            body: StreamBody::Done,
+            pending: Bytes::from(body),
+        }
+    }
+
+    /// Build a successful response of `total` bytes whose body comes from `parts`.
+    ///
+    /// The body ends when the sender goes away.
+    #[must_use]
+    pub fn from_parts(
+        final_url: String,
+        headers: Vec<(String, String)>,
+        total: u64,
+        parts: tokio::sync::mpsc::Receiver<Result<Bytes, String>>,
+    ) -> Self {
+        Self {
+            final_url,
+            status: 200,
+            headers: with_length(headers, total),
+            body: StreamBody::Parts(parts),
+            pending: Bytes::new(),
+        }
+    }
+
     /// Return the numeric HTTP status code.
     #[must_use]
     pub const fn status(&self) -> u16 {
@@ -81,21 +135,37 @@ impl StreamingResponse {
         if !self.pending.is_empty() {
             return Ok(Some(take_bounded_chunk(&mut self.pending)));
         }
-        while let Some(frame_res) = self.body.frame().await {
-            let frame = frame_res.map_err(|err| NetError::Http(err.to_string()))?;
-            if let Ok(mut chunk) = frame.into_data()
-                && !chunk.is_empty()
-            {
-                if chunk.len() <= MAX_STREAM_CHUNK_BYTES {
-                    return Ok(Some(chunk));
-                }
-                let head = chunk.split_to(MAX_STREAM_CHUNK_BYTES);
+        while let Some(chunk) = self.next_frame().await? {
+            if !chunk.is_empty() {
                 self.pending = chunk;
-                return Ok(Some(head));
+                return Ok(Some(take_bounded_chunk(&mut self.pending)));
             }
         }
         Ok(None)
     }
+
+    /// Return the next bytes of the body as they arrive, or `None` at its end.
+    async fn next_frame(&mut self) -> Result<Option<Bytes>, NetError> {
+        match &mut self.body {
+            StreamBody::Network(body) => match body.frame().await {
+                Some(Ok(frame)) => Ok(Some(frame.into_data().unwrap_or_default())),
+                Some(Err(err)) => Err(NetError::Http(err.to_string())),
+                None => Ok(None),
+            },
+            StreamBody::Parts(parts) => parts.recv().await.transpose().map_err(NetError::Http),
+            StreamBody::Done => Ok(None),
+        }
+    }
+}
+
+/// Return `headers` for a decoded body of `total` bytes.
+fn with_length(mut headers: Vec<(String, String)>, total: u64) -> Vec<(String, String)> {
+    headers.retain(|(name, _)| {
+        !name.eq_ignore_ascii_case("content-length")
+            && !name.eq_ignore_ascii_case("content-encoding")
+    });
+    headers.push(("content-length".to_owned(), total.to_string()));
+    headers
 }
 
 fn take_bounded_chunk(buf: &mut Bytes) -> Bytes {
@@ -126,8 +196,14 @@ impl NetworkClient {
         &self,
         request: &NetworkRequest,
     ) -> Result<StreamingResponse, NetError> {
-        let cookie_context = request.cookie_context.as_ref();
-        let top_site = cookie_context.map(|(_, s)| s.as_str());
+        let mut cookie_context = request.cookie_context.clone();
+        let mut navigation = request.top_level.clone().map(NavigationHops::new);
+        let mut referrer = request.referrer.clone();
+        let top_site = cookie_context
+            .as_ref()
+            .filter(|_| navigation.is_none())
+            .map(|(_, site)| site.clone());
+        let top_site = top_site.as_deref();
         let initial_url = apply_pre_resolve_privacy(
             &request.url,
             top_site,
@@ -143,13 +219,20 @@ impl NetworkClient {
         let mut redirects_followed = 0usize;
 
         loop {
-            let is_top_level_safe_navigation =
-                (method == Method::GET || method == Method::HEAD) && cors_request_origin.is_none();
-            let mut hop_headers = self.headers_with_jar_cookies(
+            if navigation.is_some()
+                && let Some((_, site)) = cookie_context.as_mut()
+            {
+                site.clone_from(&target.origin);
+            }
+            let shown_referrer = shown_referrer(referrer.as_ref(), target.url.as_str());
+            let mut hop_headers = self.hop_request_headers(
+                navigation.as_mut(),
                 &target,
-                cookie_context,
+                &method,
+                cookie_context.as_ref(),
                 &headers,
-                is_top_level_safe_navigation,
+                cors_request_origin.is_none(),
+                shown_referrer.as_deref(),
             );
             ensure_identity_accept_encoding(&mut hop_headers);
 
@@ -161,7 +244,7 @@ impl NetworkClient {
                 &target,
                 &method,
                 &hop_headers,
-                cookie_context,
+                cookie_context.as_ref(),
                 cors_request_origin,
                 &mut resp_headers,
             );
@@ -171,12 +254,13 @@ impl NetworkClient {
                     final_url: target.url.to_string(),
                     status,
                     headers: resp_headers,
-                    body: resp_body,
+                    body: StreamBody::Network(resp_body),
                     pending: Bytes::new(),
                 });
             };
 
             drop(resp_body);
+            update_referrer_policy(referrer.as_mut(), &resp_headers);
             if redirects_followed >= self.config.max_redirects {
                 return Err(NetError::Http(format!(
                     "redirect limit exceeded ({})",

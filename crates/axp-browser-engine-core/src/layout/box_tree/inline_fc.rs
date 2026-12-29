@@ -19,8 +19,9 @@ use super::inline_boxes::{
 use super::inline_metrics::{
     LineStrut, attach_inline_floats, compute_justify_extra, compute_line_metrics, emit_text_items,
     line_has_content, make_inline_open_close, resolve_atomic_baseline, resolve_vertical_align_y,
-    should_skip_collapsible_space, transpose_fragment_for_vertical, trim_trailing_space,
+    should_skip_collapsible_space, trim_trailing_space,
 };
+use super::inline_vertical::{transpose_inline_fragment_vertical, vertical_line_centers};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{
     OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, place_and_record_float,
@@ -164,35 +165,6 @@ pub(super) fn layout_inline_box_with_memo(
     frag
 }
 
-fn vertical_line_centers(lines: &[LineBox]) -> (Option<f32>, Option<f32>) {
-    let is_line = |l: &&LineBox| l.height > 0.0 || !l.items.is_empty();
-    let first = lines.iter().find(is_line).map(|l| l.y + l.height * 0.5);
-    let last = lines
-        .iter()
-        .rev()
-        .find(is_line)
-        .map(|l| l.y + l.height * 0.5);
-    (first, last)
-}
-
-fn transpose_inline_fragment_vertical(
-    frag: &mut Fragment,
-    has_definite_inline: bool,
-    container_style: &ComputedStyle,
-) {
-    if frag.inline_runs.is_empty() && frag.children.is_empty() {
-        return;
-    }
-    let (first_c, last_c) = (frag.baseline, frag.last_baseline);
-    if !has_definite_inline {
-        frag.width = frag.overflow_width;
-    }
-    transpose_fragment_for_vertical(frag);
-    let block_rtl = container_style.writing_mode.is_block_rtl();
-    frag.baseline = first_c.map(|c| if block_rtl { frag.width - c } else { c });
-    frag.last_baseline = last_c.map(|c| if block_rtl { frag.width - c } else { c });
-}
-
 enum InlineEntry<'a> {
     Visit(
         BoxId,
@@ -244,7 +216,12 @@ fn collect_inline_items(
         };
         let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
-            if let Some(oof_idx) = route_inline_oof(cid, pos, cb_inline, inline_oof, out_oof) {
+            let holder = if tree.is_on_top(cid) {
+                (None, None)
+            } else {
+                cb_inline
+            };
+            if let Some(oof_idx) = route_inline_oof(cid, pos, holder, inline_oof, out_oof) {
                 out.push(InlineItem::OofPlaceholder { oof_idx });
             }
             continue;
@@ -329,42 +306,21 @@ fn emit_inline_box_item<'a>(
 ) {
     match cnode.kind {
         BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
+            let start = out.len();
             if let Some(raw) = cnode.text.as_deref() {
                 let slot = cnode.dom_slot.unwrap_or(0);
-                let start = out.len();
                 emit_text_items(slot, raw, cstyle, dec, parent_shift, fonts, out);
-                if rel_offset != (0.0, 0.0) {
-                    for item in &mut out[start..] {
-                        if let InlineItem::Text { rel_offset: ro, .. } = item {
-                            *ro = rel_offset;
-                        }
-                    }
+            }
+            for item in &mut out[start..] {
+                if let InlineItem::Text { rel_offset: ro, .. } = item {
+                    *ro = rel_offset;
                 }
             }
         }
         BoxKind::Inline if tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Br) => {
             out.push(make_br_item(cnode.dom_slot.unwrap_or(0), cstyle, fonts));
         }
-        BoxKind::Inline if cstyle.writing_mode.is_vertical() != is_vertical => {
-            let own_rel = resolve_relative_offset(cstyle, space);
-            let next_rel = (rel_offset.0 + own_rel.0, rel_offset.1 + own_rel.1);
-            push_atomic_inline_item(
-                tree,
-                cid,
-                cstyle,
-                styles,
-                space,
-                SizingMode::FitContent,
-                false,
-                is_vertical,
-                next_rel,
-                fonts,
-                out_oof,
-                memo,
-                out,
-            );
-        }
-        BoxKind::Inline => {
+        BoxKind::Inline if cstyle.writing_mode.is_vertical() == is_vertical => {
             let shift =
                 resolve_inline_baseline_shift(cstyle.vertical_align, default_lh, parent_shift);
             let own_rel = resolve_relative_offset(cstyle, space);
@@ -391,7 +347,8 @@ fn emit_inline_box_item<'a>(
                 ));
             }
         }
-        kind @ (BoxKind::InlineBlock
+        kind @ (BoxKind::Inline
+        | BoxKind::InlineBlock
         | BoxKind::InlineFlex
         | BoxKind::InlineGrid
         | BoxKind::Replaced
@@ -406,9 +363,25 @@ fn emit_inline_box_item<'a>(
             };
             let clamp_over =
                 kind == BoxKind::Block && parent_overflow_x == crate::css::Overflow::Visible;
+            let mut rel_offset = rel_offset;
+            if kind == BoxKind::Inline {
+                let own = resolve_relative_offset(cstyle, space);
+                rel_offset = (rel_offset.0 + own.0, rel_offset.1 + own.1);
+            }
             push_atomic_inline_item(
-                tree, cid, cstyle, styles, space, sizing, clamp_over, is_vertical, rel_offset,
-                fonts, out_oof, memo, out,
+                tree,
+                cid,
+                cstyle,
+                styles,
+                space,
+                sizing,
+                clamp_over,
+                is_vertical,
+                rel_offset,
+                fonts,
+                out_oof,
+                memo,
+                out,
             );
         }
         _ => {

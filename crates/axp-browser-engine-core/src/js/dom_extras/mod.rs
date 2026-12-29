@@ -14,6 +14,7 @@ mod computed_style_serialize;
 mod dataset;
 mod element;
 mod inline_script;
+mod into_view;
 mod media_query;
 mod node_editable;
 mod node_ops;
@@ -32,7 +33,9 @@ mod window;
 
 pub(crate) use child_nodes::el_get_child_nodes;
 pub(crate) use computed_style::invalidate_computed_style_cache;
+pub(crate) use computed_style_serialize::computed_property;
 pub(crate) use dataset::evict_doc_dataset_proxies;
+pub(crate) use element::build_dom_rect_list;
 pub(crate) use element::{
     attach_extra_element_apis, attach_extra_node_apis, element_append, element_remove_child,
 };
@@ -40,6 +43,7 @@ pub(crate) use inline_script::{
     evict_doc_inline_scripts, mark_inline_script_executed, maybe_exec_inline_script,
     notify_slotchange,
 };
+pub(crate) use into_view::show_element;
 #[cfg(test)]
 pub(crate) use media_query::set_viewport_media;
 pub(crate) use media_query::{
@@ -57,7 +61,6 @@ pub(crate) use node_std::{
     DocMetadata, ElementNsKind, build_dom_rect_obj, inferred_element_ns, inferred_element_ns_kind,
     install_std_node_protos, validate_document_child_insert,
 };
-pub(crate) use scroll::ancestor_scroll_offset;
 pub(crate) use std_members::{
     construct_js, form_associated_value, install_std_members_apis, make_toggle_event,
 };

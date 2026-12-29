@@ -1,5 +1,6 @@
 //! Box-tree invalidation checks for incremental CSS restyle and layout reuse.
 
+use super::StyleMap;
 use super::pseudo_cascade::PseudoStyleMap;
 use super::pseudo_props::PseudoElementKind;
 use super::types::{ComputedStyle, Overflow};
@@ -40,6 +41,25 @@ pub(crate) fn box_tree_properties_unchanged(old: &ComputedStyle, new: &ComputedS
         // overflow BFC state (`classify_element` sets `is_bfc` for non-visible overflow)
         && ((old.overflow_x != Overflow::Visible || old.overflow_y != Overflow::Visible)
             == (new.overflow_x != Overflow::Visible || new.overflow_y != Overflow::Visible))
+}
+
+/// Add the elements of `new` that need a new place or size after `old` to `dirty`.
+///
+/// Return whether the boxes themselves differ.
+pub(crate) fn damage_between(old: &StyleMap, new: &StyleMap, dirty: &mut Vec<u32>) -> bool {
+    let mut is_changed = old.len() != new.len();
+    for (slot, style) in new.iter() {
+        let Some(before) = old.get(&slot) else {
+            is_changed = true;
+            dirty.push(slot);
+            continue;
+        };
+        if crate::layout::compute_style_damage(before, style).needs_reposition() {
+            dirty.push(slot);
+        }
+        is_changed |= !box_tree_properties_unchanged(before, style);
+    }
+    is_changed
 }
 
 #[inline]

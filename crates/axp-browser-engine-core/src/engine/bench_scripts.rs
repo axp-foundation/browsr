@@ -8,10 +8,9 @@ use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
 
 use crate::js::{JsLimits, JsRealmActor};
 
-use super::bench_subresources::{
-    record_turn_subresource_hints, restore_turn_state, take_turn_state,
-};
-use super::frame_state::{FetchCacheMap, FrameState, apply_turn_side_effects};
+use super::bench_agent_tick::finish_turn_outcome;
+use super::bench_subresources::{restore_turn_state, take_turn_state};
+use super::frame_state::{FetchCacheMap, FrameState};
 use super::script_manifest::{
     ClassicScriptRun, PendingScriptEntry, build_paused_script_entries,
     collect_written_external_scripts, find_external_script_slot, find_inline_classic_script_slot,
@@ -408,16 +407,4 @@ pub(super) fn dispatch_lifecycle_step(
     }
     finish_turn_outcome(frame, &outcome, max_hints);
     Some(outcome)
-}
-
-pub(super) fn finish_turn_outcome(
-    frame: &mut FrameState,
-    outcome: &crate::js::JsRunOutcome,
-    max_hints: usize,
-) {
-    apply_turn_side_effects(frame, outcome);
-    frame
-        .queued_agent_messages
-        .extend(outcome.outbound_agent_messages.iter().cloned());
-    record_turn_subresource_hints(frame, outcome, max_hints);
 }

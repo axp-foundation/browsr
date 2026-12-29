@@ -4,13 +4,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use axp_browser_ipc::WirePageAttention;
+
 use crate::adapter::{EngineAdapter, FrameTickResult};
+use crate::commands::MAX_SCRIPT_REDIRECTS;
 use crate::error::HostError;
 use crate::live_loop::{
-    BACKGROUND_TAB_INTERVAL_MS, FOREGROUND_RAF_INTERVAL_MS, LiveBgEvent, LiveTabScheduler,
-    TabFrameUpdate,
+    BACKGROUND_TAB_INTERVAL_MS, FOREGROUND_RAF_INTERVAL_MS, HistoryNavKind, LiveBgEvent,
+    LiveTabScheduler, TabFrameUpdate,
 };
 use crate::server::TabRecord;
+use crate::window_message::{WindowMessage, take_copied_text, take_downloads};
 
 const FAILED_TICK_RETRY_MS: u64 = 1_000;
 const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
@@ -33,6 +37,8 @@ pub(crate) struct TabClockEntry {
     pub(crate) running: Option<u64>,
     /// Something woke the tab while its turn ran.
     pub(crate) woken: bool,
+    /// What the user sees of the page, as its last turn told it.
+    pub(crate) attention: Option<WirePageAttention>,
 }
 
 impl TabClockEntry {
@@ -50,6 +56,7 @@ impl TabClockEntry {
             consecutive_tick_failures: 0,
             running: None,
             woken: false,
+            attention: None,
         }
     }
 
@@ -103,6 +110,7 @@ pub struct TabTurn {
     advance_ms: u64,
     run_raf: bool,
     had_raf_before: bool,
+    attention: WirePageAttention,
 }
 
 /// Answer of the renderer to one turn.
@@ -130,7 +138,13 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.turns.spawn(async move {
                 let result = state
                     .adapter()
-                    .tick_frame(turn.tab.root_frame_id, turn.advance_ms, turn.run_raf)
+                    .tick_frame(
+                        turn.tab.root_frame_id,
+                        turn.advance_ms,
+                        turn.run_raf,
+                        Some(turn.tab.document_epoch),
+                        Some(turn.attention),
+                    )
                     .await;
                 let _ = tx.send(LiveBgEvent::TurnEnded(Box::new((turn, result))));
             });
@@ -143,7 +157,13 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         let result = self
             .state
             .adapter()
-            .tick_frame(turn.tab.root_frame_id, turn.advance_ms, turn.run_raf)
+            .tick_frame(
+                turn.tab.root_frame_id,
+                turn.advance_ms,
+                turn.run_raf,
+                Some(turn.tab.document_epoch),
+                Some(turn.attention),
+            )
             .await;
         self.finish_turn(turn, result).await
     }
@@ -167,6 +187,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             entry.reset_for_new_document(tab.root_frame_id, tab.document_epoch, started);
         }
         let number = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+        let attention = self.state.page_attention(tab_id);
+        entry.attention = Some(attention);
         entry.running = Some(number);
         entry.woken = false;
         entry.next_due_at = None;
@@ -177,6 +199,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 .last_raf_at
                 .is_none_or(|last| started >= last + raf_interval),
             had_raf_before: entry.had_pending_raf,
+            attention,
             started,
             tab,
         })
@@ -222,7 +245,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         } else {
             compute_next_due_at(turn.started, entry.last_raf_at, &tick, is_fg)
         };
-        let changed = tick.child_frames_changed || tick.mutation_seq != entry.last_mutation_seq;
+        let changed = tick.needs_paint || tick.mutation_seq != entry.last_mutation_seq;
         entry.last_mutation_seq = tick.mutation_seq;
         let mutation_seq = tick.mutation_seq;
         self.apply_tick_effects(&tab, tick).await;
@@ -233,6 +256,87 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             mutation_seq,
             navigated: false,
         })
+    }
+}
+
+impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
+    /// Open, close, and load the other tabs that the page of `tab` asked for.
+    pub(crate) async fn apply_window_messages(
+        &mut self,
+        tab: &TabRecord,
+        mut messages: Vec<WindowMessage>,
+    ) {
+        let state = Arc::clone(&self.state);
+        if let Some(text) = take_copied_text(&mut messages)
+            && state.commands().can_copy(tab).await
+        {
+            let _ = self.bg_tx.send(LiveBgEvent::TextCopied { text });
+        }
+        for download in take_downloads(&mut messages) {
+            let (state, tab) = (Arc::clone(&state), tab.clone());
+            // The page can be busy, and the other tabs do not wait for it.
+            tokio::spawn(async move {
+                let url = download.navigation.url.clone();
+                if let Err(err) = state.commands().save_for_page(&tab, download).await {
+                    let shown: String = url.chars().take(200).collect();
+                    eprintln!("axp-browser live loop: save({shown}) failed: {err}");
+                }
+            });
+        }
+        let news = crate::commands::take_history_news(&mut messages);
+        if let Some(delta) = news.go {
+            self.spawn_page_history_move(tab.tab_id, delta);
+        }
+        if news.has_steps {
+            let (state, tab) = (Arc::clone(&state), tab.clone());
+            let events = self.bg_tx.clone();
+            // The page can be busy, and the other tabs do not wait for it.
+            tokio::spawn(async move {
+                if let Some(delta) = state.commands().follow_page_history(&tab).await.go {
+                    let tab_id = tab.tab_id;
+                    let _ = events.send(LiveBgEvent::HistoryMove { tab_id, delta });
+                }
+            });
+        }
+        if messages.is_empty() {
+            return;
+        }
+        let navigations = state.commands().handle_window_messages(tab, messages).await;
+        for (tab_id, request) in navigations {
+            let state = Arc::clone(&self.state);
+            self.spawn_navigation_future(tab_id, move |cancel| async move {
+                state
+                    .commands()
+                    .navigate_window_cancellable(tab_id, &request, cancel)
+                    .await
+                    .unwrap_or_else(|err| {
+                        eprintln!(
+                            "axp-browser live loop: window load(tab={tab_id}, url={}) failed: {err}",
+                            request.url
+                        );
+                        None
+                    })
+            });
+        }
+        // Another tab can be closed now.
+        self.sync_tabs().await;
+    }
+
+    /// Move `tab_id` to another entry of its history, because its page asked for that.
+    pub(crate) fn spawn_page_history_move(&mut self, tab_id: u64, delta: i32) {
+        let allowed = self.state.tab_history.lock().is_ok_and(|mut history| {
+            history.target(tab_id, delta).is_some()
+                && history.try_consume_script_redirect(tab_id, MAX_SCRIPT_REDIRECTS)
+        });
+        if allowed {
+            self.spawn_history_navigation(tab_id, HistoryNavKind::Go(delta));
+        }
+    }
+
+    /// Return the signal that a tab outside the current turn needs [`Self::sync_tabs`].
+    #[must_use]
+    pub fn wake_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.state.commands().live_wake_handle()
     }
 }
 
@@ -260,5 +364,60 @@ fn compute_next_due_at(
     match (raf, timer) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ActorContext, BrowserServerOptions, BrowserServerState, ExecOptions, InProcessTestAdapter,
+    };
+
+    /// The first turn of a page can start before the event that announces the page arrives.
+    #[tokio::test]
+    async fn turn_that_runs_while_its_page_is_announced_still_counts() {
+        let state = Arc::new(
+            BrowserServerState::with_options(
+                Arc::new(InProcessTestAdapter::new()),
+                BrowserServerOptions::insecure_for_tests(),
+            )
+            .expect("host state"),
+        );
+        let commands = state.commands();
+        let opts = ExecOptions::default();
+        let tab_id = commands
+            .create_tab(&ActorContext::Human, 1, None, "https://one.test/", &opts)
+            .await
+            .expect("tab")
+            .tab_id;
+        let mut scheduler = LiveTabScheduler::new(Arc::clone(&state), None);
+        scheduler.sync_tabs().await;
+        let old_turn = scheduler.begin_turn(tab_id).await.expect("turn");
+        let nav = commands
+            .navigate(&ActorContext::Human, tab_id, "https://two.test/", &opts)
+            .await
+            .expect("navigation");
+        scheduler.sync_tabs().await;
+        let turn = scheduler.begin_turn(tab_id).await.expect("turn");
+        let updates = scheduler
+            .handle_bg_event(LiveBgEvent::NavigationReady {
+                tab_id,
+                req_id: 1,
+                nav: Some(nav),
+            })
+            .await;
+        assert!(updates.iter().any(|update| update.navigated));
+
+        let changed = |mutation_seq| {
+            Ok(FrameTickResult {
+                mutation_seq,
+                ..FrameTickResult::default()
+            })
+        };
+        let old = scheduler.finish_turn(old_turn, changed(40)).await;
+        assert!(old.is_none(), "a turn of the page before has no effect");
+        let update = scheduler.finish_turn(turn, changed(41)).await;
+        assert_eq!(update.map(|update| update.mutation_seq), Some(41));
     }
 }

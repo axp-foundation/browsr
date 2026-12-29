@@ -587,7 +587,7 @@ fn layout_bfc_or_inline_fragment(
     } else {
         parent_floats
     };
-    let out = if fc == FormattingContext::Inline && !tree.children(box_id).is_empty() {
+    let mut out = if fc == FormattingContext::Inline && !tree.children(box_id).is_empty() {
         layout_inline_children(
             tree,
             box_id,
@@ -623,6 +623,9 @@ fn layout_bfc_or_inline_fragment(
             memo,
         )
     };
+    out.content_h = out.content_h.max(super::inline_text::editor_line_height(
+        tree, box_id, style, fonts,
+    ));
     let effective_explicit_h = if ratio_auto_min_h {
         explicit_h.map(|h| h.max(out.content_h))
     } else {

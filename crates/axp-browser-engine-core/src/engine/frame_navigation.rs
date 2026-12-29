@@ -52,7 +52,7 @@ pub(super) fn navigate_frame(
 }
 
 /// Return the document of the frame `frame_id` when this process holds it.
-fn document_of(frame: &FrameState, frame_id: u64) -> Option<&SlabDom> {
+pub(super) fn document_of(frame: &FrameState, frame_id: u64) -> Option<&SlabDom> {
     if frame_id == frame.frame_tree.current_doc_frame_id() {
         return Some(&frame.dom);
     }
@@ -93,6 +93,7 @@ fn sandbox_permits(frame: &FrameState, source: u64, target: u64) -> bool {
 fn document_request(navigation: WireNavigation) -> WireSubresourceHint {
     let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, navigation.url);
     hint.request_origin = navigation.source_origin;
+    hint.referrer = navigation.referrer.map(|page| *page);
     if let Some(post) = navigation.post {
         hint.method = Some("POST".to_owned());
         hint.headers = vec![("content-type".to_owned(), post.content_type)];
@@ -122,14 +123,15 @@ fn load_iframe(frame: &mut FrameState, slot: u32, navigation: WireNavigation) {
     }
     let mut hint = document_request(navigation);
     hint.iframe_slot = Some(slot);
+    hint.blocks_files = super::bench_subresources::blocks_files(frame, slot);
     hint.iframe_size = Some(super::iframe_paint::compute_iframe_viewport_size(
         frame, slot,
     ));
     frame.pending_tick_subresources.retain(|queued| {
         queued.kind != WireSubresourceKind::Document || queued.iframe_slot != Some(slot)
     });
+    frame.renavigated_iframes.insert(slot, hint.raw_url.clone());
     frame.pending_tick_subresources.push(hint);
-    frame.renavigated_iframes.insert(slot);
 }
 
 /// Request a new document for an `<iframe>` inside another iframe.

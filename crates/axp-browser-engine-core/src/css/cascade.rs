@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
-use super::anim_eval::{FullCascadeGuard, apply_active_keyframes};
+use super::anim_eval::FullCascadeGuard;
+use super::anim_store::has_own_animation;
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{
     ContainerSize, eval_container_query_full, matching_scope_roots_with_distance,
@@ -20,11 +21,12 @@ pub(super) use super::container_style::compute_container_size;
 use super::custom_props::CustomPropScope;
 use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
-use super::keyframes::{KeyframeMap, animation_elapsed_ms};
+use super::keyframes::KeyframeMap;
 use super::property_registry::PropertyRegistry;
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
 use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::style_share::{StyleShareCache, StyleShareKey, can_share_element_style};
+use super::transition_pass::StyleBefore;
 use super::types::{ComputedStyle, Display, InteractionState, StyleRule};
 use crate::layout::Viewport;
 
@@ -35,6 +37,8 @@ pub(super) struct CascadeContext<'a> {
     pub(super) keyframes: &'a KeyframeMap,
     pub(super) state: &'a InteractionState,
     pub(super) env: &'a MediaEnv,
+    /// Styles from before a full restyle.
+    pub(super) before: Option<&'a StyleMap>,
 }
 
 /// Pass-local cache mapping `(decl_ptr, scope_id)` to resolved `var()` output.
@@ -76,7 +80,8 @@ pub fn compute_styles_with_media_and_extra(
     env: &MediaEnv,
     extra_css: &[&str],
 ) -> StyleMap {
-    compute_styles_with_state_and_extra(dom, env, &[], &InteractionState::default(), extra_css)
+    let state = InteractionState::default();
+    compute_styles_with_state_and_extra(dom, env, &[], &state, extra_css, None)
 }
 
 /// Compute cascaded styles for every live node in `dom` against `env`, applying
@@ -99,25 +104,27 @@ pub fn compute_styles_with_state(
     cosmetic_selectors: &[String],
     state: &InteractionState,
 ) -> StyleMap {
-    compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, &[])
+    compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, &[], None)
 }
 
+/// Compute the styles of a document. `before` holds the styles that its elements had until now.
 pub(super) fn compute_styles_with_state_and_extra(
     dom: &SlabDom,
     env: &MediaEnv,
     cosmetic_selectors: &[String],
     state: &InteractionState,
     extra_css: &[&str],
+    before: Option<&StyleMap>,
 ) -> StyleMap {
     let compiled = get_or_compile_ruleset(dom, env, extra_css);
-    let keyframes = &compiled.keyframes;
     let cctx = CascadeContext {
         rules: &compiled.rules,
         rule_set: &compiled.rule_set,
         properties: &compiled.properties,
-        keyframes,
+        keyframes: &compiled.keyframes,
         state,
         env,
+        before,
     };
     let mut styles = StyleInterner::with_capacity(dom.len());
     let root_style = ComputedStyle::default();
@@ -133,7 +140,6 @@ pub(super) fn compute_styles_with_state_and_extra(
         &root_style,
         None,
         &cctx,
-        keyframes,
         &mut containers,
         &mut scratch,
         &mut styles,
@@ -164,7 +170,6 @@ fn walk_cascade(
     parent_after: &ComputedStyle,
     parent_props: Option<&Arc<CustomPropScope>>,
     cctx: &CascadeContext<'_>,
-    keyframes: &KeyframeMap,
     containers: &mut Vec<ContainerSize>,
     scratch: &mut CascadeScratch,
     out: &mut StyleInterner,
@@ -191,6 +196,9 @@ fn walk_cascade(
             return;
         }
         NodeKind::Element { tag } => {
+            let before = cctx.before.map_or(StyleBefore::Unknown, |styles| {
+                StyleBefore::of(styles.get(&slot_idx))
+            });
             let (mut s, ac, p) = resolve_element_style_with_after_change(
                 dom,
                 slot,
@@ -201,17 +209,20 @@ fn walk_cascade(
                 cctx,
                 containers,
                 scratch,
+                before,
             );
             let props = p.as_deref().or(parent_props.map(Arc::as_ref));
-            apply_active_keyframes(
-                &mut s,
-                keyframes,
-                props,
-                animation_elapsed_ms(),
-                viewport_from_env(cctx.env),
-            );
             insert_pseudo_boxes(
-                dom, slot, &mut s, &ac, props, cctx, containers, scratch, out,
+                dom,
+                slot,
+                &mut s,
+                &ac,
+                props,
+                cctx,
+                containers,
+                scratch,
+                cctx.before,
+                out,
             );
             (s, ac, p)
         }
@@ -253,7 +264,6 @@ fn walk_cascade(
             &after_change,
             child_props,
             cctx,
-            keyframes,
             containers,
             scratch,
             out,
@@ -273,7 +283,6 @@ fn walk_cascade(
             &after_change,
             child_props,
             cctx,
-            keyframes,
             containers,
             scratch,
             out,
@@ -389,6 +398,7 @@ pub(super) fn resolve_element_style(
         cctx,
         containers,
         scratch,
+        StyleBefore::Unknown,
     );
     (s, p)
 }
@@ -404,6 +414,7 @@ pub(super) fn resolve_element_style_with_after_change(
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
+    before: StyleBefore<'_>,
 ) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
     let is_root = dom
@@ -412,7 +423,9 @@ pub(super) fn resolve_element_style_with_after_change(
     let share_eligible = !is_root
         && containers.is_empty()
         && parent_after.color == parent_style.color
-        && can_share_element_style(slot, tag);
+        && can_share_element_style(slot, tag)
+        && !has_own_animation(dom, slot.slot_index)
+        && !super::user_state::has_own_default_look(dom, slot, tag, cctx.state);
 
     collect_matching_rules(
         dom,
@@ -456,6 +469,7 @@ pub(super) fn resolve_element_style_with_after_change(
         cctx,
         containers,
         scratch,
+        before,
     );
     if let Some(hash) = share_hash {
         let key = StyleShareKey {
@@ -542,34 +556,28 @@ fn collect_matching_rules(
             }
         }
         if let Some(ref cq) = rule.container_query {
-            _style_query_guard.get_or_insert_with(|| super::container_style::enter_style_query_color_ctx(super::color_value::is_dark_color_scheme(parent_style), parent_style.color, cctx.properties));
-            if !eval_container_query_full(cq, containers, Some(style_metrics), parent_props) { continue; }
-        }
-        let mut scope_proximity = usize::MAX;
-        if let Some(ref scope) = rule.scope {
-            let uses_scope = selector_uses_scope(&rule.selector);
-            let roots = matching_scope_roots_with_distance(dom, slot_idx, scope, uses_scope);
-            let Some(&(_, nearest_dist)) = roots.first() else {
-                continue;
-            };
-            if uses_scope {
-                let list = super::selector::SelectorList {
-                    selectors: vec![(*rule.selector).clone()],
-                };
-                if let Some((_, dist)) = roots.into_iter().find(|&(root_slot, _)| {
-                    super::selector_match::selector_list_matches_with_scope(
-                        dom,
-                        slot_idx,
-                        &list,
-                        Some(root_slot),
-                    )
-                }) {
-                    scratch.matched_rules.push((rule_idx, dist));
-                }
+            _style_query_guard.get_or_insert_with(|| {
+                super::container_style::enter_style_query_color_ctx(
+                    super::color_value::is_dark_color_scheme(parent_style),
+                    parent_style.color,
+                    cctx.properties,
+                )
+            });
+            if !eval_container_query_full(cq, containers, Some(style_metrics), parent_props) {
                 continue;
             }
-            scope_proximity = nearest_dist;
         }
+        let scope_proximity = match rule.scope.as_ref() {
+            None => usize::MAX,
+            Some(scope) => match scope_match(dom, slot_idx, rule, scope) {
+                ScopeMatch::Near(distance) => distance,
+                ScopeMatch::Rule(distance) => {
+                    scratch.matched_rules.push((rule_idx, distance));
+                    continue;
+                }
+                ScopeMatch::Skip => continue,
+            },
+        };
         if selector_matches_slot_indexed(
             dom,
             slot_idx,
@@ -582,6 +590,46 @@ fn collect_matching_rules(
             scratch.matched_rules.push((rule_idx, scope_proximity));
         }
     }
+}
+
+/// How an element stands to the `@scope` of a rule.
+enum ScopeMatch {
+    /// The element is in the scope, this far from its root. The selector is still open.
+    Near(usize),
+    /// The selector names the scope and matches, this far from its root.
+    Rule(usize),
+    /// The rule does not apply.
+    Skip,
+}
+
+fn scope_match(
+    dom: &SlabDom,
+    slot_idx: u32,
+    rule: &StyleRule,
+    scope: &super::at_rules_ext::ScopeRule,
+) -> ScopeMatch {
+    let uses_scope = selector_uses_scope(&rule.selector);
+    let roots = matching_scope_roots_with_distance(dom, slot_idx, scope, uses_scope);
+    let Some(&(_, nearest)) = roots.first() else {
+        return ScopeMatch::Skip;
+    };
+    if !uses_scope {
+        return ScopeMatch::Near(nearest);
+    }
+    let list = super::selector::SelectorList {
+        selectors: vec![(*rule.selector).clone()],
+    };
+    roots
+        .into_iter()
+        .find(|&(root, _)| {
+            super::selector_match::selector_list_matches_with_scope(
+                dom,
+                slot_idx,
+                &list,
+                Some(root),
+            )
+        })
+        .map_or(ScopeMatch::Skip, |(_, distance)| ScopeMatch::Rule(distance))
 }
 
 #[cfg(test)]
@@ -1399,6 +1447,7 @@ mod tests {
             keyframes: &compiled.keyframes,
             state: &state,
             env: &env,
+            before: None,
         };
         let mut scratch = CascadeScratch::default();
         scratch.rule_scratch.ensure_len(compiled.rules.len());

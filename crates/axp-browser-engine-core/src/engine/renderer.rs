@@ -38,6 +38,8 @@ pub struct CoreRenderer {
     pub(super) live_control_generation: u64,
     /// Size of the page area in CSS pixels.
     pub(super) page_size: (u32, u32),
+    /// How the document that loads now was requested.
+    pub(super) document_source: axp_browser_ipc::WireDocumentSource,
     pub(super) subresources: SubresourceBuffer,
     font_bytes: Option<Vec<u8>>,
     font_bytes_id: Option<FontId>,
@@ -77,6 +79,7 @@ impl CoreRenderer {
             last_active_frame_id: None,
             live_control_generation: 0,
             page_size: super::viewport::DEFAULT_PAGE_SIZE,
+            document_source: axp_browser_ipc::WireDocumentSource::default(),
             subresources: SubresourceBuffer::default(),
             font_bytes: None,
             font_bytes_id: None,
@@ -410,7 +413,7 @@ impl CoreRenderer {
         );
         let max_hints = self.max_subresource_hints();
         super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
-        super::subresource_ingest_helpers::register_inline_style_font_faces(&mut frame);
+        super::subresource_fonts::register_inline_style_font_faces(&mut frame);
         let mut subresources = subresources;
         if subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
             let extra = max_hints - subresources.len();
@@ -428,6 +431,7 @@ impl CoreRenderer {
             &overflow_sheets,
         );
         super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &overflow_sheets);
+        super::request_referrer::stamp_referrers(&frame, &mut subresources);
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
@@ -526,7 +530,7 @@ impl CoreRenderer {
             frame.frame_tree.set_name(root_fid, "");
         }
         super::frame_state::enqueue_static_srcdoc_iframes(frame, max_hints);
-        super::subresource_ingest_helpers::register_inline_style_font_faces(frame);
+        super::subresource_fonts::register_inline_style_font_faces(frame);
         if prep.subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
             let extra = max_hints - prep.subresources.len();
             let drained = super::frame_state::drain_subresource_hints(
@@ -540,6 +544,7 @@ impl CoreRenderer {
         let overflow_sheets = frame.pending_tick_subresources.clone();
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &overflow_sheets);
         super::subresource_ingest_helpers::seed_pending_image_urls(frame, &overflow_sheets);
+        super::request_referrer::stamp_referrers(frame, &mut prep.subresources);
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
@@ -616,6 +621,7 @@ impl CoreRenderer {
         let html = resolve_navigation_html(url, raw_html)?;
         let html = html.as_ref();
         self.clear_document_caches();
+        let source = std::mem::take(&mut self.document_source);
         let limits = self.active_js_limits();
         let max_hints = self.max_subresource_hints();
         let key = (
@@ -642,6 +648,7 @@ impl CoreRenderer {
             preserved_root_name,
             idb_seed,
             self.page_size,
+            source,
         );
         for missing_url in &built.missing_module_urls {
             if manifest.module_urls.len() >= super::bench::MAX_MODULE_GRAPH_SCRIPTS {
@@ -988,7 +995,7 @@ mod tests {
 
     #[test]
     fn open_url_discovers_subresource_hints_and_skips_empty_or_data_urls() {
-        use axp_browser_ipc::{MAX_SUBRESOURCE_HINTS, WireSubresourceHint, WireSubresourceKind};
+        use axp_browser_ipc::{MAX_SUBRESOURCE_HINTS, WireSubresourceKind};
 
         let mut renderer = CoreRenderer::new();
         let plain_html = "<!doctype html><html><body><p>Plain page</p></body></html>";
@@ -1026,19 +1033,26 @@ mod tests {
         else {
             panic!("expected Navigated");
         };
+        let page = axp_browser_ipc::WireReferrer {
+            url: "https://example.test/rich".to_owned(),
+            policy: String::new(),
+        };
+        assert!(
+            subresources
+                .iter()
+                .all(|hint| hint.referrer.as_ref() == Some(&page))
+        );
+        let requests: Vec<_> = subresources
+            .iter()
+            .map(|hint| (hint.kind, hint.raw_url.as_str()))
+            .collect();
         assert_eq!(
-            subresources,
-            vec![
-                WireSubresourceHint::get(
-                    WireSubresourceKind::Stylesheet,
-                    "/styles/main.css".to_owned(),
-                ),
-                WireSubresourceHint::get(
-                    WireSubresourceKind::Stylesheet,
-                    "/styles/alt.css".to_owned(),
-                ),
-                WireSubresourceHint::get(WireSubresourceKind::Script, "/app.js".to_owned()),
-                WireSubresourceHint::get(WireSubresourceKind::Image, "/img/hero.png".to_owned()),
+            requests,
+            [
+                (WireSubresourceKind::Stylesheet, "/styles/main.css"),
+                (WireSubresourceKind::Stylesheet, "/styles/alt.css"),
+                (WireSubresourceKind::Script, "/app.js"),
+                (WireSubresourceKind::Image, "/img/hero.png"),
             ]
         );
 
@@ -1608,8 +1622,11 @@ mod tests {
                 request_id: subresources[0].request_id,
                 revalidation_etag: None,
                 request_origin: subresources[0].request_origin.clone(),
-                iframe_slot: None,
-                iframe_size: None,
+                referrer: Some(axp_browser_ipc::WireReferrer {
+                    url: "https://example.test/page".to_owned(),
+                    policy: String::new(),
+                }),
+                ..WireSubresourceHint::get(WireSubresourceKind::Fetch, "")
             }
         );
         let status_slot = renderer
@@ -1819,6 +1836,11 @@ mod tests {
                 request_origin: subresources[0].request_origin.clone(),
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: Some(axp_browser_ipc::WireReferrer {
+                    url: "https://example.test/form".to_owned(),
+                    policy: String::new(),
+                }),
+                blocks_files: false,
             }
         );
     }
@@ -2479,7 +2501,6 @@ mod tests {
                 credits: 0,
                 local_storage_writes: vec![("async_token".to_owned(), Some("TOK-W15".to_owned()))],
                 child_storage_writes: Vec::new(),
-                outbound_cross_process_messages: Vec::new(),
                 idb_ops: Vec::new(),
             }
         );

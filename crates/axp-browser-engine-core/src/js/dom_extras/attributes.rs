@@ -14,8 +14,7 @@ use crate::js::ecmar_rt::{
     js_bool, js_null, js_num, js_str, js_undef, pin_internal_gc_root, set_prop, set_vm_data,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_attribute_mutation;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 #[derive(Clone, Copy)]
 struct NamedNodeMapShared {
@@ -157,7 +156,7 @@ fn read_live_attr_names(vm: &Vm, owner: &Option<ElementHandle>) -> EcmaResult<Ve
     let Some(handle) = owner else {
         return Ok(Vec::new());
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -171,7 +170,7 @@ fn read_live_attr_len(vm: &Vm, owner: &Option<ElementHandle>) -> EcmaResult<usiz
     let Some(handle) = owner else {
         return Ok(0);
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -187,7 +186,7 @@ fn read_live_attr_at(
     let Some(handle) = owner else {
         return Ok(None);
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -203,7 +202,7 @@ fn read_live_attr_by_name(
     let Some(handle) = owner else {
         return Ok(None);
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         node.attrs
             .iter()
@@ -550,7 +549,6 @@ fn named_node_map_remove_named_item(
             "attribute not found on this element",
         ));
     };
-    record_attribute_mutation(vm, handle, &orig_name);
     alloc_attr_object(vm, &orig_name, &value, js_null())
 }
 

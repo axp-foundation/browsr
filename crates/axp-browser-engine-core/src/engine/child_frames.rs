@@ -1,8 +1,10 @@
 //! Lookup of `<iframe>` documents that this process renders, and hit tests through them.
 
+use std::sync::Arc;
+
 use crate::css::StyleMap;
-use crate::dom::SlabDom;
-use crate::layout::{HitTestOutcome, LayoutTree, Viewport, compute_layout};
+use crate::dom::{NO_NODE, SlabDom};
+use crate::layout::{HitTestOutcome, LayoutTree, ScrollArea, Viewport, compute_layout};
 
 use super::agent_pool::AgentKey;
 use super::frame_state::FrameState;
@@ -41,6 +43,12 @@ pub(super) struct ChildInput {
     pub(super) focused: Option<ChildElement>,
     /// Element that the primary button went down on.
     pub(super) pressed: Option<ChildElement>,
+    /// Element under the pointer.
+    pub(super) hovered: Option<ChildElement>,
+    /// Element of the page or of a child document from which the Tab key starts.
+    pub(super) tab_start: Option<ChildElement>,
+    /// Document that the pointer is in, when its iframe is in a page of another process.
+    pub(super) entry: Option<u64>,
 }
 
 /// Return the child document with `frame_id`.
@@ -176,6 +184,25 @@ pub(super) fn set_child_scroll(frame: &mut FrameState, child: &ChildRef, to: (f3
     }
 }
 
+/// What a user scrolls inside the page.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Scroller {
+    /// The document of an iframe, with its largest scroll offset.
+    Document(ChildRef, (f32, f32)),
+    /// An element in a document. `None` is the page.
+    Element(Option<ChildRef>, u32, ScrollArea),
+}
+
+/// Return the elements around `slot` that scroll in `layout`, from outer to inner.
+pub(super) fn element_scrollers<'l>(
+    layout: &'l LayoutTree,
+    child: Option<&'l ChildRef>,
+    slot: u32,
+) -> impl Iterator<Item = Scroller> + 'l {
+    let areas = layout.scroll_areas_around(slot).into_iter().rev();
+    areas.map(move |(slot, area)| Scroller::Element(child.cloned(), slot, area))
+}
+
 /// Element under a point of the viewport.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Target {
@@ -185,40 +212,73 @@ pub(super) struct Target {
     pub(super) generation: u32,
     /// The point in the viewport of that document.
     pub(super) at: (f32, f32),
-    /// Child documents around the element from outer to inner, with their largest scroll offset.
-    pub(super) scrollers: Vec<(ChildRef, (f32, f32))>,
+    /// Everything around the element that scrolls it, from outer to inner, without the page.
+    pub(super) scrollers: Vec<Scroller>,
 }
 
 /// Return how far a document with `layout` can scroll.
 pub(super) fn max_scroll(layout: &LayoutTree, width: f32, height: f32) -> (f32, f32) {
-    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-    let (right, bottom) = layout.boxes().iter().fold((0.0_f32, 0.0_f32), |(w, h), b| {
-        (
-            w.max(finite(b.bounds.x + b.bounds.width)),
-            h.max(finite(b.bounds.y + b.bounds.height)),
-        )
-    });
+    let (right, bottom) = layout.reach();
     ((right - width).max(0.0), (bottom - height).max(0.0))
+}
+
+/// Return how far the user can scroll a document with `layout`. Zero is an axis that only
+/// scripts scroll.
+pub(super) fn user_scroll_limit(layout: &LayoutTree, width: f32, height: f32) -> (f32, f32) {
+    let limit = max_scroll(layout, width, height);
+    let (on_x, on_y) = layout.page_user_axes();
+    (
+        if on_x { limit.0 } else { 0.0 },
+        if on_y { limit.1 } else { 0.0 },
+    )
+}
+
+/// Find the element of the page itself at `(x, y)` in its viewport.
+///
+/// The root element takes the part of the viewport that no box covers.
+pub(super) fn page_slot_at(frame: &mut FrameState, x: u32, y: u32) -> Option<u32> {
+    frame.ensure_layout_fresh();
+    let (x, y) = (x as f32, y as f32);
+    let viewport = &frame.viewport;
+    let point = (x + viewport.scroll_x, y + viewport.scroll_y);
+    // The document has a box too.
+    let is_element = |slot| {
+        frame
+            .dom
+            .get(slot)
+            .is_some_and(|node| node.is_real_element())
+    };
+    let slot = match frame.layout.hit_test_point(point.0, point.1) {
+        HitTestOutcome::Hit { slot_index } if is_element(slot_index) => slot_index,
+        HitTestOutcome::Hit { .. } => root_slot(&frame.dom)?,
+        HitTestOutcome::Miss if x < viewport.width && y < viewport.height => root_slot(&frame.dom)?,
+        // What is behind an inert element gets the mouse. A disabled element keeps it away.
+        HitTestOutcome::BlockedByInert { slot_index } if frame.dom.is_inert(slot_index) => {
+            slot_index
+        }
+        HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => return None,
+    };
+    frame.dom.pointer_target(slot)
 }
 
 /// Find the element at `(x, y)` in the viewport of the page, inside iframes too.
 pub(super) fn locate(frame: &mut FrameState, x: u32, y: u32) -> Option<Target> {
-    frame.ensure_layout_fresh();
+    if let Some(entry) = frame.child_input.entry {
+        return locate_in_entry(frame, entry, (x as f32, y as f32));
+    }
+    let slot_index = page_slot_at(frame, x, y)?;
     let frame = &*frame;
     let at = (x as f32, y as f32);
     let point = (
         at.0 + frame.viewport.scroll_x,
         at.1 + frame.viewport.scroll_y,
     );
-    let HitTestOutcome::Hit { slot_index } = frame.layout.hit_test_point(point.0, point.1) else {
-        return None;
-    };
     let mut target = Target {
         child: None,
         slot: slot_index,
         generation: frame.dom.get(slot_index)?.generation,
         at,
-        scrollers: Vec::new(),
+        scrollers: element_scrollers(&frame.layout, None, slot_index).collect(),
     };
     let mut next = enter_iframe(frame, &mut target, &frame.layout, &frame.styles, point);
     for _ in 1..MAX_HIT_DEPTH {
@@ -228,6 +288,35 @@ pub(super) fn locate(frame: &mut FrameState, x: u32, y: u32) -> Option<Target> {
         next = enter_iframe(frame, &mut target, &layout, &styles, point);
     }
     Some(target)
+}
+
+/// Find the element at `at` in the viewport of the document `entry`.
+fn locate_in_entry(frame: &mut FrameState, entry: u64, at: (f32, f32)) -> Option<Target> {
+    frame.ensure_layout_fresh();
+    let frame = &*frame;
+    let child = child_by_frame(frame, entry)?;
+    let mut target = Target {
+        child: None,
+        slot: NO_NODE,
+        generation: 0,
+        at,
+        scrollers: Vec::new(),
+    };
+    let size = entry_size(frame, entry);
+    let mut next = Some(enter_document(frame, &mut target, child, size, at)?);
+    for _ in 1..MAX_HIT_DEPTH {
+        let Some((layout, styles, point)) = next else {
+            break;
+        };
+        next = enter_iframe(frame, &mut target, &layout, &styles, point);
+    }
+    Some(target)
+}
+
+/// Return the size of the viewport of the document `entry`.
+pub(super) fn entry_size(frame: &FrameState, entry: u64) -> (f32, f32) {
+    let (width, height) = frame.frame_tree.viewport_size(entry);
+    (width as f32, height as f32)
 }
 
 /// Move `target` to the element inside when it is an `<iframe>` with a document.
@@ -240,7 +329,7 @@ fn enter_iframe(
     layout: &LayoutTree,
     styles: &StyleMap,
     point: (f32, f32),
-) -> Option<(LayoutTree, StyleMap, (f32, f32))> {
+) -> Option<(LayoutTree, Arc<StyleMap>, (f32, f32))> {
     let is_iframe = document_dom(frame, target.child.as_ref())?
         .get(target.slot)?
         .tag()
@@ -253,28 +342,54 @@ fn enter_iframe(
         return None;
     }
     let child = child_at(frame, target.child.as_ref(), target.slot, target.generation)?;
+    let at = (point.0 - content.x, point.1 - content.y);
+    enter_document(frame, target, child, (content.width, content.height), at)
+}
+
+/// Move `target` to the element at `at` in the viewport of `child`, which has the size `size`.
+///
+/// Return the layout, the styles, and the point of that document.
+fn enter_document(
+    frame: &FrameState,
+    target: &mut Target,
+    child: ChildRef,
+    size: (f32, f32),
+    at: (f32, f32),
+) -> Option<(LayoutTree, Arc<StyleMap>, (f32, f32))> {
     let (dom, scroll) = child_view(frame, &child)?;
     let viewport = Viewport {
-        width: content.width.max(1.0),
-        height: content.height.max(1.0),
+        width: size.0.max(1.0),
+        height: size.1.max(1.0),
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
     let styles = super::viewport::styles_in_viewport(dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
-    let at = (point.0 - content.x, point.1 - content.y);
     let inner = (at.0 + scroll.0, at.1 + scroll.1);
     let slot = match layout.hit_test_point(inner.0, inner.1) {
         HitTestOutcome::Hit { slot_index } => slot_index,
+        HitTestOutcome::BlockedByInert { slot_index } if dom.is_inert(slot_index) => slot_index,
         HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => body_slot(dom)?,
     };
+    let slot = dom.pointer_target(slot)?;
     target.slot = slot;
     target.generation = dom.get(slot)?.generation;
     target.at = at;
-    let limit = max_scroll(&layout, viewport.width, viewport.height);
-    target.scrollers.push((child.clone(), limit));
+    let limit = user_scroll_limit(&layout, viewport.width, viewport.height);
+    let inner_areas = element_scrollers(&layout, Some(&child), slot);
+    target
+        .scrollers
+        .push(Scroller::Document(child.clone(), limit));
+    target.scrollers.extend(inner_areas);
     target.child = Some(child);
     Some((layout, styles, inner))
+}
+
+/// Return the `<html>` element of `dom`. It takes the part of the viewport that no box covers.
+pub(crate) fn root_slot(dom: &SlabDom) -> Option<u32> {
+    dom.iter_slots()
+        .find(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("html")))
+        .map(|n| n.slot_index)
 }
 
 /// Return the `<body>` of `dom`.

@@ -158,7 +158,7 @@ pub(super) fn scan_style_element_subresources(
         }
     }
     if css.contains('@') {
-        super::subresource_ingest_helpers::register_font_faces_from_css(frame, &css, &base_url);
+        super::subresource_fonts::register_font_faces_from_css(frame, &css, &base_url);
     }
     if has_css_url_token(&css) {
         queue_css_image_hints(frame, &css, &base_url, max_hints);

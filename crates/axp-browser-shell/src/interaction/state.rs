@@ -2,9 +2,11 @@
 
 use std::time::Instant;
 
+use axp_browser_proto::CursorKind;
 use winit::window::{CursorIcon, ResizeDirection};
 
 use crate::model::{ShellState, SidebarMode};
+use crate::page_cursor::cursor_kind_to_icon;
 use crate::shell::control_hit::{ModalDialogHit, ShellControlHit};
 use crate::shell::layout::ShellHitTarget;
 use crate::tokens::{SIDEBAR_COMPACT_WIDTH, SIDEBAR_EXPANDED_WIDTH};
@@ -65,12 +67,17 @@ impl SurfacePointerSlot {
 }
 
 /// Purpose of an in-flight asynchronous native file dialog request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingFileDialogKind {
     /// Directory picker for changing the default downloads folder.
     ChangeDownloadDir,
     /// Save-file picker for persisting the active page snapshot.
     SavePage,
+    /// Save-file picker for a download that waits for its place.
+    PlaceDownload {
+        /// Download identifier.
+        id: u64,
+    },
 }
 
 /// Tracks hover, press, keyboard-focus, spring physics, and hit-test state for desktop chrome.
@@ -101,7 +108,7 @@ pub struct UiInteractionState {
     /// Revisioned hit-test map populated during layout/paint.
     pub hit_map: FrameHitMap,
     /// Authoritative cursor reported by the web content renderer (`HostEvent::CursorChanged`).
-    pub renderer_cursor: CursorIcon,
+    pub renderer_cursor: CursorKind,
     /// Currently keyboard-focused general chrome target.
     pub focused_target: Option<ShellHitTarget>,
     /// Keyboard-focused internal-page control ID.
@@ -127,7 +134,7 @@ impl Default for UiInteractionState {
             caret_visible: true,
             springs: SpringAnimator::new(sidebar_w, 0.0, 0.0),
             hit_map: FrameHitMap::new(),
-            renderer_cursor: CursorIcon::Default,
+            renderer_cursor: CursorKind::Default,
             focused_target: None,
             focused_internal_id: None,
             focused_control: None,
@@ -415,13 +422,27 @@ impl UiInteractionState {
             },
             FrameHitTarget::Chrome(target) => match target {
                 ShellHitTarget::Omnibox => CursorIcon::Text,
-                ShellHitTarget::ContentPane { .. } => self.renderer_cursor,
+                ShellHitTarget::ContentPane { .. } => cursor_kind_to_icon(self.renderer_cursor),
                 ShellHitTarget::ChromeBackground | ShellHitTarget::DevToolsBody => {
                     CursorIcon::Default
                 }
                 _ => CursorIcon::Pointer,
             },
         }
+    }
+}
+
+impl UiInteractionState {
+    /// Return whether the page hides the cursor at `(x, y)` in the window.
+    #[must_use]
+    pub fn hides_cursor(&self, (x, y): (f32, f32)) -> bool {
+        let over_page = self.hit_map.hit_test(x, y).is_some_and(|entry| {
+            matches!(
+                entry.target,
+                FrameHitTarget::Chrome(ShellHitTarget::ContentPane { .. })
+            )
+        });
+        over_page && self.renderer_cursor == CursorKind::None
     }
 }
 

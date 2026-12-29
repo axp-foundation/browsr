@@ -78,6 +78,12 @@ impl ShellApp {
                 }
                 true
             }
+            WindowEvent::Occluded(occluded) => {
+                if let Some(ctx) = self.windows.get_mut(&window_id) {
+                    ctx.occluded = *occluded;
+                }
+                true
+            }
             WindowEvent::ThemeChanged(theme) => {
                 self.system_dark = *theme == Theme::Dark;
                 for ctx in self.windows.values_mut() {

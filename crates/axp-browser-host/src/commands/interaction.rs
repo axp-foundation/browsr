@@ -12,6 +12,22 @@ fn is_real_user_input(event: &WireInputEvent) -> bool {
         WireInputEvent::PointerUp { .. }
             | WireInputEvent::KeyDown { .. }
             | WireInputEvent::TextInput { .. }
+            | WireInputEvent::Paste { .. }
+            | WireInputEvent::Edit(_)
+    )
+}
+
+/// Return whether `event` only tells the page where the mouse is or which modifier keys are down.
+///
+/// A person who moves the mouse over a page does not take it from an agent.
+fn is_passive(event: &WireInputEvent) -> bool {
+    matches!(
+        event,
+        WireInputEvent::PointerMove { .. }
+            | WireInputEvent::PointerLeave
+            | WireInputEvent::DragStep { .. }
+            | WireInputEvent::Modifiers(_)
+            | WireInputEvent::PageFocus { .. }
     )
 }
 
@@ -27,6 +43,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     ) -> Result<InputResult, HostError> {
         let tab = self.state.get_tab(tab_id).await?;
         match actor {
+            ActorContext::Human if is_passive(&event) => {}
             ActorContext::Human => {
                 let control_generation = self
                     .state
@@ -88,7 +105,11 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     ) -> Result<InputResult, HostError> {
         let outcome = self.send_input_no_nav(actor, tab_id, event).await?;
         if let Some(ref request) = outcome.navigation {
-            let _ = Box::pin(self.navigate_page(actor, tab_id, request, opts)).await?;
+            match Box::pin(self.navigate_page(actor, tab_id, request, opts)).await {
+                // The input worked. Its target is a file, and the page stays.
+                Ok(_) | Err(HostError::BecameDownload { .. }) => {}
+                Err(err) => return Err(err),
+            }
         }
         Ok(outcome)
     }

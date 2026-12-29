@@ -6,9 +6,10 @@ use crate::css::{ComputedStyle, Float, PseudoElementKind, PseudoStyleMap, StyleM
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 use crate::images::DecodedImageCache;
 
+use super::attr_boxes::has_other_editor_hint;
 use super::build::{
-    is_display_contents, is_list_item_node, is_whitespace_text, make_element_box_node,
-    should_skip_node,
+    is_display_contents, is_list_item_node, is_not_rendered, is_whitespace_text,
+    make_element_box_node,
 };
 use super::cache::CachedBoxTree;
 use super::splice_apply::{apply_container_splice, mark_box_dirty_to_root};
@@ -262,7 +263,7 @@ fn classify_self_root(
     }
 
     let existing_id = tree.box_for_slot(slot_idx);
-    let now_skipped = should_skip_node(dom_node, style);
+    let now_skipped = is_not_rendered(dom_node, style);
     match (existing_id, now_skipped) {
         (None, true) => true,
         (None, false) => {
@@ -377,7 +378,10 @@ fn element_box_unchanged(
     {
         return false;
     }
-    if is_list_item_node(dom_node, style) || has_marker_child(tree, box_id) {
+    if is_list_item_node(dom_node, style)
+        || has_marker_child(tree, box_id)
+        || has_other_editor_hint(tree, box_id, dom_node)
+    {
         return false;
     }
     if matches!(
@@ -510,7 +514,9 @@ fn build_container_plan(
     if !is_safe_container(parent_node) {
         return None;
     }
-    if tree.html_hint(parent_box_id) == Some(HtmlLayoutHint::ClosedDetails) {
+    if tree.html_hint(parent_box_id) == Some(HtmlLayoutHint::ClosedDetails)
+        || has_other_editor_hint(tree, parent_box_id, parent_dom)
+    {
         return None;
     }
 
@@ -632,7 +638,7 @@ fn predict_child(
         return None;
     }
     let style = styles.get(&c_slot);
-    if should_skip_node(slot, style) {
+    if is_not_rendered(slot, style) {
         return Some(PredictedChild::Skip);
     }
     if let NodeKind::Text(text) = &slot.kind {

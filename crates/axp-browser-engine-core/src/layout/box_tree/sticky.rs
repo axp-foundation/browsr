@@ -1,6 +1,6 @@
 //! Sticky-position scrollport, containing-block, and axis clamping helpers.
 
-use crate::css::{Display, Length, Overflow, StyleMap};
+use crate::css::{ComputedStyle, Display, Length, StyleMap};
 use crate::dom::SlabDom;
 use crate::layout::{Rect, Viewport};
 
@@ -38,63 +38,24 @@ pub(super) fn enclosing_table_cb(dom: &SlabDom, slot: u32, styles: &StyleMap) ->
 }
 
 pub(super) struct StickyContext {
-    pub(super) scrollport: (f32, f32, f32, f32),
     pub(super) cb_rect: (f32, f32, f32, f32),
     pub(super) unbounded: (bool, bool),
     pub(super) cb_rtl: bool,
 }
 
-fn find_scrollport_axes(
-    dom: &SlabDom,
-    parent_slot: Option<u32>,
-    styles: &StyleMap,
-    clip: Option<Rect>,
-    vp: Viewport,
-) -> (f32, f32, f32, f32) {
-    let (mut sx, mut sw) = clip
-        .filter(|c| c.width < 1.0e8)
-        .map_or((0.0, vp.width.max(0.0)), |c| (c.x, c.width.max(0.0)));
-    let (mut sy, mut sh) = clip
-        .filter(|c| c.height < 1.0e8)
-        .map_or((0.0, vp.height.max(0.0)), |c| (c.y, c.height.max(0.0)));
-    let is_scroll_axis = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-    let (mut found_x, mut found_y) = (false, false);
-    let mut cur = parent_slot;
-    for _ in 0..256 {
-        let Some(slot) = cur else { break };
-        if let Some(ps) = styles.get(&slot) {
-            let bw = ps.border_sides.used_widths();
-            if !found_x && is_scroll_axis(ps.overflow_x) {
-                sx += bw[3].max(0.0);
-                sw = (sw - bw[3].max(0.0) - bw[1].max(0.0)).max(0.0);
-                found_x = true;
-            }
-            if !found_y && is_scroll_axis(ps.overflow_y) {
-                sy += bw[0].max(0.0);
-                sh = (sh - bw[0].max(0.0) - bw[2].max(0.0)).max(0.0);
-                found_y = true;
-            }
-            if found_x && found_y {
-                break;
-            }
-        }
-        cur = dom
-            .get(slot)
-            .and_then(|n| (n.parent != crate::dom::NO_NODE).then_some(n.parent));
-    }
-    (sx, sy, sw, sh)
-}
-
-pub(super) fn sticky_scrollport_and_cb(
+/// Return the box that a sticky box stays in.
+///
+/// `parent` is the position and size of the box around it, with all that it scrolls. `port` is the
+/// visible part of the area that scrolls both.
+pub(super) fn sticky_containing_block(
     dom: &SlabDom,
     dom_slot: Option<u32>,
     parent_slot: Option<u32>,
-    parent_pos: (f32, f32, f32),
-    clip: Option<Rect>,
+    parent: Rect,
+    port: Rect,
     styles: &StyleMap,
     vp: Viewport,
 ) -> StickyContext {
-    let (sx, sy, sw, sh) = find_scrollport_axes(dom, parent_slot, styles, clip, vp);
     let table_cb = dom_slot.and_then(|s| enclosing_table_cb(dom, s, styles));
     let table_is_parent = table_cb.is_some() && table_cb == parent_slot;
     let cb_slot = table_cb.or(parent_slot);
@@ -131,22 +92,26 @@ pub(super) fn sticky_scrollport_and_cb(
         bw[3].max(0.0) + bw[1].max(0.0) + pl + pr,
         bw[0].max(0.0) + bw[2].max(0.0) + pt + pb,
     );
-    let cb_w = cb_s
-        .and_then(|p| res(p.width, sw, h_bp))
-        .unwrap_or_else(|| (sw - h_bp).max(0.0));
-    let cb_h = if table_cb.is_some() && !table_is_parent {
-        cb_s.and_then(|p| res(p.height, sh, v_bp)).unwrap_or(sh)
-    } else if unb_y {
-        sh
+    let (cb_w, cb_h) = if table_cb.is_some() && !table_is_parent {
+        // The parent is a row or a section, and the table around it holds the box.
+        let size = |len: fn(&ComputedStyle) -> Length, base, sub| {
+            cb_s.and_then(|p| res(len(p), base, sub)).unwrap_or(base)
+        };
+        (
+            size(|p| p.width, port.width, h_bp),
+            size(|p| p.height, port.height, v_bp),
+        )
     } else {
-        (parent_pos.2 - v_bp).max(0.0)
+        (
+            (parent.width - h_bp).max(0.0),
+            (parent.height - v_bp).max(0.0),
+        )
     };
     let cb_rtl = cb_s.is_some_and(|p| p.direction == Some(crate::text_shaping::TextDirection::Rtl));
     StickyContext {
-        scrollport: (sx, sy, sw, sh),
         cb_rect: (
-            parent_pos.0 + bw[3].max(0.0) + pl,
-            parent_pos.1 + bw[0].max(0.0) + pt,
+            parent.x + bw[3].max(0.0) + pl,
+            parent.y + bw[0].max(0.0) + pt,
             cb_w,
             cb_h,
         ),

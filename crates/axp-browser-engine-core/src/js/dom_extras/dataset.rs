@@ -8,7 +8,7 @@ use ecmar::{EcmaResult, Handle, HostCollection, HostData, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
     MAX_ELEMENT_WRAPPERS, WrapperCacheKey, alloc_object_with_proto, get_vm_data, js_str,
-    pin_internal_gc_root, set_vm_data, throw_dom_exception,
+    pin_internal_gc_root, set_vm_data, string_of, throw_dom_exception,
 };
 use crate::js::element::require_live_handle;
 use crate::js::iframe::with_doc_dom;
@@ -113,7 +113,7 @@ impl HostCollection for DatasetHostCollection {
                 ),
             ));
         }
-        let (attr, val) = (data_attr_key(name), vm.format_value(value));
+        let (attr, val) = (data_attr_key(name), string_of(vm, value));
         with_doc_dom(vm, self.element.doc_id, |st| {
             let diff = st
                 .dom
@@ -122,6 +122,8 @@ impl HostCollection for DatasetHostCollection {
             if diff && let Some(n) = st.dom.get_mut(self.element.slot) {
                 n.set_attr(&attr, val);
                 st.dom_mutated = true;
+            } else {
+                st.dom.note_same_attr(self.element.slot, &attr);
             }
         })?;
         Ok(Some(true))

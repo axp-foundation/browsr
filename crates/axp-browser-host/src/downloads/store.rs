@@ -47,6 +47,12 @@ pub struct StoredDownload {
     pub created_at_ms: u64,
     /// Last update timestamp in Unix epoch milliseconds.
     pub updated_at_ms: u64,
+    /// Profile whose cookies the request sends. `None` means the default profile.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// The address cannot be fetched again.
+    #[serde(default)]
+    pub is_one_time: bool,
 }
 
 impl StoredDownload {
@@ -278,6 +284,8 @@ mod tests {
             state,
             created_at_ms: id,
             updated_at_ms: id,
+            profile_id: None,
+            is_one_time: false,
         }
     }
 

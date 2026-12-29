@@ -2,6 +2,7 @@
 
 mod fs;
 mod manager;
+mod request;
 mod store;
 mod worker;
 
@@ -9,4 +10,5 @@ pub use fs::{
     allocate_unique_part_path, apply_best_effort_quarantine, resolve_default_download_dir,
 };
 pub use manager::{DEFAULT_MAX_DOWNLOAD_BYTES, DownloadManager, DownloadManagerConfig};
+pub use request::{DownloadRequest, PendingDownload};
 pub use store::{DownloadStore, MAX_DOWNLOAD_HISTORY_ENTRIES, StoredDownload};

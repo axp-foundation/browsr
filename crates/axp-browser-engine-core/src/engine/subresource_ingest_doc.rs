@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::dom::parse_html_chunked;
+use crate::page_text;
 use crate::subresource::CompletedSubresource;
 
 use super::frame_state::{diff_local_storage, normalized_origin, target_frame_id};
@@ -22,11 +23,9 @@ impl CoreRenderer {
         &mut self,
         completed: &CompletedSubresource,
     ) -> Vec<(String, Option<String>)> {
-        let Ok(raw) = std::str::from_utf8(&completed.body) else {
-            return Vec::new();
-        };
-        let has_bom = raw.starts_with('\u{FEFF}');
-        let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let has_bom = completed.body.starts_with(b"\xef\xbb\xbf");
+        let content_type = page_text::content_type(&completed.headers);
+        let html = &*page_text::decode_page(&completed.body, content_type);
         let max_hints = self.max_subresource_hints();
         let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
             return Vec::new();
@@ -52,19 +51,13 @@ impl CoreRenderer {
         );
         let resolved_no_frag = strip_url_fragment(&resolved_url);
         let raw_no_frag = strip_url_fragment(&raw_url);
-        let addressed_slot = super::iframe_ingest::addressed_iframe_slot(
+        let (matching_slots, is_navigation) = super::iframe_ingest::target_iframe_slots(
             frame,
             &completed.headers,
+            &raw_url,
+            &resolved_url,
             &effective_base_url,
         );
-        let is_addressed = addressed_slot.is_some();
-        let matching_slots = addressed_slot.unwrap_or_else(|| {
-            super::iframe_ingest::collect_matching_iframe_slots(
-                frame,
-                resolved_no_frag,
-                raw_no_frag,
-            )
-        });
 
         if header_trimmed(&completed.headers, "x-axp-replace-crashed") == Some("1") {
             super::iframe_ingest::replace_crashed_iframe_slots(
@@ -87,17 +80,16 @@ impl CoreRenderer {
             );
             return Vec::new();
         }
-        let effective_no_frag = strip_url_fragment(&effective_base_url);
         super::iframe_ingest::register_matching_iframe_slots(
             frame,
             matching_slots,
             html,
             resolved_no_frag,
-            effective_no_frag,
             &effective_base_url,
+            is_navigation,
             max_hints,
         );
-        let matching_agent_slots = if is_addressed {
+        let matching_agent_slots = if is_navigation {
             Vec::new()
         } else {
             super::agent_routing::match_agent_iframe_slots(
@@ -282,7 +274,7 @@ impl CoreRenderer {
             fetch_cache,
             pending.import_map,
         );
-        let mut outbound = outcome.outbound_agent_messages;
+        let mut outbound = std::mem::take(&mut frame.queued_agent_messages);
         if !outbound.is_empty() {
             super::agent_routing::drain_agent_messages(
                 frame,

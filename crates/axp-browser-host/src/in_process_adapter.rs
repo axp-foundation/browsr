@@ -166,6 +166,7 @@ impl EngineAdapter for InProcessTestAdapter {
             origin_id,
             document_epoch: 1,
             url: url.to_string(),
+            posted: false,
         })
     }
 
@@ -197,6 +198,7 @@ impl EngineAdapter for InProcessTestAdapter {
             origin_id: frame.origin_id,
             document_epoch: frame.document_epoch,
             url: frame.url.clone(),
+            posted: false,
         })
     }
 
@@ -366,6 +368,9 @@ impl EngineAdapter for InProcessTestAdapter {
             navigation: None,
             mutation_seq: frame.mutation_seq,
             cursor: frame.cursor,
+            copied_text: None,
+            follow_up: None,
+            pointer: None,
         })
     }
 

@@ -1,6 +1,5 @@
 //! `vello_cpu` software paint backend with rounded boxes, images, glyphs, and redaction.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -23,17 +22,22 @@ use super::control_paint::{
     effective_border_sides, paint_box_borders, paint_box_media, paint_form_control_text,
     paint_summary_disclosure,
 };
+use super::embedded_frame::{
+    EmbeddedFrames, base_color, cut_embedded_hole, has_holes, paint_base, paint_embedded_picture,
+};
+use super::filtered_box::paint_filtered_box;
 use super::image_paint::{
-    apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
-    filter_outset_px, paint_background_layers, paint_linear_gradient_ext,
+    apply_clip_path, draw_decoded_image_with_fit, paint_background_layers,
+    paint_linear_gradient_ext,
 };
 use super::inline_paint::paint_inline_runs;
 use super::mask_paint::{
     effective_canvas_color, hides_text_only_by_style, legacy_clip_bounds, paint_backdrop_filter,
     paint_box_bg_or_text_clip, try_paint_masked_box,
 };
-use super::projection::project_box_rect;
+use super::projection::{project_box_rect, project_rect};
 use super::scaled::{SceneResources, checked_byte_len};
+use super::scroll_bar_paint::{ShownScrollBars, paint_element_bars};
 use super::transform_paint::{
     box_transform_affine, pop_blend_or_isolation, pop_box_transform, push_blend_or_isolation,
     push_box_transform,
@@ -57,7 +61,7 @@ pub(super) const DEFAULT_TEXT_COLOR: Color = Color {
 pub type VideoFrameMap = HashMap<u32, (u32, u32, Vec<u8>)>;
 
 /// Optional external resources supplied to the software paint backend.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct PaintContext<'a> {
     /// Raw TrueType/OpenType font bytes (for example from a `SharedFontSlab`).
     pub font_bytes: Option<&'a [u8]>,
@@ -71,8 +75,16 @@ pub struct PaintContext<'a> {
     pub canvas_frames: Option<&'a VideoFrameMap>,
     /// Currently focused DOM slot index for caret and selection painting.
     pub focused_slot: Option<u32>,
+    /// Keys go somewhere else, so the focused field shows no caret.
+    pub hides_caret: bool,
     /// Optional `::selection` background color override.
     pub selection_bg: Option<Color>,
+    /// Scroll bars that the picture shows. Pictures for agents have none.
+    pub scroll_bars: Option<ShownScrollBars>,
+    /// Documents of the iframes.
+    pub embedded: Option<&'a EmbeddedFrames>,
+    /// The document is in an iframe, and shows what is behind it where it has no background.
+    pub is_transparent: bool,
 }
 
 /// Rendered RGBA8 frame produced by [`render_rgba_with_resources`].
@@ -179,19 +191,7 @@ pub(crate) fn render_boxes_rgba(
     if checked_byte_len(width, height).is_err() {
         return (0, 0, Vec::new());
     }
-    let empty = SceneResources {
-        dom: None,
-        styles: None,
-        font: None,
-        resolve_font: None,
-        font_cache: RefCell::new(Vec::new()),
-        images: None,
-        base_url: None,
-        video_frames: None,
-        canvas_frames: None,
-        focused_slot: None,
-        selection_bg: None,
-    };
+    let empty = SceneResources::default();
     match render_scene(boxes, viewport, &empty, width, height, None, true) {
         Ok(rgba) => (width, height, rgba),
         Err(_) => (0, 0, Vec::new()),
@@ -221,25 +221,29 @@ pub(super) fn render_scene(
         |d| (d, d),
     );
     let scale_min = sx.min(sy).max(0.01);
-    let clear_color = scene_resources
+    let canvas = scene_resources
         .dom
         .zip(scene_resources.styles)
-        .and_then(|(dom, styles)| document_canvas_background(dom, styles))
-        .map_or(AlphaColor::WHITE, |c| {
-            AlphaColor::<Srgb>::from_rgba8(c.r, c.g, c.b, c.a)
-        });
+        .and_then(|(dom, styles)| document_canvas_background(dom, styles));
+    let mut clear_color = base_color(canvas, scene_resources.is_transparent);
+    if has_holes(scene_resources.embedded) {
+        paint_base(&mut ctx, clear_color);
+        clear_color = AlphaColor::TRANSPARENT;
+    }
     let mut redact_rects: Vec<KRect> = Vec::new();
     let mut inline_owned_slots: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
-    for b in boxes {
+    for (index, b) in boxes.iter().enumerate() {
+        paint_element_bars(&mut ctx, &scene_resources.bars, index, viewport, (sx, sy));
         if !b.visible || (b.is_text && b.inline_runs().is_empty()) {
             continue;
         }
-        let Some(rect) = project_box_rect(b, viewport, sx, sy, width, height) else {
+        let Some(visible) = project_box_rect(b, viewport, sx, sy, width, height) else {
             continue;
         };
+        let rect = project_rect(b.bounds, viewport, sx, sy);
         if b.is_sensitive && (redact_sensitive || hides_text_only_by_style(b, scene_resources)) {
-            redact_rects.push(rect);
+            redact_rects.push(visible);
             continue;
         }
         if !b.is_text && !b.is_pseudo && inline_owned_slots.contains(&b.slot_index) {
@@ -250,18 +254,10 @@ pub(super) fn render_scene(
                 inline_owned_slots.insert(frag.dom_slot);
             }
         }
-        let pushed_clip = if let Some(cr) = b.clip_rect {
-            let clipped = KRect::new(
-                f64::from((cr.x - viewport.scroll_x) * sx),
-                f64::from((cr.y - viewport.scroll_y) * sy),
-                f64::from((cr.x + cr.width - viewport.scroll_x) * sx),
-                f64::from((cr.y + cr.height - viewport.scroll_y) * sy),
-            );
-            ctx.push_clip_rect(&clipped);
-            true
-        } else {
-            false
-        };
+        let pushed_clip = b.clip_rect.is_some();
+        if let Some(clip) = b.clip_rect {
+            ctx.push_clip_rect(&project_rect(clip, viewport, sx, sy));
+        }
         let box_origin = (
             f64::from((b.bounds.x - viewport.scroll_x) * sx),
             f64::from((b.bounds.y - viewport.scroll_y) * sy),
@@ -285,6 +281,9 @@ pub(super) fn render_scene(
             ctx.pop_clip();
         }
     }
+
+    let end = boxes.len();
+    paint_element_bars(&mut ctx, &scene_resources.bars, end, viewport, (sx, sy));
 
     if !redact_rects.is_empty() {
         let redact_color =
@@ -378,6 +377,8 @@ fn paint_single_box(
         && !st.filters.is_empty()
         && paint_filtered_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources)
     {
+        let radii = scale_border_radii(b.border_radii(), rect, scale_min);
+        cut_embedded_hole(ctx, b, resources.embedded, box_origin, radii);
         if pushed_legacy_clip {
             ctx.pop_clip();
         }
@@ -389,72 +390,6 @@ fn paint_single_box(
     if pushed_legacy_clip {
         ctx.pop_clip();
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_filtered_box(
-    ctx: &mut RenderContext,
-    b: &LayoutBox,
-    st: &crate::css::ComputedStyle,
-    box_origin: (f64, f64),
-    rect: KRect,
-    sx: f32,
-    sy: f32,
-    scale_min: f32,
-    resources: &SceneResources<'_, '_, '_>,
-) -> bool {
-    let pad = filter_outset_px(&st.filters, scale_min);
-    let x0 = (rect.x0 - pad).floor();
-    let y0 = (rect.y0 - pad).floor();
-    let w = (rect.x1 + pad - x0)
-        .ceil()
-        .clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
-    let h = (rect.y1 + pad - y0)
-        .ceil()
-        .clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
-    let (Ok(wu), Ok(hu)) = (u16::try_from(w), u16::try_from(h)) else {
-        return false;
-    };
-    if w == 0 || h == 0 {
-        return false;
-    }
-    let mut sub = RenderContext::new(wu, hu);
-    let local_rect = KRect::new(rect.x0 - x0, rect.y0 - y0, rect.x1 - x0, rect.y1 - y0);
-    let local_origin = (box_origin.0 - x0, box_origin.1 - y0);
-    paint_single_box_unfiltered(
-        &mut sub,
-        b,
-        Some(st),
-        local_origin,
-        local_rect,
-        sx,
-        sy,
-        scale_min,
-        resources,
-    );
-    sub.flush();
-    let mut pixmap = Pixmap::new(wu, hu);
-    let mut res = Resources::new();
-    sub.render_with(
-        &mut pixmap,
-        &mut res,
-        RasterizerSettings {
-            target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
-            ..Default::default()
-        },
-    );
-    let mut rgba = pixmap.take_rgba8(ImageAlphaType::Alpha);
-    apply_filters_to_rgba(&mut rgba, w, h, &st.filters, scale_min);
-    draw_raw_rgba_with_fit(
-        ctx,
-        w,
-        h,
-        &rgba,
-        KRect::new(x0, y0, x0 + f64::from(w), y0 + f64::from(h)),
-        ObjectFit::Fill,
-        ObjectPosition::center(),
-        1.0,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -473,9 +408,13 @@ pub(super) fn paint_single_box_unfiltered(
     let has_tf_ops = style.is_some_and(|st| !st.transform_ops.is_empty());
     let has_tf = has_tf_ops || !tf.is_identity();
     let prev_tf = if has_tf_ops && let Some(st) = style {
-        // Layout already shifted `b.bounds` by `tf.translation(w, h)`; cancel that pre-shift
-        // so `transform_ops` applies its translation exactly once.
-        let (dx, dy) = tf.translation((rect.width() as f32) / sx, (rect.height() as f32) / sy);
+        // Layout already shifted the box by the translation of its matrix. Cancel that shift, so
+        // `transform_ops` applies its translation exactly once.
+        let (dx, dy) = crate::layout::resolve_transform_translation(
+            st,
+            (rect.width() as f32) / sx,
+            (rect.height() as f32) / sy,
+        );
         let (pdx, pdy) = (f64::from(dx * sx), f64::from(dy * sy));
         let unshifted = KRect::new(rect.x0 - pdx, rect.y0 - pdy, rect.x1 - pdx, rect.y1 - pdy);
         let affine =
@@ -536,6 +475,7 @@ pub(super) fn paint_single_box_unfiltered(
         radii,
         resources,
     );
+    paint_embedded_picture(ctx, b, resources.embedded, box_origin, radii);
     paint_box_borders(
         ctx,
         b,
@@ -559,6 +499,7 @@ pub(super) fn paint_single_box_unfiltered(
     if pushed_blend {
         pop_blend_or_isolation(ctx, pushed_blend);
     }
+    cut_embedded_hole(ctx, b, resources.embedded, box_origin, radii);
     if has_tf_ops {
         pop_box_transform(ctx, prev_tf);
     } else if has_tf {
@@ -685,17 +626,23 @@ pub(super) fn paint_box_text_and_inline(
     resources: &SceneResources<'_, '_, '_>,
 ) {
     let mut inline_origin = box_origin;
+    let mut is_field = false;
     if !b.is_text
         && !b.is_pseudo
         && let Some(dom) = resources.dom
         && let Some(slot) = dom.get(b.slot_index)
     {
         paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
+        is_field = super::is_text_field_slot(slot);
         inline_origin.0 += paint_summary_disclosure(ctx, slot, b, rect, scale_min, resources);
     }
 
-    if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
+    if is_field {
+        // The text is painted already.
+    } else if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
         paint_inline_runs(ctx, b, inline_origin, rect, sx, sy, scale_min, resources);
+    } else {
+        super::selection_paint::paint_caret(ctx, b, box_origin, (sx, sy), resources);
     }
 }
 

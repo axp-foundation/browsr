@@ -9,6 +9,7 @@ use crate::frame::{FrameHeader, Handshake, MessageTag};
 use crate::ipc_stream::{IpcReadHalf, IpcStream, IpcWriteHalf};
 use crate::limits::FRAME_HEADER_BYTES;
 use crate::messages::{WireRequest, WireResponse};
+use crate::pixels::{CarriesPixels as _, attach_pixels};
 
 /// Bidirectional framed IPC transport over a cross-OS [`IpcStream`].
 pub struct FramedTransport {
@@ -57,6 +58,14 @@ impl FramedTransport {
         read_frame_from(&mut self.stream).await
     }
 
+    /// Read one message with `tag`, and the pixels that came before it.
+    pub(crate) async fn recv_message(
+        &mut self,
+        tag: MessageTag,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), IpcError> {
+        read_message_from(&mut self.stream, tag).await
+    }
+
     /// Perform the host side of the bidirectional session handshake.
     pub async fn handshake_host(&mut self, build_id: &str) -> Result<(), IpcError> {
         let hello = Handshake::new(build_id, "host");
@@ -81,28 +90,26 @@ impl FramedTransport {
 
     /// Serialize and send a checked `WireRequest`.
     pub async fn send_request(&mut self, request: &WireRequest) -> Result<(), IpcError> {
-        let payload = request.encode_checked()?;
-        self.send_frame(MessageTag::HostCommand, &payload).await
+        write_request_to(&mut self.stream, request).await
     }
 
     /// Receive, `bytecheck`-verify, and decode a `WireRequest`.
     pub async fn recv_request(&mut self) -> Result<WireRequest, IpcError> {
-        let (header, payload) = self.recv_frame().await?;
-        expect_tag(MessageTag::HostCommand, header.tag)?;
-        WireRequest::decode_checked(&payload)
+        let (payload, pixels) =
+            read_message_from(&mut self.stream, MessageTag::HostCommand).await?;
+        attach_pixels(WireRequest::decode_checked(&payload)?, pixels)
     }
 
     /// Serialize and send a checked `WireResponse`.
     pub async fn send_response(&mut self, response: &WireResponse) -> Result<(), IpcError> {
-        let payload = response.encode_checked()?;
-        self.send_frame(MessageTag::RendererReply, &payload).await
+        write_response_to(&mut self.stream, response).await
     }
 
     /// Receive, `bytecheck`-verify, and decode a `WireResponse`.
     pub async fn recv_response(&mut self) -> Result<WireResponse, IpcError> {
-        let (header, payload) = self.recv_frame().await?;
-        expect_tag(MessageTag::RendererReply, header.tag)?;
-        WireResponse::decode_checked(&payload)
+        let (payload, pixels) =
+            read_message_from(&mut self.stream, MessageTag::RendererReply).await?;
+        attach_pixels(WireResponse::decode_checked(&payload)?, pixels)
     }
 }
 
@@ -114,16 +121,16 @@ impl FramedReader {
 
     /// Receive, `bytecheck`-verify, and decode a `WireRequest`.
     pub async fn recv_request(&mut self) -> Result<WireRequest, IpcError> {
-        let (header, payload) = self.recv_frame().await?;
-        expect_tag(MessageTag::HostCommand, header.tag)?;
-        WireRequest::decode_checked(&payload)
+        let (payload, pixels) =
+            read_message_from(&mut self.reader, MessageTag::HostCommand).await?;
+        attach_pixels(WireRequest::decode_checked(&payload)?, pixels)
     }
 
     /// Receive, `bytecheck`-verify, and decode a `WireResponse`.
     pub async fn recv_response(&mut self) -> Result<WireResponse, IpcError> {
-        let (header, payload) = self.recv_frame().await?;
-        expect_tag(MessageTag::RendererReply, header.tag)?;
-        WireResponse::decode_checked(&payload)
+        let (payload, pixels) =
+            read_message_from(&mut self.reader, MessageTag::RendererReply).await?;
+        attach_pixels(WireResponse::decode_checked(&payload)?, pixels)
     }
 }
 
@@ -135,14 +142,12 @@ impl FramedWriter {
 
     /// Serialize and send a checked `WireRequest`.
     pub async fn send_request(&mut self, request: &WireRequest) -> Result<(), IpcError> {
-        let payload = request.encode_checked()?;
-        self.send_frame(MessageTag::HostCommand, &payload).await
+        write_request_to(&mut self.writer, request).await
     }
 
     /// Serialize and send a checked `WireResponse`.
     pub async fn send_response(&mut self, response: &WireResponse) -> Result<(), IpcError> {
-        let payload = response.encode_checked()?;
-        self.send_frame(MessageTag::RendererReply, &payload).await
+        write_response_to(&mut self.writer, response).await
     }
 }
 
@@ -162,6 +167,45 @@ async fn write_frame_to<W: AsyncWrite + Unpin>(
     writer.flush().await.map_err(map_io_error)
 }
 
+async fn write_request_to<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    request: &WireRequest,
+) -> Result<(), IpcError> {
+    let tag = MessageTag::HostCommand;
+    if let Some((request, pixels)) = request.split_pixels() {
+        write_frame_to(writer, MessageTag::Pixels, pixels).await?;
+        return write_frame_to(writer, tag, &request.encode_checked()?).await;
+    }
+    write_frame_to(writer, tag, &request.encode_checked()?).await
+}
+
+async fn write_response_to<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    response: &WireResponse,
+) -> Result<(), IpcError> {
+    let tag = MessageTag::RendererReply;
+    if let Some((response, pixels)) = response.split_pixels() {
+        write_frame_to(writer, MessageTag::Pixels, pixels).await?;
+        return write_frame_to(writer, tag, &response.encode_checked()?).await;
+    }
+    write_frame_to(writer, tag, &response.encode_checked()?).await
+}
+
+/// Read one message with `tag`, and the pixels that came before it.
+async fn read_message_from<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    tag: MessageTag,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), IpcError> {
+    let (header, payload) = read_frame_from(reader).await?;
+    if header.tag != MessageTag::Pixels {
+        expect_tag(tag, header.tag)?;
+        return Ok((payload, None));
+    }
+    let (header, message) = read_frame_from(reader).await?;
+    expect_tag(tag, header.tag)?;
+    Ok((message, Some(payload)))
+}
+
 async fn read_frame_from<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> Result<(FrameHeader, Vec<u8>), IpcError> {
@@ -172,12 +216,15 @@ async fn read_frame_from<R: AsyncRead + Unpin>(
         .map_err(map_io_error)?;
     // Check header bounds before allocating payload storage.
     let header = FrameHeader::decode(raw_header, 0)?;
-    let mut payload = vec![0u8; header.payload_len as usize];
-    if !payload.is_empty() {
-        reader
-            .read_exact(&mut payload)
-            .await
-            .map_err(map_io_error)?;
+    let payload_len = header.payload_len as usize;
+    let mut payload = Vec::with_capacity(payload_len);
+    reader
+        .take(u64::from(header.payload_len))
+        .read_to_end(&mut payload)
+        .await
+        .map_err(map_io_error)?;
+    if payload.len() != payload_len {
+        return Err(IpcError::TransportClosed);
     }
     Ok((header, payload))
 }

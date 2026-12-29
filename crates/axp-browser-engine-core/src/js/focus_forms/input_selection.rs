@@ -1,35 +1,17 @@
 //! Per-realm text-control selection state and `selectionStart` /
 //! `selectionEnd` / `setSelectionRange` / `select` element APIs.
 
-use std::collections::HashMap;
-
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::dom::SlabDom;
-use crate::js::ecmar_rt::{
-    arg, define_accessor, define_method, get_vm_data, get_vm_data_mut, js_num, js_undef,
-};
+use crate::dom::{SlabDom, TextSelection};
+use crate::js::ecmar_rt::{arg, arg_str, define_accessor, define_method, js_num, js_str, js_undef};
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
-
-/// Per-realm `(selectionStart, selectionEnd)` in UTF-16 code units for `<input>`/`<textarea>`.
-#[derive(Debug, Default)]
-pub(super) struct InputSelectionState {
-    ranges: HashMap<(Option<u32>, u32, u32), (usize, usize)>,
-}
-
-/// Evict stored input selection ranges belonging to torn-down child iframe `doc_id`.
-pub(super) fn evict_doc_input_selection(vm: &mut Vm, doc_id: u32) {
-    if let Some(st) = get_vm_data_mut::<InputSelectionState>(vm) {
-        st.ranges.retain(|k, _| k.0 != Some(doc_id));
-    }
-}
+use crate::js::iframe::read_doc_dom;
 
 /// Install text-control selection accessors and methods on `HTMLInputElement` and `HTMLTextAreaElement`.
 pub(super) fn install_input_selection_apis(vm: &mut Vm, _el_proto: Handle) -> EcmaResult<()> {
     use crate::js::dom_constructors::html_proto_for_ctor;
 
-    crate::js::ecmar_rt::init_vm_data(vm, InputSelectionState::default());
     for ctor in ["HTMLInputElement", "HTMLTextAreaElement"] {
         if let Some(proto) = html_proto_for_ctor(vm, ctor) {
             define_accessor(
@@ -45,6 +27,13 @@ pub(super) fn install_input_selection_apis(vm: &mut Vm, _el_proto: Handle) -> Ec
                 "selectionEnd",
                 Some(Box::new(input_get_selection_end)),
                 Some(Box::new(input_set_selection_end)),
+            )?;
+            define_accessor(
+                vm,
+                proto,
+                "selectionDirection",
+                Some(Box::new(input_get_selection_direction)),
+                Some(Box::new(input_set_selection_direction)),
             )?;
             define_method(
                 vm,
@@ -112,10 +101,8 @@ pub(crate) fn node_value_string(dom: &SlabDom, h: &ElementHandle) -> String {
         return crate::js::element_select::select_value_string(dom, h.slot);
     }
     node.value
-        .as_deref()
-        .or_else(|| node.attr("value"))
-        .unwrap_or_default()
-        .to_owned()
+        .clone()
+        .unwrap_or_else(|| crate::engine::initial_field_value(dom, h.slot))
 }
 
 pub(crate) fn get_input_selection(
@@ -123,10 +110,13 @@ pub(crate) fn get_input_selection(
     h: &ElementHandle,
     value_u16_len: usize,
 ) -> (usize, usize) {
-    let key = (h.doc_id, h.slot, h.generation);
-    let (s, e) = get_vm_data::<InputSelectionState>(vm)
-        .and_then(|st| st.ranges.get(&key).copied())
-        .unwrap_or((value_u16_len, value_u16_len));
+    let selection = read_doc_dom(vm, h.doc_id, |state| {
+        state.dom.get_checked(h.slot, h.generation)?.selection
+    });
+    let (s, e) = match selection {
+        Ok(Some(selection)) => (selection.start, selection.end),
+        _ => (value_u16_len, value_u16_len),
+    };
     let start = s.min(value_u16_len);
     let end = e.min(value_u16_len).max(start);
     (start, end)
@@ -141,10 +131,63 @@ pub(crate) fn set_input_selection(
 ) {
     let s = start.min(len);
     let e = end.min(len).max(s);
-    let key = (h.doc_id, h.slot, h.generation);
-    if let Some(st) = get_vm_data_mut::<InputSelectionState>(vm) {
-        st.ranges.insert(key, (s, e));
+    select_text(vm, h, s, e, false);
+}
+
+fn select_text(vm: &Vm, h: &ElementHandle, start: usize, end: usize, backward: bool) {
+    let selection = TextSelection {
+        start,
+        end,
+        backward,
+    };
+    // The handle is live, so its document is there.
+    let _ = read_doc_dom(vm, h.doc_id, |state| {
+        state
+            .dom
+            .set_text_selection(h.slot, h.generation, selection);
+    });
+}
+
+fn is_backward(vm: &Vm, h: &ElementHandle) -> bool {
+    read_doc_dom(vm, h.doc_id, |state| {
+        state
+            .dom
+            .get_checked(h.slot, h.generation)
+            .and_then(|node| node.selection)
+            .is_some_and(|selection| selection.backward)
+    })
+    .unwrap_or(false)
+}
+
+fn input_get_selection_direction(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let h = require_live_handle(vm, this)?;
+    if read_text_control_len(vm, &h)?.is_none() {
+        return Ok(JsValue::null());
     }
+    let direction = if is_backward(vm, &h) {
+        "backward"
+    } else {
+        "forward"
+    };
+    js_str(vm, direction)
+}
+
+fn input_set_selection_direction(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let h = require_live_handle(vm, this)?;
+    if let Some(len) = read_text_control_len(vm, &h)? {
+        let backward = arg_str(vm, args, 0) == "backward";
+        let (start, end) = get_input_selection(vm, &h, len);
+        select_text(vm, &h, start, end, backward);
+    }
+    Ok(js_undef())
 }
 
 fn parse_u16_index(vm: &Vm, val: JsValue, fallback: usize) -> usize {
@@ -157,7 +200,7 @@ fn parse_u16_index(vm: &Vm, val: JsValue, fallback: usize) -> usize {
 }
 
 pub(super) fn read_text_control_len(vm: &Vm, h: &ElementHandle) -> EcmaResult<Option<usize>> {
-    with_doc_dom(vm, h.doc_id, |state| {
+    read_doc_dom(vm, h.doc_id, |state| {
         is_text_control_slot(&state.dom, h.slot, h.generation)
             .then(|| utf16_len(&node_value_string(&state.dom, h)))
     })
@@ -211,7 +254,8 @@ fn input_set_selection_range(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
     };
     let start = parse_u16_index(vm, arg(args, 0), 0).min(len);
     let end = parse_u16_index(vm, arg(args, 1), len).min(len).max(start);
-    set_input_selection(vm, &h, start, end, len);
+    let backward = args.len() > 2 && arg_str(vm, args, 2) == "backward";
+    select_text(vm, &h, start, end, backward);
     Ok(js_undef())
 }
 

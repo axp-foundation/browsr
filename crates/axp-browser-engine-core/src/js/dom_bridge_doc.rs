@@ -4,6 +4,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_constructors::document_get_ready_state;
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::{
     DOCUMENT_POSITION_CONSTANTS, NODE_TYPE_CONSTANTS, document_add_event_listener,
     document_dispatch_event, document_remove_event_listener, node_prepend,
@@ -75,8 +76,10 @@ fn timeline_get_current_time(
     _this: JsValue,
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let elapsed = with_bridge(vm, |state| state.elapsed_ms())?;
-    Ok(js_num(elapsed))
+    let time = with_bridge(vm, |state| {
+        crate::css::frame_time_ms(&state.dom).unwrap_or_else(|| state.elapsed_ms())
+    })?;
+    Ok(js_num(time))
 }
 
 fn document_get_timeline(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -87,6 +90,7 @@ fn document_get_timeline(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
         return Ok(JsValue::from_handle(existing));
     }
     let timeline = alloc_object(vm)?;
+    crate::js::idl_core_ctors::set_instance_proto(vm, timeline, "DocumentTimeline");
     define_accessor(
         vm,
         timeline,
@@ -230,10 +234,13 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
     use crate::js::{dom_extras as ex, dom_ranges as dr, focus_forms as ff};
     type DocMethod = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     let methods: &[(&str, DocMethod)] = &[
-        ("appendChild", crate::js::element::element_append_child),
-        ("insertBefore", dr::element_insert_before_impl),
-        ("removeChild", ex::element_remove_child),
-        ("replaceChild", ex::el_replace_child),
+        (
+            "appendChild",
+            reacting!(crate::js::element::element_append_child),
+        ),
+        ("insertBefore", reacting!(dr::element_insert_before_impl)),
+        ("removeChild", reacting!(ex::element_remove_child)),
+        ("replaceChild", reacting!(ex::el_replace_child)),
         ("hasChildNodes", ex::node_has_child_nodes),
         ("getRootNode", node_get_root_node),
         ("compareDocumentPosition", ex::el_compare_document_position),
@@ -246,9 +253,12 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("getElementsByName", document_get_elements_by_name),
         ("querySelector", document_query_selector),
         ("querySelectorAll", document_query_selector_all),
-        ("getAnimations", ff::document_get_animations),
-        ("createElement", document_create_element),
-        ("createElementNS", document_create_element_ns),
+        (
+            "getAnimations",
+            crate::js::animations::document_get_animations,
+        ),
+        ("createElement", reacting!(document_create_element)),
+        ("createElementNS", reacting!(document_create_element_ns)),
         ("createTextNode", |vm, t, a| {
             create_data_node(vm, t, a, false)
         }),
@@ -260,7 +270,7 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ),
         ("createEvent", document_create_event),
         ("createDocumentFragment", document_create_document_fragment),
-        ("importNode", dr::document_import_node),
+        ("importNode", reacting!(dr::document_import_node)),
         ("createRange", document_create_range),
         ("createTreeWalker", document_create_tree_walker),
         ("createNodeIterator", ff::document_create_node_iterator),
@@ -268,40 +278,34 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("exitFullscreen", ff::doc_exit_fullscreen),
         ("caretRangeFromPoint", ff::doc_caret_range_from_point),
         ("caretPositionFromPoint", ff::doc_caret_position_from_point),
-        ("hasFocus", |_, _, _| Ok(JsValue::from_bool(true))),
+        ("hasFocus", ff::document_has_focus),
         ("elementFromPoint", document_element_from_point),
         ("addEventListener", document_add_event_listener),
         ("removeEventListener", document_remove_event_listener),
         ("dispatchEvent", document_dispatch_event),
-        ("prepend", node_prepend),
-        ("append", crate::js::dom_extras::element_append),
-        ("appendHTML", node_append_html),
-        ("appendHTMLUnsafe", node_append_html),
-        ("prependHTML", node_prepend_html),
-        ("prependHTMLUnsafe", node_prepend_html),
-        ("write", document_write),
-        ("writeln", document_writeln),
+        ("prepend", reacting!(node_prepend)),
+        ("append", reacting!(crate::js::dom_extras::element_append)),
+        ("appendHTML", reacting!(node_append_html)),
+        ("appendHTMLUnsafe", reacting!(node_append_html)),
+        ("prependHTML", reacting!(node_prepend_html)),
+        ("prependHTMLUnsafe", reacting!(node_prepend_html)),
+        ("write", reacting!(document_write)),
+        ("writeln", reacting!(document_writeln)),
         ("open", document_open),
         ("close", document_close),
-        (
-            "execCommand",
-            crate::js::exec_command::document_exec_command,
-        ),
+        ("execCommand", ff::document_exec_command),
         (
             "queryCommandSupported",
-            crate::js::exec_command::document_query_command_supported,
+            ff::document_query_command_supported,
         ),
         (
             "queryCommandState",
-            crate::js::exec_command::document_query_command_state,
+            crate::js::rich_edit::document_query_command_state,
         ),
-        (
-            "queryCommandEnabled",
-            crate::js::exec_command::document_query_command_enabled,
-        ),
+        ("queryCommandEnabled", ff::document_query_command_enabled),
         (
             "queryCommandValue",
-            crate::js::exec_command::document_query_command_value,
+            crate::js::rich_edit::document_query_command_value,
         ),
     ];
     for (name, f) in methods {
@@ -493,71 +497,6 @@ pub(super) fn doc_is_opaque(
     state.is_opaque_doc(doc_id)
 }
 
-pub(crate) fn extract_meta_referrer_policy(dom: &SlabDom) -> &str {
-    let mut policy = "strict-origin-when-cross-origin";
-    for slot in dom.iter_slots() {
-        if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("meta"))
-            && slot
-                .attr("name")
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer"))
-            && let Some(content) = slot.attr("content")
-        {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                policy = trimmed;
-            }
-        }
-    }
-    policy
-}
-
-fn strip_url_for_referrer(raw: &str) -> Option<url::Url> {
-    let mut parsed = url::Url::parse(raw).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    parsed.set_fragment(None);
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    Some(parsed)
-}
-
-pub(crate) fn apply_referrer_policy(policy: &str, referrer_url: &str, target_url: &str) -> String {
-    let Some(ref_url) = strip_url_for_referrer(referrer_url) else {
-        return String::new();
-    };
-    let target_parsed = url::Url::parse(target_url).ok();
-    let same_origin = target_parsed
-        .as_ref()
-        .is_some_and(|t| t.origin().is_tuple() && ref_url.origin() == t.origin());
-    let is_downgrade =
-        ref_url.scheme() == "https" && target_parsed.as_ref().is_some_and(|t| t.scheme() == "http");
-    let origin_only = || format!("{}/", ref_url.origin().ascii_serialization());
-    let pol = policy.trim().to_ascii_lowercase();
-    match pol.as_str() {
-        "no-referrer" => String::new(),
-        "unsafe-url" => ref_url.to_string(),
-        "origin" => origin_only(),
-        "same-origin" if same_origin => ref_url.to_string(),
-        "same-origin" => String::new(),
-        "strict-origin" if is_downgrade => String::new(),
-        "strict-origin" => origin_only(),
-        "no-referrer-when-downgrade" if is_downgrade => String::new(),
-        "no-referrer-when-downgrade" => ref_url.to_string(),
-        "origin-when-cross-origin" if same_origin => ref_url.to_string(),
-        "origin-when-cross-origin" => origin_only(),
-        _ => {
-            if same_origin {
-                ref_url.to_string()
-            } else if is_downgrade {
-                String::new()
-            } else {
-                origin_only()
-            }
-        }
-    }
-}
-
 fn document_get_referrer(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
     let referrer = with_bridge(vm, |state| {
@@ -577,11 +516,8 @@ fn document_get_referrer(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
             return String::new();
         };
         let target_url = state.document_base_url_for(doc_id).unwrap_or_default();
-        let policy = state.dom_for(None).map_or(
-            "strict-origin-when-cross-origin",
-            extract_meta_referrer_policy,
-        );
-        apply_referrer_policy(policy, parent_url, target_url)
+        let page = crate::js::referrer::navigation_referrer(state, None, "");
+        axp_browser_proto::referrer_for(&page.policy, parent_url, target_url).unwrap_or_default()
     })?;
     js_str(vm, &referrer)
 }

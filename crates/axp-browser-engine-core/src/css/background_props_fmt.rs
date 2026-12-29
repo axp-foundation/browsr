@@ -433,17 +433,7 @@ fn fmt_pos(pos: BackgroundPosition) -> String {
 }
 
 fn fmt_color(c: Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        format!(
-            "rgba({}, {}, {}, {})",
-            c.r,
-            c.g,
-            c.b,
-            fmt_num(f32::from(c.a) / 255.0)
-        )
-    }
+    super::border_format::format_color_css(c)
 }
 
 fn fmt_stops(stops: &[GradientStop]) -> String {

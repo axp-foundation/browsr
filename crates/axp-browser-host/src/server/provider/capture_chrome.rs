@@ -38,10 +38,11 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
 ) -> Result<CapturedSurface, AxpError> {
     let live_tabs = state.list_snapshots();
     let active_tab_id = state.active_tab_id(tab.window_id).or(Some(tab.tab_id));
+    let active = state.active_tab_view(active_tab_id);
     let (mut layout_input, ui_viewport, page_size) = state
         .with_ui_state(|ui| {
             (
-                ui.layout_input_with_tabs(&live_tabs, active_tab_id),
+                ui.layout_input_with_tabs(&live_tabs, active),
                 ui.viewport(),
                 ui.page_size(),
             )

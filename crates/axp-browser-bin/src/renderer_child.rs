@@ -288,6 +288,7 @@ fn run_renderer_child_inner(
     let font_slab = load_renderer_font_slab();
 
     if sandbox {
+        axp_browser_engine_core::preload_system_fonts();
         let profile = SandboxProfile {
             allow_jit,
             ..SandboxProfile::default()

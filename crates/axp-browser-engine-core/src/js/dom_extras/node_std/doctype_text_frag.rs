@@ -4,14 +4,15 @@
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
+use crate::js::dom_constructors::reacting;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, define_stateless_accessor, define_stateless_method, js_null, js_num, js_str,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, require_live_handle, with_live_handle,
 };
-use crate::js::iframe::with_doc_dom;
-use crate::js::web_apis::arg_str_cow;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::doc_std::{install_document_std_proto, is_real_element};
 
@@ -49,13 +50,19 @@ fn install_document_type_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     define_stateless_accessor(vm, proto, "publicId", Some(doctype_get_public_id), None)?;
     define_stateless_accessor(vm, proto, "systemId", Some(doctype_get_system_id), None)?;
     let methods: [(&str, StatelessMethodFn); 4] = [
-        ("before", crate::js::dom_constructors::char_data_before),
-        ("after", crate::js::dom_constructors::char_data_after),
+        (
+            "before",
+            reacting!(crate::js::dom_constructors::char_data_before),
+        ),
+        (
+            "after",
+            reacting!(crate::js::dom_constructors::char_data_after),
+        ),
         (
             "replaceWith",
-            crate::js::dom_constructors::char_data_replace_with,
+            reacting!(crate::js::dom_constructors::char_data_replace_with),
         ),
-        ("remove", crate::js::element::element_remove),
+        ("remove", reacting!(crate::js::element::element_remove)),
     ];
     for (name, f) in methods {
         define_stateless_method(vm, proto, name, f)?;
@@ -109,19 +116,19 @@ fn install_fragment_std_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         vm,
         proto,
         "append",
-        crate::js::dom_extras::element::element_append,
+        reacting!(crate::js::dom_extras::element::element_append),
     )?;
     define_stateless_method(
         vm,
         proto,
         "prepend",
-        crate::js::dom_constructors::node_prepend,
+        reacting!(crate::js::dom_constructors::node_prepend),
     )?;
     define_stateless_method(
         vm,
         proto,
         "replaceChildren",
-        crate::js::dom_extras::traversal::el_replace_children,
+        reacting!(crate::js::dom_extras::traversal::el_replace_children),
     )?;
     Ok(())
 }
@@ -217,11 +224,12 @@ fn text_get_assigned_slot(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
 
 fn fragment_get_element_by_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
+    let args = &string_args(vm, args, &[0])?;
     let id = arg_str_cow(vm, args, 0);
     if id.is_empty() {
         return Ok(js_null());
     }
-    let found = with_doc_dom(vm, handle.doc_id, |state| {
+    let found = read_doc_dom(vm, handle.doc_id, |state| {
         let mut stack: Vec<u32> = state
             .dom
             .get_checked(handle.slot, handle.generation)?

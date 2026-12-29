@@ -209,7 +209,7 @@ pub(crate) fn fire_window_error(
                 ("filename", filename),
                 ("lineno", zero),
                 ("colno", zero),
-                ("error", error.unwrap_or(message)),
+                ("error", error.unwrap_or_else(crate::js::ecmar_rt::js_null)),
             ],
         )
     })();
@@ -217,17 +217,23 @@ pub(crate) fn fire_window_error(
     res
 }
 
-/// Return the `window.on<event>` handler of `doc_id`, set by script or by an attribute of `<body>`.
+/// Return the `window.on<event>` handler of `doc_id`, and whether an attribute of `<body>` set it.
 pub(crate) fn window_on_handler(
     vm: &mut Vm,
     doc_id: Option<u32>,
     on_prop: &str,
-) -> Option<JsValue> {
-    let window = window_proxy_for_doc(vm, doc_id).ok()?.as_handle()?;
-    get_prop(vm, window, on_prop)
+) -> (Option<JsValue>, bool) {
+    let window = window_proxy_for_doc(vm, doc_id)
         .ok()
-        .filter(|&val| crate::js::web_std::is_callable(vm, val))
-        .or_else(|| crate::js::inline_handlers::body_window_handler(vm, doc_id, on_prop))
+        .and_then(JsValue::as_handle);
+    let own = window
+        .and_then(|window| get_prop(vm, window, on_prop).ok())
+        .filter(|&val| crate::js::web_std::is_callable(vm, val));
+    if own.is_some() {
+        return (own, false);
+    }
+    let from_body = crate::js::inline_handlers::body_window_handler(vm, doc_id, on_prop);
+    (from_body, true)
 }
 
 /// Return the arguments of `window.onerror` for an error event, or `None` for another event.

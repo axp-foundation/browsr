@@ -6,10 +6,11 @@ use std::cell::{Cell, RefCell};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, PropertyAttributes, Vm};
 
 use crate::js::ecmar_rt::{
-    alloc_array, arg, arg_bool, arg_str, define_readonly_prop, define_stateless_accessor,
+    alloc_array, arg, arg_str, define_readonly_prop, define_stateless_accessor,
     define_stateless_method, get_prop, get_this_data, install_host_data_object, js_bool, js_null,
     js_num, js_str, js_undef, set_prop,
 };
+use crate::js::event_legacy::{event_init_custom_event, event_init_event, event_init_ui_event};
 
 pub(crate) const EVENT_PHASE_NONE: u8 = 0;
 
@@ -36,6 +37,7 @@ const EVENT_INIT_FIELDS: &[&str] = &[
     "deltaMode",
     "data",
     "inputType",
+    "isComposing",
     "relatedTarget",
     "pointerId",
     "pointerType",
@@ -62,6 +64,7 @@ const EVENT_PROTECTED_KEYS: &[&str] = &[
     "currentTarget",
     "eventPhase",
     "defaultPrevented",
+    "isTrusted",
     "stopPropagation",
     "stopImmediatePropagation",
     "preventDefault",
@@ -72,6 +75,9 @@ const EVENT_PROTECTED_KEYS: &[&str] = &[
 ];
 
 const MAX_EVENT_PROTO_HOPS: usize = 64;
+
+/// Own property of an `InputEvent` with the list for `getTargetRanges`.
+pub(crate) const TARGET_RANGES: &str = "__axp_target_ranges";
 
 const EVENT_CTORS: &[&str] = &[
     "Event",
@@ -131,14 +137,14 @@ pub(crate) struct EventPathEntry {
     pub(crate) closed_depth: usize,
 }
 
-struct EventDispatchState {
-    cancelable: Cell<bool>,
+pub(super) struct EventDispatchState {
+    pub(super) cancelable: Cell<bool>,
     stop_propagation: Cell<bool>,
     stop_immediate_propagation: Cell<bool>,
     default_prevented: Cell<bool>,
     event_phase: Cell<u8>,
     current_target: RefCell<JsValue>,
-    dispatching: Cell<bool>,
+    pub(super) dispatching: Cell<bool>,
     in_passive_listener: Cell<bool>,
     composed_path: RefCell<Vec<EventPathEntry>>,
 }
@@ -222,6 +228,12 @@ pub(crate) fn install_event_constructors(vm: &mut Vm, window: Handle) -> EcmaRes
         } else {
             install_event_proto_members(vm, proto)?;
         }
+        if name == "InputEvent" {
+            define_stateless_method(vm, proto, "getTargetRanges", event_target_ranges)?;
+        }
+        if name == "MouseEvent" {
+            crate::js::mouse_position::install(vm, proto)?;
+        }
         protos[idx] = Some(proto);
         set_prop(vm, window, name, ctor_val)?;
         vm.set_global(name, ctor_val);
@@ -298,6 +310,7 @@ fn construct_event(
         None,
         js_null(),
     )?;
+    mark_untrusted(vm, ev)?;
     apply_subclass_defaults(vm, ev, ctor_name)?;
     if let Some(obj) = init_handle {
         for &field in EVENT_INIT_FIELDS {
@@ -341,6 +354,13 @@ fn apply_subclass_defaults(vm: &mut Vm, ev: Handle, ctor_name: &str) -> EcmaResu
             set_prop(vm, ev, "tiltY", js_num(0.0))?;
             set_prop(vm, ev, "isPrimary", js_bool(false))
         }
+        "InputEvent" => {
+            let empty = js_str(vm, "")?;
+            set_prop(vm, ev, "data", js_null())?;
+            set_prop(vm, ev, "inputType", empty)?;
+            set_prop(vm, ev, "isComposing", js_bool(false))?;
+            set_prop(vm, ev, "dataTransfer", js_null())
+        }
         "SubmitEvent" => set_prop(vm, ev, "submitter", js_null()),
         "HashChangeEvent" => {
             let empty = js_str(vm, "")?;
@@ -357,89 +377,15 @@ fn apply_subclass_defaults(vm: &mut Vm, ev: Handle, ctor_name: &str) -> EcmaResu
     }
 }
 
-/// Native `document.createEvent(type)` returning a mutable Event object with `initEvent`.
-pub(crate) fn document_create_event(
-    vm: &mut Vm,
-    _this: JsValue,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let kind = arg_str(vm, args, 0);
-    let lower = kind.to_ascii_lowercase();
-    let proto_name = match lower.as_str() {
-        "uievent" | "uievents" => Some("UIEvent"),
-        "customevent" => Some("CustomEvent"),
-        "mouseevent" | "mouseevents" => Some("MouseEvent"),
-        "keyboardevent" | "keyevents" => Some("KeyboardEvent"),
-        _ => None,
-    };
-    let ev = if let Some(name) = proto_name {
-        let proto = event_proto_by_name(vm, name).or_else(|| vm.object_proto());
-        build_event_object_with_proto(vm, proto, &kind, false, false, None, js_null())?
-    } else {
-        build_event_object(vm, &kind, false, false, None, js_null())?
-    };
-    Ok(JsValue::from_handle(ev))
-}
-
-fn event_is_dispatching(vm: &Vm, obj: Handle) -> bool {
-    vm.host_data::<EventDispatchState>(obj)
-        .is_some_and(|s| s.dispatching.get())
-}
-
-fn event_init_ui_event(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(obj) = this.as_handle() else {
-        return Ok(js_undef());
-    };
-    if event_is_dispatching(vm, obj) {
-        return Ok(js_undef());
+/// Native `InputEvent.prototype.getTargetRanges()`.
+fn event_target_ranges(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let known = this
+        .as_handle()
+        .and_then(|event| vm.heap.get_own_property(event, TARGET_RANGES, &vm.shapes));
+    match known {
+        Some(ranges) => Ok(ranges),
+        None => crate::js::ecmar_rt::alloc_array(vm, Vec::new()).map(JsValue::from_handle),
     }
-    event_init_event(vm, this, args)?;
-    let view = args.get(3).copied().unwrap_or_else(js_null);
-    let detail = args
-        .get(4)
-        .copied()
-        .map(|v| vm.to_number(v))
-        .filter(|n| n.is_finite())
-        .unwrap_or(0.0);
-    let ro = PropertyAttributes::new(false, true, true);
-    let _ = vm.define_property(obj, "view", view, ro);
-    let _ = vm.define_property(obj, "detail", js_num(detail), ro);
-    Ok(js_undef())
-}
-
-fn event_init_event(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(obj) = this.as_handle() else {
-        return Ok(js_undef());
-    };
-    if event_is_dispatching(vm, obj) {
-        return Ok(js_undef());
-    }
-    let ev_type = arg_str(vm, args, 0);
-    let bubbles = arg_bool(vm, args, 1);
-    let cancelable = arg_bool(vm, args, 2);
-    if let Some(state) = vm.host_data::<EventDispatchState>(obj) {
-        state.cancelable.set(cancelable);
-    }
-    let type_val = js_str(vm, &ev_type)?;
-    let ro = PropertyAttributes::new(false, true, true);
-    let _ = vm.define_property(obj, "type", type_val, ro);
-    let _ = vm.define_property(obj, "bubbles", js_bool(bubbles), ro);
-    let _ = vm.define_property(obj, "cancelable", js_bool(cancelable), ro);
-    Ok(js_undef())
-}
-
-fn event_init_custom_event(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(obj) = this.as_handle() else {
-        return Ok(js_undef());
-    };
-    if event_is_dispatching(vm, obj) {
-        return Ok(js_undef());
-    }
-    event_init_event(vm, this, args)?;
-    let detail = args.get(3).copied().unwrap_or_else(js_null);
-    let ro = PropertyAttributes::new(false, true, true);
-    let _ = vm.define_property(obj, "detail", detail, ro);
-    Ok(js_undef())
 }
 
 /// Copy non-protected own properties from a caller-provided event object onto the dispatch clone.
@@ -591,11 +537,17 @@ pub(crate) fn build_event_object_with_proto(
     define_readonly_prop(vm, ev, "bubbles", js_bool(bubbles))?;
     define_readonly_prop(vm, ev, "cancelable", js_bool(cancelable))?;
     define_readonly_prop(vm, ev, "target", target_obj)?;
+    define_readonly_prop(vm, ev, "isTrusted", js_bool(true))?;
     if let Some(key_name) = key {
         let key_val = js_str(vm, key_name)?;
         define_readonly_prop(vm, ev, "key", key_val)?;
     }
     Ok(ev)
+}
+
+/// Mark `event` as made by a script. The browser makes all others.
+pub(crate) fn mark_untrusted(vm: &mut Vm, event: Handle) -> EcmaResult<()> {
+    define_readonly_prop(vm, event, "isTrusted", js_bool(false))
 }
 
 /// Return whether `event` is a `MouseEvent` or one of its subclasses.
@@ -724,6 +676,7 @@ pub(crate) fn build_dispatched_event_object(
         build_event_object(vm, event_type, bubbles, cancelable, key, target_obj)
     }?;
     if let Some(src) = source_obj {
+        mark_untrusted(vm, event_obj)?;
         copy_custom_event_props(vm, src, event_obj)?;
     }
     Ok(event_obj)

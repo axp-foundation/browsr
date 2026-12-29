@@ -17,9 +17,10 @@ const COOKIE_KEY_PREFIX: &str = "\0axp_cookie";
 impl FrameState {
     /// Return the site of the top-level page, which partitions the storage of this frame.
     pub(super) fn storage_site(&self) -> String {
-        self.remote_top_site
-            .clone()
-            .unwrap_or_else(|| schemeful_site(&self.url))
+        match &self.remote_page {
+            Some(page) => page.top_site.clone(),
+            None => schemeful_site(&self.url),
+        }
     }
 
     /// Return the `(top-level site, origin)` key of this frame's `localStorage`.
@@ -133,6 +134,7 @@ mod tests {
                     viewport_width: 300,
                     viewport_height: 150,
                     referrer: String::new(),
+                    attention: axp_browser_ipc::WirePageAttention::Visible,
                     url: "https://widget.test/w".to_owned(),
                     html: html.to_owned(),
                     top_url: top_url.to_owned(),

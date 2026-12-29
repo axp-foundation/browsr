@@ -5,9 +5,10 @@ use std::borrow::Cow;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
+use crate::js::activation::{LinkPlace, click_with_event, follow_link_in_tab, link_place};
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_bridge_doc_create::resolve_document_object;
-use crate::js::ecmar_rt::{get_prop, get_vm_data, js_bool, js_null};
+use crate::js::ecmar_rt::{define_readonly_prop, get_prop, get_vm_data, js_bool, js_null, js_str};
 use crate::js::element::{
     ElementHandle, make_element_object, read_element_handle, require_live_handle,
 };
@@ -19,8 +20,9 @@ use crate::js::event_ctors::{
 };
 use crate::js::events_plain::plain_dispatch_event;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::{get_or_create_child_document, with_doc_dom};
+use crate::js::iframe::{get_or_create_child_document, read_doc_dom, with_doc_dom};
 use crate::js::inline_handlers::element_handler;
+use crate::js::uncaught::call_reported;
 use crate::js::window_events::{
     is_window_handle, onerror_args, replace_current_event, window_dispatch_event, window_handle,
     window_on_handler, window_target,
@@ -54,7 +56,7 @@ fn collect_ancestors_root_to_parent(
             NO_NODE
         }
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let mut ancestors = Vec::new();
         let mut cur = state
             .dom
@@ -78,19 +80,33 @@ fn collect_ancestors_root_to_parent(
     })
 }
 
+/// Copy of a listener. A handler can remove the original.
+#[derive(Clone, Copy)]
+struct Listener {
+    id: u64,
+    once: bool,
+    passive: bool,
+    is_after_handler: bool,
+    callback: JsValue,
+}
+
 enum ListenerSnapshot {
     Empty,
-    One((u64, bool, bool, JsValue)),
-    Many(Vec<(u64, bool, bool, JsValue)>),
+    One(Listener),
+    Many(Vec<Listener>),
 }
 
 impl ListenerSnapshot {
-    fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
+    fn as_slice(&self) -> &[Listener] {
+        match self {
+            Self::Empty => &[],
+            Self::One(entry) => std::slice::from_ref(entry),
+            Self::Many(list) => list,
+        }
     }
 }
 
-fn event_on_prop(event_type: &str) -> Cow<'static, str> {
+pub(super) fn event_on_prop(event_type: &str) -> Cow<'static, str> {
     match event_type {
         "click" => Cow::Borrowed("onclick"),
         "input" => Cow::Borrowed("oninput"),
@@ -128,7 +144,13 @@ fn snapshot_listeners(
         if entry.event_type != event_type || capture_filter.is_some_and(|c| entry.capture != c) {
             continue;
         }
-        let item = (entry.id, entry.once, entry.passive, entry.callback);
+        let item = Listener {
+            id: entry.id,
+            once: entry.once,
+            passive: entry.passive,
+            is_after_handler: entry.is_after_handler,
+            callback: entry.callback,
+        };
         out = match out {
             ListenerSnapshot::Empty => ListenerSnapshot::One(item),
             ListenerSnapshot::One(first) => ListenerSnapshot::Many(vec![first, item]),
@@ -142,27 +164,27 @@ fn snapshot_listeners(
 }
 
 fn invoke_snapshot_entry(
-    entry: (u64, bool, bool, JsValue),
+    entry: Listener,
+    doc_id: Option<u32>,
     current_target: JsValue,
     event_obj: Handle,
     event_val: JsValue,
     vm: &mut Vm,
 ) -> EcmaResult<bool> {
-    let (id, once, passive, callback) = entry;
     let (_, stop_immediate, _) = event_flags(vm, event_obj);
     if stop_immediate {
         return Ok(false);
     }
-    if once {
-        remove_listener_by_id(id, vm);
+    if entry.once {
+        remove_listener_by_id(entry.id, vm);
     }
-    let prev_passive = if passive {
+    let prev_passive = if entry.passive {
         set_event_in_passive_listener(vm, event_obj, true)
     } else {
         false
     };
-    let res = invoke_event_listener(vm, callback, current_target, event_val);
-    if passive {
+    let res = invoke_event_listener(vm, doc_id, entry.callback, current_target, event_val);
+    if entry.passive {
         let _ = set_event_in_passive_listener(vm, event_obj, prev_passive);
     }
     res?;
@@ -172,15 +194,19 @@ fn invoke_snapshot_entry(
 /// Call an `on<event>` handler. A `false` result cancels the event.
 fn invoke_handler(
     vm: &mut Vm,
+    doc_id: Option<u32>,
     handler: JsValue,
     current_target: JsValue,
     event_obj: Handle,
     error_args: Option<[JsValue; 5]>,
 ) -> EcmaResult<()> {
     let event_val = JsValue::from_handle(event_obj);
-    let ret = match error_args {
-        Some(args) => vm.call_value(handler, current_target, &args)?,
-        None => vm.call_value(handler, current_target, &[event_val])?,
+    let called = match error_args {
+        Some(args) => call_reported(vm, doc_id, handler, current_target, &args)?,
+        None => call_reported(vm, doc_id, handler, current_target, &[event_val])?,
+    };
+    let Some(ret) = called else {
+        return Ok(());
     };
     // `window.onerror` cancels with `true`, every other handler with `false`.
     if ret.as_bool() == Some(error_args.is_some())
@@ -190,6 +216,27 @@ fn invoke_handler(
         let _ = vm.call_value(pd, event_val, &[]);
     }
     Ok(())
+}
+
+/// Return the `on<event>` handler of `handle`, and whether an attribute set it.
+///
+/// An attribute registers while the page parses, so its handler runs before the listeners.
+pub(super) fn current_handler(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    on_prop: &str,
+) -> (Option<JsValue>, bool) {
+    if is_window_handle(handle) {
+        return window_on_handler(vm, handle.doc_id, on_prop);
+    }
+    if !is_document_handle(vm, handle) {
+        return element_handler(vm, handle, on_prop);
+    }
+    let handler = resolve_document_object(vm, handle.doc_id)
+        .and_then(|document| vm.get_property(document, on_prop))
+        .ok()
+        .filter(|value| is_callable(*value));
+    (handler, false)
 }
 
 fn invoke_node_listeners(
@@ -204,16 +251,8 @@ fn invoke_node_listeners(
     let listeners = snapshot_listeners(node_handle, event_type, capture_filter, vm);
     let (mut inline_handler, handler_first) = if capture_filter == Some(true) {
         (None, false)
-    } else if is_window_handle(node_handle) {
-        (window_on_handler(vm, node_handle.doc_id, on_prop), true)
-    } else if is_document_handle(vm, node_handle) {
-        let handler = resolve_document_object(vm, node_handle.doc_id)
-            .and_then(|document| vm.get_property(document, on_prop))
-            .ok()
-            .filter(|value| is_callable(*value));
-        (handler, false)
     } else {
-        element_handler(vm, node_handle, on_prop)
+        current_handler(vm, node_handle, on_prop)
     };
     if inline_handler.is_some()
         && matches!(event_type, "load" | "error")
@@ -227,26 +266,28 @@ fn invoke_node_listeners(
     {
         inline_handler = None;
     }
-    if listeners.is_empty() && inline_handler.is_none() {
-        return Ok(());
+    if listeners.as_slice().is_empty() && inline_handler.is_none() {
+        return invoke_prefixed_listeners(
+            node_handle,
+            event_type,
+            phase,
+            capture_filter,
+            event_obj,
+            vm,
+        );
     }
     let mark = save_gc_roots(vm);
     let event_val = JsValue::from_handle(event_obj);
     push_gc_root(vm, event_val);
-    match &listeners {
-        ListenerSnapshot::Empty => {}
-        ListenerSnapshot::One((_, _, _, cb)) => push_gc_root(vm, *cb),
-        ListenerSnapshot::Many(list) => {
-            for &(_, _, _, cb) in list {
-                push_gc_root(vm, cb);
-            }
-        }
+    for entry in listeners.as_slice() {
+        push_gc_root(vm, entry.callback);
     }
     if let Some(handler) = inline_handler {
         push_gc_root(vm, handler);
     }
     let previous_event = replace_current_event(vm, event_val);
     push_gc_root(vm, previous_event);
+    let doc_id = node_handle.doc_id;
     let res = (|| -> EcmaResult<()> {
         let current_target = event_target_object(vm, node_handle)?;
         push_gc_root(vm, current_target);
@@ -256,26 +297,21 @@ fn invoke_node_listeners(
         } else {
             None
         };
-        if handler_first && let Some(handler) = inline_handler.take() {
-            invoke_handler(vm, handler, current_target, event_obj, error_args)?;
-        }
-        match listeners {
-            ListenerSnapshot::Empty => {}
-            ListenerSnapshot::One(entry) => {
-                let _ = invoke_snapshot_entry(entry, current_target, event_obj, event_val, vm)?;
+        for &entry in listeners.as_slice() {
+            if (handler_first || entry.is_after_handler)
+                && !event_flags(vm, event_obj).1
+                && let Some(handler) = inline_handler.take()
+            {
+                invoke_handler(vm, doc_id, handler, current_target, event_obj, error_args)?;
             }
-            ListenerSnapshot::Many(list) => {
-                for entry in list {
-                    if !invoke_snapshot_entry(entry, current_target, event_obj, event_val, vm)? {
-                        break;
-                    }
-                }
+            if !invoke_snapshot_entry(entry, doc_id, current_target, event_obj, event_val, vm)? {
+                break;
             }
         }
         if let Some(handler) = inline_handler {
             let (_, stop_immediate, _) = event_flags(vm, event_obj);
             if !stop_immediate {
-                invoke_handler(vm, handler, current_target, event_obj, error_args)?;
+                invoke_handler(vm, doc_id, handler, current_target, event_obj, error_args)?;
             }
         }
         Ok(())
@@ -283,6 +319,51 @@ fn invoke_node_listeners(
     replace_current_event(vm, previous_event);
     restore_gc_roots(vm, mark);
     res
+}
+
+/// Return the `webkit` name of an event type and of its handler property.
+fn prefixed_event_type(event_type: &str) -> Option<(&'static str, &'static str)> {
+    Some(match event_type {
+        "animationstart" => ("webkitAnimationStart", "onwebkitanimationstart"),
+        "animationiteration" => ("webkitAnimationIteration", "onwebkitanimationiteration"),
+        "animationend" => ("webkitAnimationEnd", "onwebkitanimationend"),
+        "transitionend" => ("webkitTransitionEnd", "onwebkittransitionend"),
+        _ => return None,
+    })
+}
+
+/// Call the listeners for the `webkit` name of a browser event.
+///
+/// Only a node without a listener for the standard name gets here.
+fn invoke_prefixed_listeners(
+    node_handle: &ElementHandle,
+    event_type: &str,
+    phase: u8,
+    capture_filter: Option<bool>,
+    event_obj: Handle,
+    vm: &mut Vm,
+) -> EcmaResult<()> {
+    let Some((prefixed, on_prop)) = prefixed_event_type(event_type) else {
+        return Ok(());
+    };
+    let is_trusted = get_prop(vm, event_obj, "isTrusted")?;
+    if is_trusted.as_bool() != Some(true) {
+        return Ok(());
+    }
+    let name = js_str(vm, prefixed)?;
+    define_readonly_prop(vm, event_obj, "type", name)?;
+    let called = invoke_node_listeners(
+        node_handle,
+        prefixed,
+        on_prop,
+        phase,
+        capture_filter,
+        event_obj,
+        vm,
+    );
+    let name = js_str(vm, event_type)?;
+    define_readonly_prop(vm, event_obj, "type", name)?;
+    called
 }
 
 /// Return whether `handle` is the document node of a document that still exists.
@@ -293,7 +374,7 @@ fn is_document_handle(vm: &Vm, handle: &ElementHandle) -> bool {
             .is_none_or(|id| state.child_frames.contains_key(&id))
     })
     .unwrap_or(false)
-        && with_doc_dom(vm, handle.doc_id, |state| {
+        && read_doc_dom(vm, handle.doc_id, |state| {
             state.dom.document_slot() == handle.slot
         })
         .unwrap_or(false)
@@ -323,7 +404,7 @@ fn window_ancestor(
     if event_type == "load" || is_window_handle(top) {
         return Ok(None);
     }
-    let reaches_document = with_doc_dom(vm, top.doc_id, |state| {
+    let reaches_document = read_doc_dom(vm, top.doc_id, |state| {
         state.dom.document_slot() == top.slot
     })?;
     Ok(if reaches_document {
@@ -373,7 +454,7 @@ fn collect_composed_path_nodes(
     composed: bool,
     vm: &Vm,
 ) -> EcmaResult<(Vec<(RawPathNode, usize)>, bool)> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(start) = state.dom.get_checked(handle.slot, handle.generation) else {
             return (Vec::new(), false);
         };
@@ -659,8 +740,13 @@ pub(crate) fn dispatch_event_args_on_handle(
 ) -> EcmaResult<JsValue> {
     let (event_type, bubbles, cancelable, composed, source_obj) =
         parse_dispatch_event_args(vm, args)?;
-    let is_click = event_type == "click"
-        && source_obj.is_some_and(|event| crate::js::event_ctors::is_mouse_event(vm, event));
+    let mouse_event = source_obj
+        .filter(|_| matches!(event_type.as_str(), "click" | "auxclick"))
+        .filter(|&event| crate::js::event_ctors::is_mouse_event(vm, event));
+    let place = match mouse_event {
+        Some(event) => link_place(vm, event)?,
+        None => LinkPlace::default(),
+    };
     let target = handle.clone();
     let dispatch = |vm: &mut Vm| {
         enter_dispatch(vm)?;
@@ -677,10 +763,17 @@ pub(crate) fn dispatch_event_args_on_handle(
         exit_dispatch(vm);
         result
     };
-    let prevented = if is_click {
-        crate::js::activation::click_with_event(vm, &handle, dispatch)?
-    } else {
-        dispatch(vm)?
+    let prevented = match mouse_event {
+        Some(_) if event_type == "click" => click_with_event(vm, &handle, place, dispatch)?,
+        Some(_) => {
+            let prevented = dispatch(vm)?;
+            // Only the middle button follows a link. Such a link always opens a tab.
+            if !prevented && place.new_tab().is_some() {
+                follow_link_in_tab(vm, &handle, place)?;
+            }
+            prevented
+        }
+        None => dispatch(vm)?,
     };
     Ok(js_bool(!prevented))
 }

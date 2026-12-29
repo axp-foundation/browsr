@@ -9,12 +9,13 @@ use axp_browser_host::{
     ActorContext, BrowserServerState, ExecOptions, OopifProcessPoolBridge, SocketPairAdapter,
     spawn_headless_live_loop,
 };
-use axp_browser_ipc::WireInputEvent;
+use axp_browser_ipc::{WireInputEvent, WireModifiers};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::cases::build_shared_profile_state;
 use super::harness::{spawn_http_router_headers, spawn_http_router_on};
+use super::windows::{Browser, page};
 
 /// Script for the page around the iframes. It records loads and messages, and reports them.
 const RECORDER: &str = r#"
@@ -327,6 +328,70 @@ async fn link_in_cross_site_iframe_navigates_the_frame_it_names() {
     assert_eq!(after_top_link.as_deref(), Some("away"));
 }
 
+/// An iframe in another process learns about hover, modifier keys, and key releases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_iframe_gets_hover_and_key_events() {
+    let (origin_a, _, srv_a) = spawn_http_router_headers(|path, _| {
+        let port_b = path.split('?').nth(1).unwrap_or("").to_owned();
+        match path.split('?').next().unwrap_or("/") {
+            "/top.html" => html(format!(
+                "<!doctype html><body style='margin:0'><iframe id=f style='display:block;\
+                 border:0;width:200px;height:120px' src='http://localhost:{port_b}/in.html'>\
+                 </iframe><p style='margin:0;height:80px'>page</p><script>{RECORDER}\
+                 document.getElementById('f').onmouseover = function () {{ got.push('page'); }};\
+                 when(function () {{ return got.length >= 1; }}, function () {{\
+                   document.body.appendChild(document.createElement('i')).id = 'ready';\
+                   when(function () {{ return got.length >= 6; }}, function () {{\
+                     return got.sort().join();\
+                   }});\
+                   return '';\
+                 }});</script></body>"
+            )),
+            _ => not_found(),
+        }
+    })
+    .await;
+    let (_, port_b, srv_b) = spawn_http_router_headers(move |path, _| match &*path {
+        "/in.html" => html(
+            "<!doctype html><body style='margin:0;height:100px'>in<script>\
+             var say = function (t) { top.postMessage(t, '*'); };\
+             onmousemove = function () { say('move'); };\
+             document.documentElement.onmouseleave = function () { say('leave'); };\
+             onkeydown = function (e) { say('down-' + e.key + e.shiftKey); };\
+             onkeyup = function (e) { say('up-' + e.key); };\
+             say('loaded');</script></body>",
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    let session = Session::open("hover", &format!("{origin_a}/top.html?{port_b}")).await;
+    assert!(session.text_of("#ready").await.is_some());
+    session.click(40, 20).await;
+    session
+        .send(WireInputEvent::PointerMove { x: 42, y: 20 })
+        .await;
+    let shift = WireModifiers {
+        shift: true,
+        ..WireModifiers::default()
+    };
+    session.send(WireInputEvent::Modifiers(shift)).await;
+    let key = || "A".to_owned();
+    session.send(WireInputEvent::KeyDown { key: key() }).await;
+    session.send(WireInputEvent::KeyUp { key: key() }).await;
+    session
+        .send(WireInputEvent::PointerMove { x: 40, y: 160 })
+        .await;
+    let done = session.text_of("#done:not(:empty)").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    assert_eq!(
+        done.as_deref(),
+        Some("down-Atrue,leave,loaded,move,page,up-A")
+    );
+}
+
 /// Typed text follows the click between the page and an iframe in another process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typing_goes_to_the_frame_that_the_user_clicked() {
@@ -385,4 +450,275 @@ async fn typing_goes_to_the_frame_that_the_user_clicked() {
         events,
         ["b=hi", "blur", "change", "page=x", "page=xy", "ready"]
     );
+}
+
+/// Each request shows what the policy permits, and a page reads the same value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_and_pages_see_the_referrer_that_the_policy_permits() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = |site: &'static str, seen: &Arc<std::sync::Mutex<Vec<String>>>| {
+        let seen = Arc::clone(seen);
+        move |path: &str, request: &str| {
+            let referrer = request
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("referer").then(|| value.trim())
+                })
+                .unwrap_or("-");
+            let entry = format!("{site}{path} {referrer}");
+            seen.lock().expect("lock").push(entry);
+        }
+    };
+    let record_b = record("B", &seen);
+    let (origin_b, _, srv_b) = spawn_http_router_on("127.0.0.2", move |path, request| {
+        record_b(&path, &request);
+        let (page, back) = path.split_once('?').unwrap_or((&path, ""));
+        match page {
+            // Its header permits the full address, also to another site.
+            "/two.html" => {
+                let mut reply = html(format!(
+                    "<!doctype html><body><a id=go href='{back}/three.html'>x</a><script>\
+                     go.href += '?' + document.referrer; go.click();</script></body>"
+                ));
+                let policy = ("Referrer-Policy".to_owned(), "unsafe-url".to_owned());
+                reply.1.push(policy);
+                reply
+            }
+            _ => not_found(),
+        }
+    })
+    .await;
+    let record_a = record("A", &seen);
+    let target = origin_b.clone();
+    let (origin_a, _, srv_a) = spawn_http_router_headers(move |path, request| {
+        record_a(&path, &request);
+        match path.split('?').next().unwrap_or("/") {
+            "/one.html" => html(format!(
+                "<!doctype html><body><img referrerpolicy=origin src='/image.png'><script>\
+                 fetch('/full').then(function () {{\
+                   return fetch('/hidden', {{ referrerPolicy: 'no-referrer' }});\
+                 }}).then(function () {{\
+                   location.href = '{target}/two.html?' + location.origin;\
+                 }});</script></body>"
+            )),
+            "/three.html" => html(
+                "<!doctype html><body><a id=go rel=noreferrer href='/four.html'>x</a><script>\
+                 go.href += '?' + document.referrer.split('?')[0]; go.click();</script></body>",
+            ),
+            // The page of an error status loads like any other page.
+            "/four.html" => {
+                let mut reply = html(
+                    "<!doctype html><body><b id=done></b><script>\
+                     done.textContent = '[' + document.referrer + ']';</script></body>",
+                );
+                reply.0 = "404 Not Found".to_owned();
+                reply
+            }
+            "/full" | "/hidden" => html("ok"),
+            _ => not_found(),
+        }
+    })
+    .await;
+
+    let session = Session::open("referrer", &format!("{origin_a}/one.html?q=1#part")).await;
+    let done = session.text_of("#done:not(:empty)").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    let mut seen = std::mem::take(&mut *seen.lock().expect("lock"));
+    assert_eq!(done.as_deref(), Some("[]"), "{seen:?}");
+    seen.sort_unstable();
+    let page = format!("{origin_a}/one.html?q=1");
+    let second = format!("{origin_b}/two.html");
+    assert_eq!(
+        seen,
+        [
+            format!("A/four.html?{second} -"),
+            format!("A/full {page}"),
+            "A/hidden -".to_owned(),
+            format!("A/image.png {origin_a}/"),
+            "A/one.html?q=1 -".to_owned(),
+            format!("A/three.html?{origin_a}/ {second}?{origin_a}"),
+            format!("B/two.html?{origin_a} {origin_a}/"),
+        ]
+    );
+}
+
+/// The window focus moves into an iframe of another process and back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_iframe_takes_the_window_focus_and_gives_it_back() {
+    let (origin_a, _, srv_a) = spawn_http_router_headers(|path, _| {
+        let port_b = path.split('?').nth(1).unwrap_or("");
+        html(format!(
+            "<!doctype html><style>*{{margin:0;border:0}} iframe,input{{display:block;height:100px}}\
+             </style><input id=a><iframe src='http://localhost:{port_b}/'></iframe>\
+             <script>{RECORDER}\
+             const note = text => {{ got.push(text + ' ' + document.hasFocus()); log(); }};\
+             addEventListener('focus', () => note('page focus'));\
+             addEventListener('blur', () => note('page blur'));\
+             when(() => got.length >= 5, () => got.join(', '));</script>"
+        ))
+    })
+    .await;
+    let (_, port_b, srv_b) = spawn_http_router_headers(|_, _| {
+        html(
+            "<!doctype html><style>*{margin:0}</style><div style='height:100px'></div><script>\
+             const note = text => top.postMessage(text + ' ' + document.hasFocus(), '*');\
+             note('frame start');\
+             addEventListener('focus', () => note('frame focus'));\
+             addEventListener('blur', () => note('frame blur'));</script>",
+        )
+    })
+    .await;
+    let session = Session::open("window-focus", &format!("{origin_a}/?{port_b}")).await;
+    assert!(session.text_of("#log").await.is_some());
+    session.click(50, 150).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.click(50, 50).await;
+    let done = session.text_of("#done").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    let done = done.expect("all focus events");
+    let mut notes: Vec<&str> = done.split(", ").collect();
+    // The two processes report each move at the same time.
+    notes[1..3].sort_unstable();
+    notes[3..5].sort_unstable();
+    assert_eq!(
+        notes[..5],
+        [
+            "frame start false",
+            "frame focus true",
+            "page blur true",
+            "frame blur false",
+            "page focus true",
+        ]
+    );
+}
+
+/// An `<iframe>` shows its document until the next one is here. Then the old scripts end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_iframe_keeps_its_document_until_the_next_one_arrives() {
+    let browser = super::windows::Browser::serve(|path, _| {
+        if path.starts_with("/next") {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        super::windows::page(match path.as_str() {
+            "/" => {
+                "var f = document.createElement('iframe'), w, ticks = 0, seen = [], at;
+                 f.src = '/first';
+                 document.body.appendChild(f);
+                 function load(start, path, then) {
+                   var before = w.location.pathname, count = ticks;
+                   start();
+                   seen.push(w.location.pathname === before);
+                   f.onload = function () {
+                     seen.push(before === '/next1' || ticks > count);
+                     seen.push(w === f.contentWindow && w.location.pathname === path);
+                     seen.push(w.mark === undefined);
+                     then();
+                   };
+                 }
+                 f.onload = function () {
+                   w = f.contentWindow;
+                   w.mark = 1;
+                   load(function () { w.location.href = '/next1'; }, '/next1', function () {
+                     at = ticks;
+                     seen.push(f.getAttribute('src'));
+                     load(function () { f.src = '/next2'; }, '/next2', function () {
+                       setTimeout(function () { put('done', seen.join() + (ticks === at)); }, 300);
+                     });
+                   });
+                 };"
+            }
+            "/first" => "setInterval(function () { parent.ticks++; }, 20);",
+            _ => "",
+        })
+    })
+    .await;
+    let expected = "true,true,true,true,/first,true,true,true,truetrue";
+    browser
+        .expect_text(browser.first_tab, "done", expected)
+        .await;
+    browser.stop().await;
+}
+
+const AROUND_NESTED: &str = r"
+    var log = '';
+    function note(what) { log += what + ';'; put('log', log); }
+    window.addEventListener('message', function (e) { note(e.data); });
+    window.addEventListener('load', function () { note('page'); });
+    var frame = document.createElement('iframe');
+    frame.onload = function () { note('iframe'); };
+    frame.src = OTHER + '/frame';
+    document.body.appendChild(frame);";
+
+const NESTED: &str = r"
+    if (location.pathname === '/frame') {
+      var inner = document.createElement('iframe');
+      inner.src = 'http://127.0.0.1:' + location.port + '/inner';
+      document.body.appendChild(inner);
+      window.addEventListener('load', function () { top.postMessage('frame', '*'); });
+    } else {
+      window.addEventListener('load', function () { top.postMessage('inner', '*'); });
+    }";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_events_wait_for_the_iframes_inside() {
+    let browser = Browser::start(AROUND_NESTED, NESTED).await;
+    let page = browser.first_tab;
+    browser
+        .expect_text(page, "log", "inner;frame;iframe;page;")
+        .await;
+    browser.stop().await;
+}
+
+const AROUND_RESOURCES: &str = r"
+    var log = '';
+    function note(what) { log += what + ';'; put('log', log); }
+    window.addEventListener('message', function (e) { note(e.data); });
+    window.addEventListener('load', function () { note('page'); });
+    var frame = document.createElement('iframe');
+    frame.src = OTHER + '/frame';
+    document.body.appendChild(frame);";
+
+const WITH_RESOURCES: &str = r"
+    var count = 0;
+    top.postMessage('start', '*');
+    function add(tag, key, url) {
+      var node = document.createElement(tag);
+      node.onload = function () { count += 1; if (count === 3) top.postMessage('all', '*'); };
+      node.rel = 'stylesheet';
+      node[key] = url;
+      document.body.appendChild(node);
+    }
+    add('img', 'src', '/200.svg');
+    add('link', 'href', '/500.css');
+    add('script', 'src', '/800.js');
+    window.addEventListener('load', function () { top.postMessage('frame', '*'); });";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_events_wait_for_what_a_script_adds_in_an_iframe_of_another_site() {
+    let browser = Browser::serve(|path, _| match path.as_str() {
+        "/" => page(AROUND_RESOURCES),
+        "/frame" => page(WITH_RESOURCES),
+        path => {
+            let (wait, kind) = path[1..].split_once('.').expect("a resource");
+            std::thread::sleep(Duration::from_millis(wait.parse().expect("a time")));
+            let (kind, body) = match kind {
+                "svg" => ("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>"),
+                "css" => ("text/css", "p { color: red }"),
+                _ => ("text/javascript", "var done = 1;"),
+            };
+            let kind = ("Content-Type".to_owned(), kind.to_owned());
+            ("200 OK".to_owned(), vec![kind], body.to_owned())
+        }
+    })
+    .await;
+    let tab = browser.first_tab;
+    browser
+        .expect_text(tab, "log", "start;all;frame;page;")
+        .await;
+    browser.stop().await;
 }

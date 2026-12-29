@@ -16,7 +16,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 /// Loopback site. `/to-localhost` redirects to another origin and `/slow` never answers.
 /// `/with-iframe` embeds a page from the `localhost` origin.
 /// `/card` has a red card field and a green PIN field, and `/card-iframe` also embeds it.
-/// `/size` shows its size, and `/size-iframe` shows the size of such a page in a half-width iframe.
+/// `/char/<hex>` shows one character. `/size` shows its size, and `/size-iframe` shows the size of such a page in a half-width iframe.
 struct Site {
     port: u16,
     slow_requested: Arc<Notify>,
@@ -88,6 +88,11 @@ fn respond(path: &str, port: u16) -> String {
               style="background: #f00; transform: rotate(90deg); margin: 80px 0">
             <input value="1234" style="background: #0f0; -webkit-text-security: disc">{child}"#
         )
+    } else if let Some(code) = path.strip_prefix("/char/") {
+        format!(
+            r#"<style>h1 {{ visibility: hidden }}</style>
+            <p style="font-size: 60px">&#x{code};</p>"#
+        )
     } else if path == "/size" {
         r#"<p id="size"></p><script>
         function show() {
@@ -123,8 +128,8 @@ fn respond(path: &str, port: u16) -> String {
     )
 }
 
-fn engine() -> MultiProcessEngine {
-    MultiProcessEngine::new(ChildRendererConfig {
+fn config() -> ChildRendererConfig {
+    ChildRendererConfig {
         binary: PathBuf::from(env!("CARGO_BIN_EXE_axp-browser")),
         sandbox: false,
         allow_degraded_sandbox: false,
@@ -133,7 +138,11 @@ fn engine() -> MultiProcessEngine {
         allow_loopback: true,
         proxy_url: None,
         browser_headers: false,
-    })
+    }
+}
+
+fn engine() -> MultiProcessEngine {
+    MultiProcessEngine::new(config())
 }
 
 async fn pid(engine: &MultiProcessEngine, frame_id: u64) -> TestResult<u32> {
@@ -326,7 +335,7 @@ async fn wait_for_size(
 ) -> TestResult<String> {
     let mut text = String::new();
     for _ in 0..200 {
-        engine.tick_frame(frame_id, 16, true).await?;
+        engine.tick_frame(frame_id, 16, true, None, None).await?;
         text = heading(engine, frame_id).await?;
         if text.contains(expected) {
             return Ok(expected.to_owned());
@@ -417,7 +426,9 @@ async fn agent_images_never_show_sensitive_fields_also_in_cross_site_iframes() -
         if count(&human.rgba, RED) > count(&alone.rgba, RED) {
             break;
         }
-        engine.tick_frame(nav.frame_id, 16, true).await?;
+        engine
+            .tick_frame(nav.frame_id, 16, true, None, None)
+            .await?;
         tokio::time::sleep(Duration::from_millis(20)).await;
         human = engine.capture(nav.frame_id, 1280, 720).await?;
     }
@@ -435,5 +446,45 @@ async fn agent_images_never_show_sensitive_fields_also_in_cross_site_iframes() -
     let agent = engine.capture_redacted(nav.frame_id, 1280, 720).await?;
     assert_eq!(count(&agent.rgba, RED), 0);
     assert_eq!(count(&agent.rgba, GREEN), 0);
+    Ok(())
+}
+
+/// The sandbox denies every file access, and a page still shows text in the fonts of the system.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sandboxed_page_uses_the_fonts_of_the_system() -> TestResult {
+    let fonts = axp_browser_engine_core::SystemFontFallback::discover();
+    let has_chinese = fonts.entries().iter().any(|e| {
+        let name = e.path.to_string_lossy().to_ascii_lowercase();
+        name.contains("cjk") || name.contains("droidsansfallback")
+    });
+    if !has_chinese {
+        eprintln!("skipping sandboxed_page_uses_the_fonts_of_the_system: no Chinese font");
+        return Ok(());
+    }
+    let site = Site::start().await?;
+    let engine = MultiProcessEngine::new(ChildRendererConfig {
+        sandbox: true,
+        ..config()
+    });
+    let mut images = Vec::new();
+    for (tab_id, code) in [(1, "4e2d"), (2, "6587")] {
+        let nav = match engine
+            .open_url(tab_id, &site.numeric(&format!("/char/{code}")))
+            .await
+        {
+            Ok(nav) => nav,
+            Err(err) if crate::is_explicit_userns_eperm(&err) => {
+                eprintln!("skipping sandboxed_page_uses_the_fonts_of_the_system: {err}");
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
+        };
+        images.push(engine.capture(nav.frame_id, 300, 300).await?.rgba);
+    }
+    assert!(
+        images[0] != images[1],
+        "both characters show the same box for a missing glyph"
+    );
     Ok(())
 }

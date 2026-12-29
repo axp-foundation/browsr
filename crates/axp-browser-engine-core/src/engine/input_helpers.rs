@@ -22,22 +22,33 @@ const OTHER_INPUTS: [&str; 10] = [
     "checkbox", "radio", "hidden", "file", "range", "color", "button", "submit", "reset", "image",
 ];
 
+/// Return whether the control has a caret. It can be read-only.
+pub(super) fn is_text_field(slot: &NodeSlot) -> bool {
+    let Some(tag) = slot.tag().filter(|_| !slot.disabled) else {
+        return false;
+    };
+    let kind = slot.attr("type").unwrap_or_default().trim();
+    tag.eq_ignore_ascii_case("textarea")
+        || (tag.eq_ignore_ascii_case("input")
+            && !OTHER_INPUTS.iter().any(|k| kind.eq_ignore_ascii_case(k)))
+}
+
 pub(super) fn editable_kind(dom: &SlabDom, slot_index: u32, slot_gen: u32) -> Option<EditableKind> {
     let slot = dom.get_checked(slot_index, slot_gen)?;
     if slot.disabled {
         return None;
     }
-    let is_input = slot
-        .tag()
-        .is_some_and(|tag| tag.eq_ignore_ascii_case("input"));
-    let is_textarea = slot
-        .tag()
-        .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"));
-    if is_input || is_textarea {
-        let kind = slot.attr("type").unwrap_or_default().trim();
-        let takes_text = is_textarea || !OTHER_INPUTS.iter().any(|k| kind.eq_ignore_ascii_case(k));
-        return (takes_text && slot.attr("readonly").is_none())
+    if is_text_field(slot) {
+        return slot
+            .attr("readonly")
+            .is_none()
             .then_some(EditableKind::FormControl);
+    }
+    if slot
+        .tag()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("input"))
+    {
+        return None;
     }
     if is_contenteditable_attr(slot) {
         return Some(EditableKind::ContentEditable);
@@ -45,19 +56,40 @@ pub(super) fn editable_kind(dom: &SlabDom, slot_index: u32, slot_gen: u32) -> Op
     None
 }
 
-/// Return the text that the user sees in the control at `slot`.
+/// Return the text of the field `slot`.
 pub(super) fn editable_value(dom: &SlabDom, slot: u32) -> String {
+    dom.get(slot)
+        .and_then(|node| node.value.clone())
+        .unwrap_or_else(|| initial_field_value(dom, slot))
+}
+
+/// Return the text that the field `slot` has before an edit.
+pub(crate) fn initial_field_value(dom: &SlabDom, slot: u32) -> String {
     let Some(node) = dom.get(slot) else {
         return String::new();
     };
     let is_textarea = node
         .tag()
         .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"));
-    match (&node.value, is_textarea) {
-        (Some(value), _) => value.clone(),
-        (None, true) => dom.text_content(slot),
-        (None, false) => node.attr("value").unwrap_or_default().to_owned(),
+    if is_textarea {
+        dom.text_content(slot)
+    } else {
+        node.attr("value").unwrap_or_default().to_owned()
     }
+}
+
+/// Return the text on the `<input>` button `node`. `None` when it is no such button.
+pub(crate) fn input_button_label(node: &NodeSlot) -> Option<&str> {
+    if !node.tag()?.eq_ignore_ascii_case("input") {
+        return None;
+    }
+    let kind = node.attr("type")?;
+    let default = [("submit", "Submit"), ("reset", "Reset"), ("button", "")]
+        .iter()
+        .find(|(name, _)| kind.eq_ignore_ascii_case(name))
+        .map(|&(_, label)| label)?;
+    let value = node.value.as_deref().or_else(|| node.attr("value"));
+    Some(value.unwrap_or(default))
 }
 
 /// Return the part of `text` that `maxlength` permits after `value`. The limit counts UTF-16 units.

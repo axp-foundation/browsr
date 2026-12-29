@@ -8,7 +8,7 @@ use crate::js::ecmar_rt::{
 use crate::js::events_plain::{dispatch_plain_listeners, has_plain_listeners};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::idl_core_ctors::core_iface_proto;
-use crate::js::iframe_lifecycle::call_in_doc;
+use crate::js::uncaught::call_listener;
 
 const UPLOAD_HANDLER_PROPS: &[&str] = &[
     "onloadstart",
@@ -100,7 +100,7 @@ pub(crate) fn dispatch_upload_progress_event(
         define_readonly_prop(vm, event_obj, "loaded", js_num(loaded as f64))?;
         define_readonly_prop(vm, event_obj, "total", js_num(total as f64))?;
         if let Some(callback) = prop_cb {
-            let _ = call_in_doc(vm, doc_id, callback, receiver, &[ev_val])?;
+            call_listener(vm, doc_id, callback, receiver, &[ev_val])?;
         }
         if has_listeners {
             dispatch_plain_listeners(vm, upload_handle, event_type, event_obj)?;

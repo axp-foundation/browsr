@@ -193,8 +193,12 @@ pub(super) struct BridgeState {
     pub(super) process_queued_counts: HashMap<ProcessSlotId, usize>,
     /// Navigations of child frames that the next tick of their page runs.
     pub(super) child_navigations: Vec<ChildNavigation>,
+    /// Messages about windows in other tabs that the next tick of their page returns.
+    pub(super) window_messages: Vec<(u64, axp_browser_ipc::WireCrossProcessMessage)>,
     /// Mutation sequence of each child frame at its last tick.
     pub(super) child_mutation_seqs: HashMap<u64, u64>,
+    /// Pages that no window shows.
+    pub(super) hidden_pages: HashSet<u64>,
     pub(super) iframe_sizes: super::oopif_bridge_resize::IframeSizes,
     /// Set by [`OopifProcessPoolBridge::terminate_all`]. Work that still runs then adds nothing.
     terminated: bool,
@@ -240,7 +244,9 @@ impl BridgeState {
             port_queues: HashMap::new(),
             process_queued_counts: HashMap::new(),
             child_navigations: Vec::new(),
+            window_messages: Vec::new(),
             child_mutation_seqs: HashMap::new(),
+            hidden_pages: HashSet::new(),
             iframe_sizes: Default::default(),
             next_child_frame_id: FIRST_OOPIF_FRAME_ID,
             next_synthetic_pid: 50_000,

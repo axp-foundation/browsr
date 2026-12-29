@@ -22,6 +22,7 @@ use super::selector::{SelectorList, parse_selector_list_strict, selector_list_ma
 use super::single_style::build_ancestor_chain;
 use super::style_damage::box_tree_properties_unchanged;
 use super::style_map::{FxHashMap, StyleMap, style_eq_bits};
+use super::transition_pass::StyleBefore;
 use super::types::{ComputedStyle, Display, InteractionState};
 
 /// Incrementally restyle only `dirty_roots` and their descendants in `styles`, reusing
@@ -78,6 +79,7 @@ pub(crate) fn recompute_styles_incremental_with_extra(
         None,
         &mut false,
         &mut 0,
+        None,
     )
 }
 
@@ -126,10 +128,13 @@ pub(crate) fn recompute_styles_incremental_with_damage_split(
         state,
         extra_css,
         damage_slots,
+        None,
     )
 }
 
 /// Incrementally restyle `self_dirty_roots` and detailed `child_list_dirty_roots`.
+///
+/// `before` holds the old styles when `styles` is empty.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recompute_styles_incremental_with_damage_detailed(
     dom: &SlabDom,
@@ -142,6 +147,7 @@ pub(crate) fn recompute_styles_incremental_with_damage_detailed(
     state: &InteractionState,
     extra_css: &[&str],
     damage_slots: &mut Vec<u32>,
+    before: Option<&StyleMap>,
 ) -> IncrementalRestyleOutcome {
     let mut box_tree_changed = false;
     let mut restyled_elements = 0u32;
@@ -158,6 +164,7 @@ pub(crate) fn recompute_styles_incremental_with_damage_detailed(
         Some(damage_slots),
         &mut box_tree_changed,
         &mut restyled_elements,
+        before,
     );
     IncrementalRestyleOutcome {
         full_restyle: did_full,
@@ -180,10 +187,19 @@ fn recompute_styles_incremental_inner(
     damage_slots: Option<&mut Vec<u32>>,
     box_tree_changed: &mut bool,
     restyled_elements: &mut u32,
+    before: Option<&StyleMap>,
 ) -> bool {
     if full_restyle || styles.is_empty() {
-        *styles =
-            compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
+        let old = std::mem::take(styles);
+        let before = before.or((!old.is_empty()).then_some(&old));
+        *styles = compute_styles_with_state_and_extra(
+            dom,
+            env,
+            cosmetic_selectors,
+            state,
+            extra_css,
+            before,
+        );
         return true;
     }
     if self_dirty_roots.is_empty() && child_list_dirty_roots.is_empty() {
@@ -195,12 +211,24 @@ fn recompute_styles_incremental_inner(
     if dirty_requires_full_restyle(dom, self_dirty_roots.iter().copied())
         || dirty_requires_full_restyle(dom, child_list_slots.clone())
     {
-        *styles =
-            compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
+        let old = std::mem::take(styles);
+        *styles = compute_styles_with_state_and_extra(
+            dom,
+            env,
+            cosmetic_selectors,
+            state,
+            extra_css,
+            Some(&old),
+        );
         return true;
     }
 
-    let mut direct_dirty: FxHashMap<u32, ()> = self_dirty_roots.iter().map(|&r| (r, ())).collect();
+    // An animation changes no attribute, so the rules of the elements around it stay the same.
+    let mut direct_dirty: FxHashMap<u32, ()> = self_dirty_roots
+        .iter()
+        .filter(|&&r| !dom.is_only_animated(r))
+        .map(|&r| (r, ()))
+        .collect();
     let mut has_anchors: FxHashMap<u32, ()> = FxHashMap::default();
     let (effective_roots, root_set) = expand_dirty_roots(
         dom,
@@ -237,6 +265,7 @@ fn recompute_styles_incremental_inner(
         keyframes: &compiled.keyframes,
         state,
         env,
+        before: None,
     };
     let mut scratch = CascadeScratch::default();
     scratch.rule_scratch.ensure_len(compiled.rules.len());
@@ -375,6 +404,9 @@ fn expand_dirty_roots(
             continue;
         }
         root_set.insert(raw_root, ());
+        if dom.is_only_animated(raw_root) {
+            continue;
+        }
         if !has_index.is_empty() {
             has_index.invalidate_for_root(
                 dom,
@@ -571,6 +603,7 @@ fn resolve_slot_style_for_walk(
                 wctx.cctx,
                 containers,
                 scratch,
+                StyleBefore::of(out.get(&slot_idx)),
             )
         }
     };
@@ -793,7 +826,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let sub = find_slot_by_id(&dom, "sub");
@@ -851,7 +884,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let a = find_slot_by_id(&dom, "a");
@@ -894,7 +927,7 @@ mod tests {
         let mut dom = parse_html_chunked(&html);
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         for i in 0..220 {
@@ -938,7 +971,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let style_slot = find_slot_by_id(&dom, "st");
@@ -988,7 +1021,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         fn mutate_and_restyle(
@@ -1087,7 +1120,7 @@ mod tests {
         let container = find_slot_by_id(&dom, "container");
         let subject = find_slot_by_id(&dom, "subject");
 
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
         assert_eq!(styles.get(&subject).and_then(|s| s.color), rgb(255, 0, 0));
 
@@ -1151,7 +1184,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let gp = find_slot_by_id(&dom, "grand_parent2");
@@ -1199,7 +1232,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         let target = find_slot_by_id(&dom, "target");
         assert_eq!(styles.get(&target).and_then(|s| s.color), rgb(0, 128, 0));
         assert_eq!(
@@ -1226,7 +1259,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let list = find_slot_by_id(&dom, "list");
@@ -1251,6 +1284,7 @@ mod tests {
             &state,
             &[],
             &mut damage,
+            None,
         );
         assert!(!outcome.full_restyle);
         // Appending r4 under `.row + .row` only restyles r4; r1..r3 are untouched.
@@ -1274,7 +1308,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let list = find_slot_by_id(&dom, "list");
@@ -1302,6 +1336,7 @@ mod tests {
             &state,
             &[],
             &mut damage,
+            None,
         );
         assert!(!outcome.full_restyle);
         // r3 changed color so it descends into div/span (3); r4 is 1 => 4 total; r1 and r2 are skipped.
@@ -1325,7 +1360,7 @@ mod tests {
         );
         let env = MediaEnv::default();
         let state = InteractionState::default();
-        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[], None);
         dom.clear_style_dirty();
 
         let list = find_slot_by_id(&dom, "list");
@@ -1350,6 +1385,7 @@ mod tests {
             &state,
             &[],
             &mut damage,
+            None,
         );
         assert!(!outcome.full_restyle);
         // Only #list (for :empty) and #r3 (new) are restyled; #r1 and #r2 are skipped completely.

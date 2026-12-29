@@ -1,6 +1,9 @@
 [advisories]
 ignore = [
-    # Unmaintained notices from the zbus 5 chain, no security hole; remove when accesskit_unix uses zbus 6.
+    # Fixed in zbus 5.19.1, which Cargo.lock uses. The advisory lists only 6.9.0 as fixed.
+    # Never use an older zbus 5. Remove when accesskit_unix uses zbus 6.
+    "RUSTSEC-2026-0724",
+    # Unmaintained notices, no security hole; remove when accesskit_unix uses zbus 6.
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",

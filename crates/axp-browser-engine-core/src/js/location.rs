@@ -139,10 +139,14 @@ pub(crate) fn take_pending_navigation(vm: &mut Vm) -> Option<WireNavigation> {
 }
 
 pub(crate) fn record_pending_navigation(vm: &mut Vm, url: String, replace: bool) {
-    let source_origin =
-        crate::js::realm_document::with_caller_bridge(vm, |st| st.active_document_origin())
-            .unwrap_or_else(|_| "null".to_owned());
-    record_navigation(vm, WireNavigation::from_script(url, replace, source_origin));
+    let (source_origin, referrer) = crate::js::realm_document::with_caller_bridge(vm, |st| {
+        let referrer = crate::js::referrer::navigation_referrer(st, st.active_doc, "");
+        (st.active_document_origin(), Some(Box::new(referrer)))
+    })
+    .unwrap_or_else(|_| ("null".to_owned(), None));
+    let mut navigation = WireNavigation::from_script(url, replace, source_origin);
+    navigation.referrer = referrer;
+    record_navigation(vm, navigation);
 }
 
 /// Ask for a page load. The last request of a turn wins.
@@ -305,11 +309,19 @@ fn apply_location_navigation(vm: &mut Vm, raw: String, replace: bool) -> EcmaRes
     let current = current_url_string(vm)?;
     let next = compute_next_href(&current, raw.clone());
     if next.contains('#') && is_hash_only_change(&current, &next) {
-        navigate_to_fragment(vm, next)?;
+        let replace = replace || is_loading(vm)?;
+        navigate_to_fragment(vm, next, replace)?;
     } else if let Some(valid) = validate_script_navigation_url(&current, &raw) {
         record_pending_navigation(vm, valid, replace);
     }
     Ok(js_undef())
+}
+
+/// Return whether the document still loads. A script that moves to a fragment then adds no entry.
+fn is_loading(vm: &Vm) -> EcmaResult<bool> {
+    with_bridge(vm, |st| {
+        st.dom.readiness != crate::dom_readiness::DocumentReadiness::Complete
+    })
 }
 
 /// Resolve `raw` against the document of the calling script when that is another document.
@@ -327,24 +339,34 @@ pub(crate) fn resolve_for_caller(vm: &Vm, raw: String) -> String {
 }
 
 fn location_set_href(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, raw);
     apply_location_navigation(vm, raw, false)
 }
 
 fn location_assign(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, raw);
     apply_location_navigation(vm, raw, false)
 }
 
 fn location_replace(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, raw);
     apply_location_navigation(vm, raw, true)
 }
 
-fn location_reload(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(crate) fn location_reload(
+    vm: &mut Vm,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let current = current_url_string(vm)?;
     if let Some(valid) = validate_script_navigation_url(&current, &current) {
         record_pending_navigation(vm, valid, true);
+        if let Some(PendingNavigation(Some(navigation))) = get_vm_data_mut(vm) {
+            navigation.reload = true;
+        }
     }
     Ok(js_undef())
 }
@@ -397,21 +419,25 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
     let current = current_url_string(vm)?;
     let next = compute_next_hash(&current, &raw);
     if next != current {
-        navigate_to_fragment(vm, next)?;
+        let replace = is_loading(vm)?;
+        navigate_to_fragment(vm, next, replace)?;
     }
     Ok(js_undef())
 }
 
 /// Move the running document to `next`, which differs from its URL only in the fragment.
 ///
-/// Scroll to the fragment and fire `hashchange`.
-pub(crate) fn navigate_to_fragment(vm: &mut Vm, next: String) -> EcmaResult<()> {
+/// Add a history entry, or change the current one when `replace` is `true`. Then scroll to the
+/// fragment and fire `popstate` and `hashchange`.
+pub(crate) fn navigate_to_fragment(vm: &mut Vm, next: String, replace: bool) -> EcmaResult<()> {
     let current = current_url_string(vm)?;
-    if !update_document_url(vm, next.clone())? {
+    let replace = replace || next == current;
+    if !crate::js::history::move_to_fragment(vm, &next, replace)? {
         return Ok(());
     }
     let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
     scroll_to_fragment(vm, doc_id, &next)?;
+    crate::js::history::fire_popstate(vm, doc_id)?;
     dispatch_hashchange(vm, doc_id, &current, &next);
     Ok(())
 }
@@ -519,7 +545,7 @@ pub(crate) fn document_set_location(
 }
 
 fn check_main_location_receiver(vm: &mut Vm, this: JsValue, prop: &str) -> EcmaResult<()> {
-    crate::js::remote_window::deny_remote_location_receiver(vm, this, prop)?;
+    crate::js::remote_location::deny_remote_location_receiver(vm, this, prop)?;
     if let Some(target_doc) = crate::js::cross_origin::is_cross_origin_location_proxy(vm, this) {
         return Err(crate::js::cross_origin::throw_cross_origin_security_error(
             vm,
@@ -870,7 +896,11 @@ mod tests {
             outcome2.pending_navigation.as_ref().map(|n| n.url.as_str()),
             Some("https://site-a.example/final?ok=1")
         );
-        assert!(outcome2.pending_navigation.is_some_and(|n| n.replace));
+        assert!(
+            outcome2
+                .pending_navigation
+                .is_some_and(|n| n.replace && !n.reload)
+        );
     }
 
     #[test]
@@ -900,7 +930,9 @@ mod tests {
                 expected
             );
             assert_eq!(
-                outcome.pending_navigation.is_some_and(|n| n.replace),
+                outcome
+                    .pending_navigation
+                    .is_some_and(|n| n.replace && n.reload),
                 expected.is_some()
             );
         }
@@ -1017,9 +1049,20 @@ mod tests {
             .expect("#f");
         assert_eq!(
             f_slot.attr("src"),
-            Some("https://site-a.example/child2"),
-            "iframe src must be updated to target URL"
+            Some("https://site-a.example/child1"),
+            "`src` keeps its value"
         );
+        let urls: Vec<&str> = outcome
+            .outbound_agent_messages
+            .iter()
+            .filter_map(|message| match message {
+                crate::engine::CrossAgentMessage::Navigate { navigation, .. } => {
+                    Some(navigation.url.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, ["https://site-a.example/child2"]);
     }
 
     #[test]

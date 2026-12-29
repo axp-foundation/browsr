@@ -187,3 +187,51 @@ pub enum NetError {
         reason: String,
     },
 }
+
+impl NetError {
+    /// Return the reason that a person sees when this error stops a page load.
+    #[must_use]
+    pub fn load_error_kind(&self) -> axp_browser_proto::LoadErrorKind {
+        use axp_browser_proto::LoadErrorKind as Kind;
+        match self {
+            Self::DnsResolution { message, .. } if message.contains("Temporary failure") => {
+                Kind::Offline
+            }
+            Self::DnsResolution { .. } => Kind::Dns,
+            Self::Http(message) if message.contains("timed out") => Kind::Timeout,
+            Self::Http(message) | Self::HstsTlsError { message, .. }
+                if message.contains("certificate") =>
+            {
+                Kind::Certificate
+            }
+            Self::ContentEncodingError { .. }
+            | Self::ResponseTooLarge { .. }
+            | Self::HttpStatus { .. } => Kind::BadAnswer,
+            _ => Kind::Unreachable,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axp_browser_proto::LoadErrorKind as Kind;
+
+    use super::*;
+
+    #[test]
+    fn each_error_has_a_reason_for_the_person() {
+        let http = |message: &str| NetError::Http(message.to_owned()).load_error_kind();
+        assert_eq!(http("request timed out"), Kind::Timeout);
+        assert_eq!(
+            http("TLS handshake failed: invalid peer certificate: Expired"),
+            Kind::Certificate
+        );
+        assert_eq!(http("connection refused"), Kind::Unreachable);
+        let dns = |message: &str| {
+            let (host, message) = ("a.test".to_owned(), message.to_owned());
+            NetError::DnsResolution { host, message }.load_error_kind()
+        };
+        assert_eq!(dns("Name or service not known"), Kind::Dns);
+        assert_eq!(dns("Temporary failure in name resolution"), Kind::Offline);
+    }
+}

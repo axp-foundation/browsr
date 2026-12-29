@@ -34,13 +34,17 @@ mod multi_process_adapter;
 mod multi_process_nav;
 mod oopif;
 mod oopif_bridge;
+mod oopif_bridge_attention;
 mod oopif_bridge_commit;
+mod oopif_bridge_input;
 mod oopif_bridge_navigate;
 mod oopif_bridge_release;
 mod oopif_bridge_resize;
 mod oopif_bridge_routing;
 mod oopif_bridge_security;
+mod oopif_bridge_tick;
 mod os_keyring;
+mod page_cursor;
 mod permissions;
 mod process_pool;
 mod profile_registry;
@@ -62,6 +66,8 @@ mod vault;
 #[cfg(target_os = "linux")]
 mod viewer;
 mod webauthn;
+mod window_context;
+mod window_message;
 
 pub use activation::{TRANSIENT_ACTIVATION_WINDOW, UserActivationState};
 pub use adapter::{
@@ -102,8 +108,9 @@ pub use commands::{
     DetachPresentationResult, DiagnosticsSummary, DownloadSummary, ExecOptions, ExposureClass,
     ExtensionSummary, FrameSummary, NavCommandResult, OPERATION_REGISTRY, OperationSpec,
     PermissionSummary, PresentationMode, ProfileSummary, PromptResolution, PromptResponseResult,
-    ReceiptsInspection, SettingUpdateResult, SettingsSnapshot, SyncPullResult, SyncPushResult,
-    SyncStatusSummary, TabCommandResult, TabFlagResult, WindowRecord, find_operation_spec,
+    ReceiptsInspection, SaveAddress, SettingUpdateResult, SettingsSnapshot, SyncPullResult,
+    SyncPushResult, SyncStatusSummary, TabCommandResult, TabFlagResult, WindowRecord,
+    find_operation_spec,
 };
 pub use compat_sidecar::{CompatSidecarAdapter, CompatSidecarConfig};
 pub use control::{
@@ -115,9 +122,9 @@ pub use crash_store::{
     CRASH_DEDUP_WINDOW_SECS, CrashStore, MAX_CRASH_REPORT_BYTES, MAX_CRASH_REPORTS, submit_report,
 };
 pub use downloads::{
-    DEFAULT_MAX_DOWNLOAD_BYTES, DownloadManager, DownloadManagerConfig, DownloadStore,
-    MAX_DOWNLOAD_HISTORY_ENTRIES, StoredDownload, allocate_unique_part_path,
-    apply_best_effort_quarantine, resolve_default_download_dir,
+    DEFAULT_MAX_DOWNLOAD_BYTES, DownloadManager, DownloadManagerConfig, DownloadRequest,
+    DownloadStore, MAX_DOWNLOAD_HISTORY_ENTRIES, PendingDownload, StoredDownload,
+    allocate_unique_part_path, apply_best_effort_quarantine, resolve_default_download_dir,
 };
 pub use error::HostError;
 pub use frame_tree::{FrameEntry, FrameTree, RectF32};
@@ -153,6 +160,8 @@ pub use oopif_bridge_security::{
     MAX_QUEUED_MESSAGES_PER_PROCESS,
 };
 pub use os_keyring::{FallbackVaultKeyring, KeyringBackend, KeyringManager, OsKeyringBackend};
+#[cfg(target_os = "linux")]
+pub use page_cursor::cursor_kind;
 pub use permissions::{AgentGrantBroker, SitePermissionBroker, StoredPermission};
 pub use process_pool::{
     BfCacheEntry, CoopCoepGroup, MAX_PROCESS_SLOTS, ProcessSlotId, ProcessSwapOutcome,
@@ -209,9 +218,9 @@ pub use updater_extract::{
 };
 pub use validity::{MAX_VALIDITY_NODES, NO_PARENT, NodeValidityTable, ValidityEntry};
 pub use vault::{CredentialVault, VaultSecret, derive_key_pbkdf2};
-#[cfg(target_os = "linux")]
 pub use viewer::{
     TakeoverSnapshot, ViewerBridge, attach_and_takeover, dispatch_viewer_input, publish_live_frame,
-    release_to_agent, translate_viewer_input,
+    release_to_agent, translate_viewer_input, wire_edit_command,
 };
 pub use webauthn::{ValidatedWebAuthnRequest, WebAuthnBroker, WebAuthnRequest};
+pub use window_message::WindowMessage;

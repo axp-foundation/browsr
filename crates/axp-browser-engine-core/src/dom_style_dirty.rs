@@ -73,6 +73,12 @@ impl DomInstanceId {
     }
 }
 
+impl Drop for DomInstanceId {
+    fn drop(&mut self) {
+        crate::css::forget_animations(self.0);
+    }
+}
+
 impl Clone for DomInstanceId {
     fn clone(&self) -> Self {
         Self::next()
@@ -94,6 +100,12 @@ pub(crate) struct StyleDirtyLog {
     paint_self: FxHashSet<u32>,
     paint_child_list: FxHashMap<u32, ChildListDirty>,
     paint_full: bool,
+    /// Entries of `script_self` whose attributes stay the same.
+    script_animated: FxHashSet<u32>,
+    /// Entries of `paint_self` whose attributes stay the same.
+    paint_animated: FxHashSet<u32>,
+    /// Animated entries of the set that a consumer took last.
+    taken_animated: FxHashSet<u32>,
 }
 
 impl Default for StyleDirtyLog {
@@ -114,6 +126,9 @@ impl StyleDirtyLog {
             paint_self: FxHashSet::default(),
             paint_child_list: FxHashMap::default(),
             paint_full: true,
+            script_animated: FxHashSet::default(),
+            paint_animated: FxHashSet::default(),
+            taken_animated: FxHashSet::default(),
         }
     }
 
@@ -125,10 +140,33 @@ impl StyleDirtyLog {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full {
             self.script_self.insert(slot);
+            self.script_animated.remove(&slot);
         }
         if !self.paint_full {
             self.paint_self.insert(slot);
+            self.paint_animated.remove(&slot);
         }
+    }
+
+    /// Record that an animation moved. No selector can match `slot` in another way after that.
+    pub(crate) fn mark_animated(&mut self, slot: u32) {
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full && self.script_self.insert(slot) {
+            self.script_animated.insert(slot);
+        }
+        if !self.paint_full && self.paint_self.insert(slot) {
+            self.paint_animated.insert(slot);
+        }
+    }
+
+    /// Return `true` when `slot` changed after the last painted styles.
+    pub(crate) fn is_newer_than_paint(&self, slot: u32) -> bool {
+        self.paint_self.contains(&slot)
+    }
+
+    /// Return `true` when the set that a consumer took last has `slot` only for an animation.
+    pub(crate) fn is_only_animated(&self, slot: u32) -> bool {
+        self.taken_animated.contains(&slot)
     }
 
     pub(crate) fn mark_child_list_dirty(&mut self, slot: u32) {
@@ -204,6 +242,7 @@ impl StyleDirtyLog {
     }
 
     pub(crate) fn take_paint(&mut self) -> (bool, Vec<u32>) {
+        self.taken_animated = std::mem::take(&mut self.paint_animated);
         let (full, self_roots, child_list_roots) = take_consumer_detailed(
             &mut self.paint_full,
             &mut self.paint_self,
@@ -225,6 +264,7 @@ impl StyleDirtyLog {
     }
 
     pub(crate) fn take_script_detailed(&mut self) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+        self.taken_animated = std::mem::take(&mut self.script_animated);
         take_consumer_detailed(
             &mut self.script_full,
             &mut self.script_self,
@@ -329,6 +369,24 @@ impl SlabDom {
         if self.is_connected(slot_index) {
             self.style_dirty.mark_dirty(slot_index);
         }
+    }
+
+    /// Record that an animation gives connected `slot_index` another style.
+    pub(crate) fn mark_animated(&mut self, slot_index: u32) {
+        if self.is_connected(slot_index) {
+            self.bump_mutation_epoch();
+            self.style_dirty.mark_animated(slot_index);
+        }
+    }
+
+    /// Return `true` when the element at `slot` changed after the last painted styles.
+    pub(crate) fn is_newer_than_paint(&self, slot: u32) -> bool {
+        self.style_dirty.is_newer_than_paint(slot)
+    }
+
+    /// Return `true` when the last taken set has `slot_index` only for an animation.
+    pub(crate) fn is_only_animated(&self, slot_index: u32) -> bool {
+        self.style_dirty.is_only_animated(slot_index)
     }
 
     /// Record that connected `slot_index`'s child list changed without mutating its own style.

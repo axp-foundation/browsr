@@ -11,9 +11,8 @@ use crate::js::ecmar_rt::{
     throw_dom_exception,
 };
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
-use crate::js::observer::{has_active_attribute_observer, record_attribute_mutation};
-use crate::js::web_apis::arg_str_cow;
+use crate::js::iframe::read_doc_dom;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::class_list::{
     TokenListHandle, check_and_set_token_attr_pub, push_joined_token, read_token_list_attr,
@@ -125,6 +124,7 @@ pub(super) fn class_list_add_single(
     let handle = tl.element;
     let attr = tl.attr;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     if let Err((name, msg)) = validate_class_token_err(token_str, max_bytes) {
@@ -135,7 +135,7 @@ pub(super) fn class_list_add_single(
             throw_dom_exception(vm, name, msg)
         });
     }
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err(dom_exception(
                 "HierarchyRequestError",
@@ -147,6 +147,7 @@ pub(super) fn class_list_add_single(
         };
         let raw = node.attr(attr).unwrap_or("");
         if raw.split_ascii_whitespace().any(|t| t == token_str) {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let out = append_token_fast(raw, token_str);
@@ -160,9 +161,8 @@ pub(super) fn class_list_add_single(
         Ok(true)
     })?;
     drop(token);
-    if outcome? && has_active_attribute_observer(vm) {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
+    outcome?;
     Ok(js_undef())
 }
 
@@ -175,6 +175,7 @@ pub(super) fn class_list_remove_single(
     let handle = tl.element;
     let attr = tl.attr;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     if let Err((name, msg)) = validate_class_token_err(token_str, max_bytes) {
@@ -185,7 +186,7 @@ pub(super) fn class_list_remove_single(
             throw_dom_exception(vm, name, msg)
         });
     }
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err(dom_exception(
                 "HierarchyRequestError",
@@ -197,6 +198,7 @@ pub(super) fn class_list_remove_single(
         };
         let raw = node.attr(attr).unwrap_or("");
         if !raw.split_ascii_whitespace().any(|t| t == token_str) {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let mut out = String::with_capacity(raw.len());
@@ -212,9 +214,8 @@ pub(super) fn class_list_remove_single(
         Ok(true)
     })?;
     drop(token);
-    if outcome? && has_active_attribute_observer(vm) {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
+    outcome?;
     Ok(js_undef())
 }
 
@@ -227,6 +228,7 @@ pub(super) fn class_list_toggle(
     let handle = tl.element;
     let attr = tl.attr;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     if let Err((name, msg)) = validate_class_token_err(token_str, max_bytes) {
@@ -243,7 +245,7 @@ pub(super) fn class_list_toggle(
         Some(arg_bool(vm, args, 1))
     };
 
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = read_doc_dom(vm, handle.doc_id, |state| {
         if handle.slot == state.dom.document_slot() {
             return Err(dom_exception(
                 "HierarchyRequestError",
@@ -282,10 +284,8 @@ pub(super) fn class_list_toggle(
         Ok((should_add, true))
     })?;
     drop(token);
-    let (present, changed) = outcome?;
-    if changed && has_active_attribute_observer(vm) {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    crate::js::mutation_observer::report_changes(vm, handle.doc_id);
+    let (present, _) = outcome?;
     Ok(js_bool(present))
 }
 
@@ -318,6 +318,7 @@ pub(super) fn token_list_supports(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let tl = crate::js::class_list::require_token_list_handle_pub(vm, this)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let supported: Option<&[&str]> = match tl.attr {
         "rel" => Some(&[

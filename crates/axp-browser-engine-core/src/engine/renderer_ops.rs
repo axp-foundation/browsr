@@ -93,14 +93,7 @@ impl CoreRenderer {
             }
             let dirty = frame.styles_dirty || frame.layout_dirty || frame.layout_partial;
             if frame.styles_dirty {
-                let interaction = frame.interaction_state();
-                frame.styles = crate::css::compute_styles_with_state(
-                    &frame.dom,
-                    &frame.media_env(),
-                    &frame.cosmetic_selectors,
-                    &interaction,
-                );
-                frame.styles_dirty = false;
+                frame.recompute_styles();
             }
             dirty
         };
@@ -257,22 +250,25 @@ impl CoreRenderer {
         max_width: u32,
         max_height: u32,
     ) -> Result<RendererToHost, CoreEngineError> {
-        self.capture_page(frame_id, max_width, max_height, false)
+        self.capture_page(frame_id, max_width, max_height, false, true)
     }
 
-    /// Paint `frame_id`. With `redact`, sensitive content is never painted.
+    /// Paint `frame_id`. With `redact`, sensitive content is never painted. With `has_holes`, the
+    /// places of iframes of other processes are transparent.
     pub(super) fn capture_page(
         &mut self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
         redact: bool,
+        has_holes: bool,
     ) -> Result<RendererToHost, CoreEngineError> {
-        self.refresh_frame_layout_with_resources(frame_id)?;
+        let page_id = self.page_with_document(frame_id);
+        self.refresh_frame_layout_with_resources(page_id)?;
         let frame = self
             .frames
-            .get(&frame_id)
-            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+            .get(&page_id)
+            .ok_or(CoreEngineError::UnknownFrame(page_id))?;
         let doc_font_style = primary_document_font_style(&frame.dom);
         let resolve_font = |fam: Option<&str>, weight: u16, italic: bool, text: Option<&str>| {
             let effective_fam = fam.or(doc_font_style.family.as_deref());
@@ -293,16 +289,44 @@ impl CoreRenderer {
             video_frames: Some(&frame.media.pictures),
             canvas_frames: Some(&frame.canvas_frames),
             focused_slot: frame.focused_slot.map(|(s, _)| s),
+            hides_caret: frame.frame_tree.focused_window().is_none() || frame.is_caret_off(),
             selection_bg: None,
+            scroll_bars: (!redact).then(|| frame.buttons.scroll_bars.shown_in(None)),
+            embedded: None,
+            is_transparent: false,
         };
+        if page_id != frame_id
+            && let Some(child) = super::child_frames::child_by_frame(frame, frame_id)
+        {
+            let size = (max_width, max_height);
+            return super::iframe_paint::capture_child_document(
+                frame,
+                &child,
+                size,
+                redact,
+                &paint_ctx,
+                resolve_font,
+            );
+        }
         super::iframe_paint::capture_frame_with_iframes(
             frame,
-            max_width,
-            max_height,
+            (max_width, max_height),
             redact,
+            has_holes,
             &paint_ctx,
             resolve_font,
         )
+    }
+
+    /// Return the page that has the document `frame_id`: its own, or that of an iframe.
+    pub(super) fn page_with_document(&self, frame_id: u64) -> u64 {
+        if self.frames.contains_key(&frame_id) {
+            return frame_id;
+        }
+        self.frames
+            .iter()
+            .find(|(_, page)| super::child_frames::child_by_frame(page, frame_id).is_some())
+            .map_or(frame_id, |(&id, _)| id)
     }
 
     pub(super) fn handle_subresource_headers(
@@ -380,25 +404,20 @@ impl CoreRenderer {
             let fid_opt =
                 super::frame_state::target_frame_id(&completed.headers, self.last_active_frame_id);
             let (writes, child_writes) = self.ingest_completed_subresource(completed);
-            let (xproc, ops) = fid_opt
+            // Messages to other processes wait for the next tick, which the host always routes.
+            let ops = fid_opt
                 .and_then(|fid| self.frames.get_mut(&fid))
-                .map(|f| {
-                    let x = std::mem::take(&mut f.pending_cross_process_messages);
-                    let o = std::mem::take(&mut f.pending_idb_ops);
-                    (x, o)
-                })
+                .map(|frame| std::mem::take(&mut frame.pending_idb_ops))
                 .unwrap_or_default();
             if let RendererToHost::SubresourceAck {
                 local_storage_writes,
                 child_storage_writes,
-                outbound_cross_process_messages,
                 idb_ops,
                 ..
             } = &mut reply
             {
                 *local_storage_writes = writes;
                 *child_storage_writes = child_writes;
-                *outbound_cross_process_messages = xproc;
                 *idb_ops = ops;
             }
         }

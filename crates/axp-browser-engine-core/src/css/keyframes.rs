@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use cssparser::{ParseError, Parser, Token};
 
+use super::animation_layers::AnimationLists;
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;
 use super::flex_grid::split_top_level_whitespace;
@@ -85,6 +86,8 @@ pub struct AnimationSpec {
     pub direction: AnimationDirection,
     /// Running or paused state.
     pub play_state: AnimationPlayState,
+    /// Second and later animations of the element.
+    pub more: AnimationLists,
 }
 
 impl AnimationSpec {
@@ -114,6 +117,7 @@ impl AnimationSpec {
         self.iteration_count.hash_into(h);
         self.direction.hash_into(h);
         self.play_state.hash_into(h);
+        self.more.hash_into(h);
     }
     /// Compare two animation specs using float bit equality.
     #[must_use]
@@ -126,6 +130,7 @@ impl AnimationSpec {
             && self.iteration_count.eq_bits(&other.iteration_count)
             && self.direction.eq_bits(&other.direction)
             && self.play_state.eq_bits(&other.play_state)
+            && self.more == other.more
     }
 }
 
@@ -348,75 +353,85 @@ pub(super) fn apply_animation_declaration(
     prop: &str,
     raw: &str,
 ) -> bool {
-    let first = split_top_level_commas(raw)
-        .into_iter()
-        .next()
-        .unwrap_or(raw);
-    match prop {
-        "animation" => style.animation = parse_animation_shorthand(raw).map(Box::new),
+    if prop == "animation" {
+        style.animation = parse_animation_shorthand(raw).map(Box::new);
+        return true;
+    }
+    let mut spec = style.animation.take().unwrap_or_default();
+    let changed = match prop {
         "animation-name" => {
-            let u = unquote_ident(first);
-            style.animation.get_or_insert_with(Default::default).name =
-                (!u.is_empty() && !u.eq_ignore_ascii_case("none")).then(|| u.to_owned());
+            let parsed = split_list(raw, |item| {
+                let name = unquote_ident(item);
+                Some(
+                    (!name.is_empty() && !name.eq_ignore_ascii_case("none"))
+                        .then(|| name.to_owned()),
+                )
+            });
+            store_list(parsed, &mut spec.name, &mut spec.more.names)
         }
         "animation-duration" => {
-            if let Some(ms) = parse_time_ms(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .duration_ms = ms.max(0.0);
-            }
+            let parsed = split_list(raw, |item| parse_time_ms(item).map(|ms| ms.max(0.0)));
+            store_list(parsed, &mut spec.duration_ms, &mut spec.more.durations_ms)
         }
         "animation-delay" => {
-            if let Some(ms) = parse_time_ms(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .delay_ms = ms;
-            }
+            let parsed = split_list(raw, parse_time_ms);
+            store_list(parsed, &mut spec.delay_ms, &mut spec.more.delays_ms)
         }
         "animation-fill-mode" => {
-            if let Some(mode) = AnimationFillMode::parse(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .fill_mode = mode;
-            }
+            let parsed = split_list(raw, AnimationFillMode::parse);
+            store_list(parsed, &mut spec.fill_mode, &mut spec.more.fill_modes)
         }
         "animation-timing-function" => {
-            if let Some(tf) = TimingFunction::parse(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .timing_function = tf;
-            }
+            let parsed = split_list(raw, TimingFunction::parse);
+            store_list(
+                parsed,
+                &mut spec.timing_function,
+                &mut spec.more.timing_functions,
+            )
         }
         "animation-iteration-count" => {
-            if let Some(ic) = AnimationIterationCount::parse(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .iteration_count = ic;
-            }
+            let parsed = split_list(raw, AnimationIterationCount::parse);
+            store_list(
+                parsed,
+                &mut spec.iteration_count,
+                &mut spec.more.iteration_counts,
+            )
         }
         "animation-direction" => {
-            if let Some(dir) = AnimationDirection::parse(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .direction = dir;
-            }
+            let parsed = split_list(raw, AnimationDirection::parse);
+            store_list(parsed, &mut spec.direction, &mut spec.more.directions)
         }
         "animation-play-state" => {
-            if let Some(ps) = AnimationPlayState::parse(first) {
-                style
-                    .animation
-                    .get_or_insert_with(Default::default)
-                    .play_state = ps;
-            }
+            let parsed = split_list(raw, AnimationPlayState::parse);
+            store_list(parsed, &mut spec.play_state, &mut spec.more.play_states)
         }
-        _ => return false,
+        _ => {
+            style.animation = Some(spec).filter(|s| **s != AnimationSpec::default());
+            return false;
+        }
+    };
+    if changed || *spec != AnimationSpec::default() {
+        style.animation = Some(spec);
     }
+    true
+}
+
+/// Parse each item of a comma list. Returns nothing when the first item is not valid.
+fn split_list<T>(raw: &str, parse: impl Fn(&str) -> Option<T>) -> Vec<T> {
+    split_top_level_commas(raw)
+        .into_iter()
+        .map_while(|item| parse(item.trim()))
+        .collect()
+}
+
+/// Store the items of a list. Returns `false` and changes nothing when `items` is empty.
+fn store_list<T>(items: Vec<T>, first: &mut T, rest: &mut Vec<T>) -> bool {
+    let mut items = items.into_iter();
+    let Some(item) = items.next() else {
+        return false;
+    };
+    *first = item;
+    *rest = items.collect();
     true
 }
 
@@ -476,10 +491,18 @@ fn parse_animation_shorthand(raw: &str) -> Option<AnimationSpec> {
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return None;
     }
-    let first_item = split_top_level_commas(trimmed).into_iter().next()?;
+    let layers = split_top_level_commas(trimmed)
+        .into_iter()
+        .map_while(parse_animation_layer)
+        .collect();
+    AnimationSpec::from_layers(layers)
+}
+
+/// Parse one item of an `animation` shorthand.
+fn parse_animation_layer(item: &str) -> Option<AnimationSpec> {
     let (mut spec, mut slots, mut times) =
         (AnimationSpec::default(), AnimationSlots::default(), 0u8);
-    for token in split_top_level_whitespace(first_item) {
+    for token in split_top_level_whitespace(item) {
         let lower = token.to_ascii_lowercase();
         if let Some(ms) = parse_time_ms(&lower) {
             if times == 0 {
@@ -501,7 +524,8 @@ fn parse_animation_shorthand(raw: &str) -> Option<AnimationSpec> {
             }
         }
     }
-    (spec.name.is_some() || slots.any() || times > 0).then_some(spec)
+    let is_none = item.trim().eq_ignore_ascii_case("none");
+    (spec.name.is_some() || slots.any() || times > 0 || is_none).then_some(spec)
 }
 
 pub(super) fn parse_time_ms(value: &str) -> Option<f32> {

@@ -89,6 +89,8 @@ pub enum WireCrossProcessMessage {
         /// Updated viewport height in CSS pixels.
         height: u32,
     },
+    /// Request or report about a window in another tab.
+    Window(crate::WireWindowMessage),
 }
 
 /// Layout-resolved screen rectangle for an out-of-process child `<iframe>`.

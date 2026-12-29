@@ -28,6 +28,8 @@ pub(super) fn append_pending_fetch_hints(
             request_origin: pf.request_origin.clone(),
             iframe_slot: None,
             iframe_size: None,
+            referrer: pf.referrer.clone(),
+            blocks_files: false,
         });
     }
 }

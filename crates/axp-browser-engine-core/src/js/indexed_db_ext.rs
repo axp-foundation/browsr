@@ -366,9 +366,9 @@ fn kr_bound(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue
 }
 
 fn kr_includes(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let key = arg_str(vm, args, 0);
     let data = get_this_data::<KeyRangeData>(vm, this)
         .ok_or_else(|| type_error("invalid IDBKeyRange receiver"))?;
-    let key = arg_str(vm, args, 0);
     Ok(js_bool(data.includes_key(&key)))
 }
 

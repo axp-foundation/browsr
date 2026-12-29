@@ -141,9 +141,9 @@ pub(super) fn finalize_nested_agent_iframe(
         .and_then(|a| a.docs.get(&parent_frame_id))
     {
         let vp_size = super::iframe_paint::iframe_attr_viewport_size(&parent_meta.dom, iframe_slot);
-        let policy = crate::js::dom_bridge_doc::extract_meta_referrer_policy(&parent_meta.dom);
-        let referrer =
-            crate::js::dom_bridge_doc::apply_referrer_policy(policy, &parent_meta.url, iframe_url);
+        let policy = crate::js::referrer::meta_referrer_policy(&parent_meta.dom).unwrap_or("");
+        let referrer = axp_browser_proto::referrer_for(policy, &parent_meta.url, iframe_url)
+            .unwrap_or_default();
         frame.frame_tree.set_viewport_size(child_frame_id, vp_size);
         frame.frame_tree.set_referrer(child_frame_id, &referrer);
     }
@@ -231,6 +231,7 @@ fn finalize_same_origin_grandchild(
             generation,
             loaded: true,
             refetch: false,
+            keeps_document: false,
             scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin: false,

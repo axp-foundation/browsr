@@ -55,6 +55,16 @@ pub(crate) fn parse_iframe_sandbox_flags(sandbox_attr: Option<&str>) -> (bool, b
     (!allow_same_origin, allow_scripts)
 }
 
+/// Return whether the `sandbox` attribute of an `<iframe>` keeps the frame from saving files.
+#[must_use]
+pub(crate) fn sandbox_blocks_files(sandbox_attr: Option<&str>) -> bool {
+    sandbox_attr.is_some_and(|flags| {
+        !flags
+            .split_ascii_whitespace()
+            .any(|flag| flag.eq_ignore_ascii_case("allow-downloads"))
+    })
+}
+
 /// Resolve a JS `Document` (`DocumentHandle`) to the live document-root [`ElementHandle`].
 #[must_use]
 pub(crate) fn document_element_handle(vm: &Vm, this: JsValue) -> Option<ElementHandle> {
@@ -93,19 +103,71 @@ pub(crate) fn with_target_dom<R>(
 }
 
 /// Execute `f` mutably against `doc_id`'s [`SlabDom`] without swapping `state.active_doc`.
+///
+/// `f` can change the DOM. The observers hear of it in the next microtask.
 pub(crate) fn with_target_dom_mut<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&mut SlabDom, &mut bool, &JsLimits, bool) -> R,
+) -> EcmaResult<R> {
+    let out = edit_target_dom(vm, doc_id, f)?;
+    crate::js::mutation_observer::report_changes(vm, doc_id);
+    Ok(out)
+}
+
+/// Execute `f` as [`with_target_dom_mut`] does, while the caller still reads script values.
+///
+/// The caller must call `mutation_observer::report_changes` after it.
+pub(crate) fn edit_target_dom<R>(
     vm: &Vm,
     doc_id: Option<u32>,
     f: impl FnOnce(&mut SlabDom, &mut bool, &JsLimits, bool) -> R,
 ) -> EcmaResult<R> {
     with_bridge(vm, |state| match state.target_dom_mut_parts(doc_id) {
-        Some((dom, mutated, limits, has_frames)) => f(dom, mutated, limits, has_frames),
+        Some((dom, mutated, limits, has_frames)) => {
+            dom.begin_change_group();
+            f(dom, mutated, limits, has_frames)
+        }
         None => f(&mut SlabDom::default(), &mut false, &state.limits, false),
     })
 }
 
 /// Execute `f` with `doc_id`'s [`SlabDom`] temporarily swapped into `state.dom`.
+///
+/// `f` can change the DOM. The observers hear of it in the next microtask.
 pub(crate) fn with_doc_dom<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&mut DomBridgeState) -> R,
+) -> EcmaResult<R> {
+    change_doc_dom(vm, doc_id, |_, state| f(state))
+}
+
+/// Execute `f` as [`with_doc_dom`] does. `f` can read script values too.
+pub(crate) fn change_doc_dom<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&Vm, &mut DomBridgeState) -> R,
+) -> EcmaResult<R> {
+    let shared = &*vm;
+    let (out, has_changes, has_reactions) = read_doc_dom(shared, doc_id, |state| {
+        let out = f(shared, state);
+        let has_changes = state.dom.has_new_changes();
+        (out, has_changes, state.dom.has_reactions())
+    })?;
+    if has_changes {
+        crate::js::mutation_observer::queue_delivery(vm);
+    }
+    if has_reactions {
+        crate::js::dom_constructors::note_reactions(vm, doc_id);
+    }
+    Ok(out)
+}
+
+/// Execute `f`, which only reads the DOM of `doc_id`.
+///
+/// When `f` changes the DOM, the caller must call `mutation_observer::report_changes` after it.
+pub(crate) fn read_doc_dom<R>(
     vm: &Vm,
     doc_id: Option<u32>,
     f: impl FnOnce(&mut DomBridgeState) -> R,
@@ -118,6 +180,7 @@ pub(crate) fn with_doc_dom<R>(
             return with_empty_dom(state, f);
         }
         let prev = swap_active_doc(state, doc_id);
+        state.dom.begin_change_group();
         let out = f(state);
         let _ = swap_active_doc(state, prev);
         out
@@ -423,7 +486,7 @@ pub(crate) fn element_get_content_window(
 
 /// Return `true` when the node is in the tree of its document. Only then a frame has a window.
 fn is_connected(vm: &Vm, handle: &ElementHandle) -> EcmaResult<bool> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         crate::js::dom_index::is_connected_to_document(&state.dom, handle.slot)
     })
 }
@@ -593,19 +656,16 @@ pub(crate) fn element_set_iframe_srcdoc(
     Ok(JsValue::undefined())
 }
 
-/// Update a child `<iframe>`'s `src` attribute and reset its document for navigation.
+/// Load `valid_url` in a child `<iframe>`, as `location = url` does. Its `src` attribute stays.
 pub(crate) fn navigate_child_iframe(vm: &mut Vm, this: JsValue, valid_url: &str) -> EcmaResult<()> {
     let Some(h) = get_this_data::<ChildWindowHandle>(vm, this).copied() else {
         return Ok(());
     };
-    let _ = with_target_dom_mut(vm, h.parent_doc_id, |dom, mutated, _, _| {
-        if let Some(n) = dom.get_mut(h.iframe_slot)
-            && n.generation == h.generation
-        {
-            n.set_attr("src", valid_url.to_owned());
-            *mutated = true;
-        }
-    });
-    reset_iframe_for_src(vm, h.doc_id, h.generation, valid_url)?;
-    Ok(())
+    let caller = crate::js::realm_document::with_caller_bridge(vm, |st| st.active_doc)?;
+    crate::js::activation::navigate_iframe_to(
+        vm,
+        caller,
+        (h.parent_doc_id, h.iframe_slot, h.generation),
+        valid_url.to_owned(),
+    )
 }

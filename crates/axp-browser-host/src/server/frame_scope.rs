@@ -166,6 +166,7 @@ mod tests {
                 origin_id: 1,
                 document_epoch: 1,
                 url: url.to_owned(),
+                posted: false,
             })
         }
         async fn navigate(
@@ -615,6 +616,7 @@ mod tests {
                 origin_id: 1,
                 document_epoch: 1,
                 url: url.to_owned(),
+                posted: false,
             })
         }
         async fn navigate(
@@ -805,6 +807,7 @@ mod tests {
                 origin_id: 1,
                 document_epoch: 1,
                 url: url.to_owned(),
+                posted: false,
             })
         }
         async fn navigate(

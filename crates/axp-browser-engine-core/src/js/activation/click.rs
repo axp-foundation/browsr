@@ -1,26 +1,114 @@
 //! Default actions of a click and of the Enter and Space keys.
 
-use ecmar::{EcmaResult, JsValue, Vm};
+use axp_browser_ipc::WireModifiers;
+use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use super::frame_nav::{base_url, first_base_attr, navigate_target, scripts_allowed};
+use super::frame_nav::{
+    base_url, first_base_attr, navigate_new_tab, navigate_target, scripts_allowed,
+};
+use super::gesture::{key_click_event, script_click_event};
+use super::save_link::{obeys_download_attribute, save_link};
 use super::submit::{form_entry_owner, is_disabled, is_submit_button, submit_form};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
+use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::make_toggle_event;
-use crate::js::ecmar_rt::js_undef;
+use crate::js::ecmar_rt::{get_prop, js_undef};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::events::{
-    dispatch_event_with_key, dispatch_event_with_options, element_dispatch_event,
+    dispatch_event_args_on_handle, dispatch_event_with_key, dispatch_event_with_options,
+    element_dispatch_event,
 };
 use crate::js::focus_forms::{
-    collect_listed_form_controls, commit_user_edit, dispatch_invoker_command, form_reset,
-    radio_group, set_checkedness,
+    collect_listed_form_controls, commit_user_edit, form_reset, radio_group, set_checkedness,
 };
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::location::{
     compute_next_href, is_hash_only_change, navigate_to_fragment, validate_script_navigation_url,
 };
+use crate::js::top_layer::{press_popover_button, run_invoker_command};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
+
+/// Where the document of a link loads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LinkPlace {
+    /// The frame that the link names.
+    #[default]
+    Frame,
+    /// New tab in front.
+    NewTab,
+    /// New tab behind the page.
+    BackgroundTab,
+    /// File that the browser saves.
+    Download,
+}
+
+impl LinkPlace {
+    /// Return whether the new tab opens behind the page. `None` means that there is no new tab.
+    pub(crate) const fn new_tab(self) -> Option<bool> {
+        match self {
+            Self::Frame | Self::Download => None,
+            Self::NewTab => Some(false),
+            Self::BackgroundTab => Some(true),
+        }
+    }
+}
+
+/// Return where the mouse button and the modifier keys of `event` send a link.
+pub(crate) fn link_place(vm: &mut Vm, event: Handle) -> EcmaResult<LinkPlace> {
+    let button = get_prop(vm, event, "button")?;
+    let button = vm.to_number(button);
+    let mut is_set = |name: &str| -> EcmaResult<bool> {
+        let value = get_prop(vm, event, name)?;
+        Ok(vm.is_truthy(value))
+    };
+    let command = if cfg!(target_os = "macos") {
+        "metaKey"
+    } else {
+        "ctrlKey"
+    };
+    let (is_command, is_shift) = (is_set(command)?, is_set("shiftKey")?);
+    if button > 1.0 {
+        return Ok(LinkPlace::Frame);
+    }
+    let is_middle = button == 1.0;
+    if is_set("altKey")? && !is_command && !is_shift && !is_middle {
+        return Ok(LinkPlace::Download);
+    }
+    Ok(match (is_command || is_middle, is_shift) {
+        (true, false) => LinkPlace::BackgroundTab,
+        // A window of its own would hide the page, so the tab comes to the front.
+        (true, true) | (false, true) => LinkPlace::NewTab,
+        (false, false) => LinkPlace::Frame,
+    })
+}
+
+/// Follow the link around `target` in a new tab. Do nothing without a link.
+pub(crate) fn follow_link_in_tab(
+    vm: &mut Vm,
+    target: &ElementHandle,
+    place: LinkPlace,
+) -> EcmaResult<()> {
+    let link = with_doc_dom(vm, target.doc_id, |st| {
+        let (slot, generation) = link_around(&st.dom, target.slot)?;
+        Some(ElementHandle {
+            slot,
+            generation,
+            doc_id: target.doc_id,
+        })
+    })?;
+    match link {
+        Some(link) => follow_link(vm, &link, place),
+        None => Ok(()),
+    }
+}
+
+/// Return the link that a click on `slot` follows.
+pub(crate) fn link_around(dom: &SlabDom, slot: u32) -> Option<(u32, u32)> {
+    find_action(dom, slot)
+        .filter(|(.., action)| *action == Action::Link)
+        .map(|(slot, generation, _)| (slot, generation))
+}
 
 /// What a click on an element does when no listener cancels it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,17 +178,13 @@ fn find_action(dom: &SlabDom, slot: u32) -> Option<(u32, u32, Action)> {
 }
 
 /// Return whether `event_type` on `slot` does something without any page script.
-pub(crate) fn has_default_action(
-    dom: &SlabDom,
-    slot: u32,
-    event_type: &str,
-    key: Option<&str>,
-) -> bool {
-    match event_type {
-        "click" => find_action(dom, slot).is_some(),
-        "keydown" => key_action(dom, slot, key).is_some(),
-        _ => false,
-    }
+pub(crate) fn has_default_action(dom: &SlabDom, slot: u32, event_type: &str) -> bool {
+    event_type == "click" && find_action(dom, slot).is_some()
+}
+
+/// Return whether pressing `key` on `slot` does something without any page script.
+pub(crate) fn has_key_action(dom: &SlabDom, slot: u32, key: &str) -> bool {
+    key_action(dom, slot, key).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +193,7 @@ enum KeyAction {
     ImplicitSubmit,
 }
 
-fn key_action(dom: &SlabDom, slot: u32, key: Option<&str>) -> Option<KeyAction> {
-    let key = key?;
+fn key_action(dom: &SlabDom, slot: u32, key: &str) -> Option<KeyAction> {
     let node = dom.get(slot)?;
     if is_disabled(dom, slot) {
         return None;
@@ -138,36 +221,50 @@ pub(crate) fn dispatch_user_event(
     key: Option<&str>,
 ) -> EcmaResult<bool> {
     if event_type == "click" {
+        let place = LinkPlace::default();
         let disabled = with_doc_dom(vm, handle.doc_id, |st| is_disabled(&st.dom, handle.slot))?;
         if disabled {
             return Ok(false);
         }
         let target = handle.clone();
-        return click_with_event(vm, &handle, |vm| {
+        return click_with_event(vm, &handle, place, |vm| {
             dispatch_event_with_key(target, "click", bubbles, cancelable, key, vm)
         });
     }
-    let prevented =
-        dispatch_event_with_key(handle.clone(), event_type, bubbles, cancelable, key, vm)?;
-    if prevented || event_type != "keydown" {
-        return Ok(prevented);
-    }
+    dispatch_event_with_key(handle, event_type, bubbles, cancelable, key, vm)
+}
+
+/// Run what pressing `key` on `handle` does when no listener cancels it.
+pub(super) fn run_key_action(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    key: &str,
+    modifiers: WireModifiers,
+) -> EcmaResult<()> {
     match with_doc_dom(vm, handle.doc_id, |st| {
         key_action(&st.dom, handle.slot, key)
     })? {
-        Some(KeyAction::Click) => {
-            click_element(vm, &handle)?;
+        Some(KeyAction::Click) if modifiers == WireModifiers::default() => {
+            click_element(vm, handle).map(|_| ())
         }
-        Some(KeyAction::ImplicitSubmit) => implicit_submit(vm, &handle)?,
-        None => {}
+        // The keys of the click choose where a link opens.
+        Some(KeyAction::Click) => {
+            let event = JsValue::from_handle(key_click_event(vm, modifiers)?);
+            dispatch_event_args_on_handle(vm, handle.clone(), &[event]).map(|_| ())
+        }
+        Some(KeyAction::ImplicitSubmit) => implicit_submit(vm, handle),
+        None => Ok(()),
     }
-    Ok(false)
 }
 
 /// Implementation of `element.click()`.
 pub(crate) fn element_click(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    click_element(vm, &handle)?;
+    if with_doc_dom(vm, handle.doc_id, |st| is_disabled(&st.dom, handle.slot))? {
+        return Ok(js_undef());
+    }
+    let event = script_click_event(vm)?;
+    dispatch_event_args_on_handle(vm, handle, &[JsValue::from_handle(event)])?;
     Ok(js_undef())
 }
 
@@ -182,6 +279,7 @@ pub(crate) fn click_element(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<b
 pub(crate) fn click_with_event(
     vm: &mut Vm,
     target: &ElementHandle,
+    place: LinkPlace,
     dispatch: impl FnOnce(&mut Vm) -> EcmaResult<bool>,
 ) -> EcmaResult<bool> {
     let found = with_doc_dom(vm, target.doc_id, |st| {
@@ -217,7 +315,10 @@ pub(crate) fn click_with_event(
             .is_some()
     })?;
     if alive {
-        run_action(vm, &element, target, action, !previous.is_empty())?;
+        match action {
+            Action::Link => follow_link(vm, &element, place)?,
+            _ => run_action(vm, &element, target, action, place, !previous.is_empty())?,
+        }
     }
     Ok(false)
 }
@@ -276,11 +377,12 @@ fn run_action(
     element: &ElementHandle,
     target: &ElementHandle,
     action: Action,
+    place: LinkPlace,
     checked_changed: bool,
 ) -> EcmaResult<()> {
     match action {
-        Action::Link => follow_link(vm, element),
-        Action::Button => press_button(vm, element),
+        Action::Link => follow_link(vm, element, place),
+        Action::Button => press_button(vm, element, place),
         Action::Checkbox | Action::Radio => {
             let connected =
                 with_doc_dom(vm, element.doc_id, |st| st.dom.is_connected(element.slot))?;
@@ -310,7 +412,7 @@ fn labeled_control(vm: &Vm, label: &ElementHandle) -> EcmaResult<Option<ElementH
                 .attr("type")
                 .is_some_and(|t| is_tag(n, "input") && t.eq_ignore_ascii_case("hidden"))
     };
-    with_doc_dom(vm, label.doc_id, |st| {
+    read_doc_dom(vm, label.doc_id, |st| {
         let node = st.dom.get(label.slot)?;
         let found = if let Some(id) = node.attr("for") {
             st.dom.iter_slots().find(|n| {
@@ -367,59 +469,57 @@ fn toggle_details(vm: &mut Vm, summary: &ElementHandle) -> EcmaResult<()> {
     } else {
         ("closed", "open")
     };
-    let event = make_toggle_event(vm, "toggle", old, new)?;
+    let event = make_toggle_event(vm, "toggle", old, new, false)?;
     let target = JsValue::from_handle(make_element_object(details, vm)?);
     element_dispatch_event(vm, target, &[event])?;
     Ok(())
 }
 
-fn press_button(vm: &mut Vm, button: &ElementHandle) -> EcmaResult<()> {
+fn press_button(vm: &mut Vm, button: &ElementHandle, place: LinkPlace) -> EcmaResult<()> {
     let info = with_doc_dom(vm, button.doc_id, |st| {
         let node = st.dom.get(button.slot)?;
         let form = form_entry_owner(&st.dom, button);
         let resets = node
             .attr("type")
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("reset"));
-        let command = node
-            .attr("command")
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned);
-        let target = node
-            .attr("commandfor")
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned);
-        Some((form, is_submit_button(node), resets, command.zip(target)))
+        Some((form, is_submit_button(node), resets))
     })?;
-    let Some((form, submits, resets, command)) = info else {
+    let Some((form, submits, resets)) = info else {
         return Ok(());
     };
     match form {
         Some(form) if resets => form_reset(vm, &form),
-        Some(form) if submits => submit_form(vm, &form, Some(button)),
-        _ => match command {
-            Some((command, target_id)) => {
-                dispatch_invoker_command(vm, button, &command, &target_id)
-            }
-            None => Ok(()),
-        },
+        Some(form) if submits => submit_form(vm, &form, Some(button), place),
+        _ if run_invoker_command(vm, button)? => Ok(()),
+        _ => press_popover_button(vm, button),
     }
 }
 
-fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
-    let Some((href, base, document_url, target)) = with_doc_dom(vm, link.doc_id, |st| {
-        let node = st.dom.get(link.slot)?;
-        let href = node.attr("href")?.trim().to_owned();
-        let target = node
-            .attr("target")
-            .map(str::to_owned)
-            .or_else(|| first_base_attr(&st.dom, "target"))
-            .unwrap_or_default();
-        let document_url = st
-            .document_base_url_for(link.doc_id)
-            .unwrap_or("about:blank")
-            .to_owned();
-        Some((href, base_url(st, link.doc_id), document_url, target))
-    })?
+fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResult<()> {
+    let Some((href, base, document_url, target, referrer_policy, rel, name)) =
+        with_doc_dom(vm, link.doc_id, |st| {
+            let node = st.dom.get(link.slot)?;
+            let href = node.attr("href")?.trim().to_owned();
+            let target = node
+                .attr("target")
+                .map(str::to_owned)
+                .or_else(|| first_base_attr(&st.dom, "target"))
+                .unwrap_or_default();
+            let document_url = st
+                .document_base_url_for(link.doc_id)
+                .unwrap_or("about:blank")
+                .to_owned();
+            let referrer_policy = crate::js::referrer::element_referrer_policy(&st.dom, link.slot);
+            Some((
+                href,
+                base_url(st, link.doc_id),
+                document_url,
+                target,
+                referrer_policy,
+                node.attr("rel").unwrap_or_default().to_owned(),
+                node.attr("download").map(str::to_owned),
+            ))
+        })?
     else {
         return Ok(());
     };
@@ -427,19 +527,43 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
         return run_script_link(vm, link.doc_id, &script);
     }
     let next = compute_next_href(&base, href);
-    let own_frame = {
+    let obeys = name.is_some() && {
+        let origin = with_bridge(vm, |st| st.document_origin_for(link.doc_id))?;
+        obeys_download_attribute(&origin, &next)
+    };
+    if place == LinkPlace::Download || obeys {
+        return save_link(
+            vm,
+            link.doc_id,
+            next,
+            name.filter(|_| obeys),
+            referrer_policy,
+        );
+    }
+    let own_frame = place == LinkPlace::Frame && {
         let target = target.trim();
         target.is_empty() || target.eq_ignore_ascii_case("_self")
     };
     if own_frame && next.contains('#') && is_hash_only_change(&document_url, &next) {
         return crate::js::child_realm::with_doc_realm(vm, link.doc_id, |vm| {
-            navigate_to_fragment(vm, next)
+            navigate_to_fragment(vm, next, false)
         });
     }
-    match validate_script_navigation_url(&base, &next) {
-        Some(url) => navigate_target(vm, link.doc_id, &target, url, None),
-        None => Ok(()),
-    }
+    let Some(url) = validate_script_navigation_url(&base, &next) else {
+        return Ok(());
+    };
+    let Some(in_background) = place.new_tab() else {
+        return navigate_target(vm, link.doc_id, &target, url, None, referrer_policy, &rel);
+    };
+    let policy = if rel
+        .split_ascii_whitespace()
+        .any(|token| token.eq_ignore_ascii_case("noreferrer"))
+    {
+        "no-referrer"
+    } else {
+        referrer_policy
+    };
+    navigate_new_tab(vm, link.doc_id, url, None, policy, in_background)
 }
 
 /// Run the script of a `javascript:` link. An error goes to `window.onerror`.
@@ -448,10 +572,8 @@ fn run_script_link(vm: &mut Vm, doc_id: Option<u32>, script: &str) -> EcmaResult
         return Ok(());
     }
     crate::js::child_realm::with_doc_realm(vm, doc_id, |vm| {
-        if let Err(err) = vm.eval_source(script) {
-            crate::js::window_events::fire_window_error(vm, doc_id, &err.to_string(), None)?;
-        }
-        Ok(())
+        let result = vm.eval_source(script);
+        crate::js::uncaught::or_report(vm, doc_id, result).map(|_| ())
     })
 }
 
@@ -487,7 +609,7 @@ fn implicit_submit(vm: &mut Vm, input: &ElementHandle) -> EcmaResult<()> {
     match default {
         Some(_) if default_disabled => Ok(()),
         Some(button) => click_element(vm, &button).map(|_| ()),
-        None if text_fields <= 1 => submit_form(vm, &form, None),
+        None if text_fields <= 1 => submit_form(vm, &form, None, LinkPlace::Frame),
         None => Ok(()),
     }
 }

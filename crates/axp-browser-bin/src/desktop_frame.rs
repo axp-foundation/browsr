@@ -1,9 +1,9 @@
 //! Viewer input conversion and page images for desktop sessions.
 
-use axp_browser_host::EngineAdapter;
-use axp_browser_ipc::WireInputEvent;
+use axp_browser_host::{EngineAdapter, wire_edit_command};
+use axp_browser_ipc::{WireInputEvent, WireMenuTarget, WireModifiers};
 use axp_browser_present::{DamageRect, SidebandFrameMeta, ViewerInputEvent};
-use axp_browser_proto::{DevToolsPerfMetrics, DevToolsSnapshot};
+use axp_browser_proto::{DevToolsPerfMetrics, DevToolsSnapshot, PageMenu, PageMenuField};
 
 use crate::desktop_settings::resolve_tab_title;
 
@@ -20,6 +20,42 @@ pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputE
         ViewerInputEvent::Wheel { dx, dy } => Some(WireInputEvent::Wheel { dx, dy }),
         ViewerInputEvent::KeyDown { key } => Some(WireInputEvent::KeyDown { key }),
         ViewerInputEvent::TextInput { text } => Some(WireInputEvent::TextInput { text }),
+        ViewerInputEvent::Paste { text, is_last } => Some(WireInputEvent::Paste { text, is_last }),
+        ViewerInputEvent::KeyUp { key } => Some(WireInputEvent::KeyUp { key }),
+        ViewerInputEvent::Modifiers {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        } => Some(WireInputEvent::Modifiers(WireModifiers {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        })),
+        ViewerInputEvent::PageFocus { focused, .. } => Some(WireInputEvent::PageFocus { focused }),
+        ViewerInputEvent::Edit { command } => {
+            Some(WireInputEvent::Edit(wire_edit_command(command)))
+        }
+        ViewerInputEvent::DragStep { x, y } => Some(WireInputEvent::DragStep { x, y }),
+        ViewerInputEvent::PointerLeave => Some(WireInputEvent::PointerLeave),
+    }
+}
+
+/// Return the menu request for the window.
+pub(crate) fn page_menu(target: WireMenuTarget) -> PageMenu {
+    PageMenu {
+        x: target.x,
+        y: target.y,
+        link_url: target.link_url,
+        image_url: target.image_url,
+        selected_text: target.selected_text,
+        field: target.field.map(|field| PageMenuField {
+            can_undo: field.can_undo,
+            can_redo: field.can_redo,
+            can_delete: field.can_delete,
+            can_copy: field.can_copy,
+        }),
     }
 }
 

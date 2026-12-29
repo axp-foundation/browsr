@@ -8,7 +8,8 @@ use super::block_fc::{FontContext, resolve_edges};
 use super::block_fc_flow::BlockFlowState;
 use super::cache::FragmentCache;
 use super::fc::{ConstraintSpace, Fragment, PlacedChild};
-use super::sizing::{BoxEdgesResolved, advance_block_y};
+use super::margin_collapse::advance_block_y;
+use super::sizing::BoxEdgesResolved;
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
 
 #[allow(clippy::too_many_arguments)]
@@ -51,6 +52,7 @@ pub(super) fn reuse_tail_siblings(
 }
 
 pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
+    let modal = dom.modal_dialog();
     let mut guard = 0usize;
     while guard < 256 {
         let Some(slot) = dom.get(slot_idx) else {
@@ -59,28 +61,11 @@ pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u3
         if slot.attr("inert").is_some() || slot.attr("disabled").is_some() {
             return true;
         }
-        if slot.parent == crate::dom::NO_NODE {
+        if modal == Some(slot_idx) {
             return false;
         }
-        slot_idx = slot.parent;
-        guard += 1;
-    }
-    false
-}
-
-pub(super) fn has_dom_ancestor_top_layer(dom: &SlabDom, mut slot_idx: u32) -> bool {
-    let mut guard = 0usize;
-    while guard < 256 {
-        let Some(slot) = dom.get(slot_idx) else {
-            return false;
-        };
-        if crate::layout::taffy_style::is_open_dialog_slot(slot)
-            || (slot.attr("popover").is_some() && slot.popover_open)
-        {
-            return true;
-        }
         if slot.parent == crate::dom::NO_NODE {
-            return false;
+            return modal.is_some();
         }
         slot_idx = slot.parent;
         guard += 1;
@@ -96,6 +81,10 @@ pub(super) fn compute_overflow_clip(
     height: f32,
     parent_clip: Option<Rect>,
 ) -> Option<Rect> {
+    // The border stays above the content, so the padding box clips.
+    let [top, right, bottom, left] = style.border_sides.used_widths();
+    let (abs_x, abs_y) = (abs_x + left, abs_y + top);
+    let (width, height) = (width - left - right, height - top - bottom);
     let clips_x = style.overflow_x != Overflow::Visible;
     let clips_y = style.overflow_y != Overflow::Visible;
     if !clips_x && !clips_y {
@@ -155,10 +144,8 @@ pub(super) fn resolve_frame_flags(
     dom: &SlabDom,
 ) -> (HitLayer, i32, bool, bool) {
     let dom_slot_ref = dom_slot.and_then(|s| dom.get(s));
-    let is_top_layer = dom_slot_ref.is_some_and(|slot| {
-        crate::layout::taffy_style::is_open_dialog_slot(slot)
-            || (slot.attr("popover").is_some() && slot.popover_open)
-    }) || dom_slot.is_some_and(|s| has_dom_ancestor_top_layer(dom, s));
+    let is_top_layer = parent_layer == HitLayer::TopLayer
+        || dom_slot.is_some_and(|s| dom.top_layer_place(s).is_some());
     let node_layer = if is_top_layer {
         HitLayer::TopLayer
     } else {
@@ -653,9 +640,7 @@ pub(super) fn push_inline_run_parent_box(
 pub(super) fn resolve_frame_position(
     placed_x: f32,
     placed_y: f32,
-    parent_x: f32,
-    parent_y: f32,
-    parent_h: f32,
+    parent: Rect,
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
@@ -665,8 +650,10 @@ pub(super) fn resolve_frame_position(
     fragment: &Fragment,
     styles: &StyleMap,
     viewport: crate::layout::Viewport,
+    port: Rect,
+    scrolling: &super::scroll_area::ScrollWalk,
 ) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
-    let (tx, ty) = super::positioned_fc::resolve_transform_translation(
+    let (tx, ty) = super::transform_shift::resolve_transform_translation(
         node_style,
         fragment.width,
         fragment.height,
@@ -676,15 +663,23 @@ pub(super) fn resolve_frame_position(
     let (mut abs_x, mut abs_y) = if is_fixed {
         (placed_x + tx, placed_y + ty)
     } else {
-        (parent_x + placed_x + tx, parent_y + placed_y + ty)
+        (parent.x + placed_x + tx, parent.y + placed_y + ty)
     };
     if node_style.position == Position::Sticky {
-        let sticky_ctx = super::sticky::sticky_scrollport_and_cb(
+        // Content also overflows to the left where text runs from right to left.
+        let area = parent_slot.and_then(|slot| scrolling.areas.get(&slot));
+        let past_left = area.map_or(0.0, |area| -area.min_x);
+        let around = Rect {
+            x: parent.x - past_left,
+            width: parent.width + past_left,
+            ..parent
+        };
+        let sticky_ctx = super::sticky::sticky_containing_block(
             dom,
             dom_slot,
             parent_slot,
-            (parent_x, parent_y, parent_h),
-            clip,
+            around,
+            port,
             styles,
             viewport,
         );
@@ -693,7 +688,7 @@ pub(super) fn resolve_frame_position(
             (abs_x, abs_y),
             (fragment.width, fragment.height),
             sticky_ctx.cb_rect,
-            sticky_ctx.scrollport,
+            port,
             sticky_ctx.unbounded,
             sticky_ctx.cb_rtl,
             viewport,
@@ -711,14 +706,19 @@ pub(super) fn resolve_frame_position(
         offset_parent
     };
     let own_clip = if is_fixed { None } else { clip };
-    let child_clip = compute_overflow_clip(
-        node_style,
-        abs_x,
-        abs_y,
-        fragment.width,
-        fragment.height,
-        own_clip,
-    );
+    let child_clip = if dom_slot.is_some() && dom_slot == scrolling.page.source {
+        // The viewport clips and scrolls for this element.
+        own_clip
+    } else {
+        compute_overflow_clip(
+            node_style,
+            abs_x,
+            abs_y,
+            fragment.width,
+            fragment.height,
+            own_clip,
+        )
+    };
     (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
 }
 
@@ -726,7 +726,6 @@ pub(super) fn resolve_frame_position(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_layer(
     fragment: &Fragment,
-    attach_runs_to_text: bool,
     dom: &SlabDom,
     styles: &StyleMap,
     default_style: &ComputedStyle,
@@ -757,10 +756,9 @@ pub(super) fn emit_inline_layer(
         boxes,
         tree_inline_frags,
     );
-    super::fc::emit_inline_run_boxes(
+    super::inline_text::emit_inline_run_boxes(
         &fragment.inline_runs,
         &inline_owned,
-        attach_runs_to_text,
         dom,
         styles,
         default_style,

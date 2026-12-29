@@ -1,15 +1,14 @@
 //! Window lifecycle, pointer, keyboard, pinch, IME, and redraw handlers for [`ShellApp`].
 
-use std::sync::Arc;
-
 use axp_browser_present::ViewerInputEvent;
 use axp_browser_proto::{LastTabCloseBehavior, ShellControlCommand};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, WindowId};
 
+use super::page_mouse::page_place;
 use crate::app_events::{
-    OverlayClickOutcome, css_coord_u32, is_profile_dismiss_hit, page_point, scroll_delta_to_pixels,
+    OverlayClickOutcome, is_profile_dismiss_hit, page_point, scroll_delta_to_pixels,
     take_overlay_bar_click,
 };
 use crate::app_input::{
@@ -19,12 +18,10 @@ use crate::app_input::{
     apply_home_search_pointer_click, apply_internal_editor_key, apply_modal_dialog_key,
     apply_omnibox_pointer_click, apply_popover_key, apply_primary_shortcut,
     apply_profile_switcher_key, home_search_byte_index_at_x, is_new_window_shortcut,
-    next_omnibox_click_count, omnibox_byte_index_at_x, save_page_dialog_request,
-    translate_page_key, try_handle_csd_press,
+    modifiers_event, next_omnibox_click_count, omnibox_byte_index_at_x, try_handle_csd_press,
 };
 use crate::app_windows::{DirtyFlags, WindowCtx, dispatch_content_pane_button};
-use crate::file_dialog::spawn_native_file_dialog;
-use crate::interaction::{FrameHitTarget, PendingFileDialogKind};
+use crate::interaction::FrameHitTarget;
 use crate::omnibox::{OmniboxKeyOutcome, handle_home_search_key, handle_omnibox_key};
 use crate::shell::layout::{ChromeControlOutcome, ShellHitTarget, hit_test_shell};
 use crate::text_input::ClipboardBackend;
@@ -127,6 +124,8 @@ impl ShellApp {
 
     fn handle_non_shortcut_key(&mut self, event: &KeyEvent) -> DirtyFlags {
         if event.state != ElementState::Pressed {
+            self.page_input
+                .release(self.modifiers, event, &mut self.pending_inputs);
             return DirtyFlags::NONE;
         }
         if matches!(
@@ -172,7 +171,12 @@ impl ShellApp {
                 }
             }
         }
-        translate_page_key(event, &mut self.pending_inputs);
+        self.page_input.press(
+            self.modifiers,
+            event,
+            &mut self.clipboard,
+            &mut self.pending_inputs,
+        );
         DirtyFlags::NONE
     }
 
@@ -198,6 +202,12 @@ impl ShellApp {
         let is_right = button_state == ElementState::Pressed && button == MouseButton::Right;
         let is_middle = button_state == ElementState::Pressed && button == MouseButton::Middle;
 
+        if button_state == ElementState::Released
+            && self.release_over_page(&mut ctx, button, (cx, cy))
+        {
+            self.windows.insert(window_id, ctx);
+            return;
+        }
         let mut dirty = DirtyFlags::NONE;
         if ctx
             .interaction
@@ -374,6 +384,7 @@ impl ShellApp {
                 page_x,
                 page_y,
             );
+            self.note_page_press(button_state, button);
             for cmd in cmds {
                 self.send_control_command(cmd);
             }
@@ -398,6 +409,7 @@ impl ShellApp {
         cy: f32,
     ) -> Option<DirtyFlags> {
         let was_dt = self.state.devtools.open;
+        let was_open = self.state.context_menu.open;
         match apply_context_menu_pointer(
             &mut self.state,
             ctx.last_layout.as_ref(),
@@ -407,7 +419,16 @@ impl ShellApp {
             is_right,
             is_left,
         ) {
-            ContextMenuPointerOutcome::Ignored => None,
+            ContextMenuPointerOutcome::Ignored => {
+                if was_open && !self.state.context_menu.open {
+                    ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
+                }
+                None
+            }
+            ContextMenuPointerOutcome::Page(events) => {
+                self.pending_inputs.extend(events);
+                Some(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY))
+            }
             ContextMenuPointerOutcome::Redraw => {
                 if self.state.devtools.open != was_dt {
                     self.send_control_command(ShellControlCommand::SetDevToolsOpen {
@@ -571,31 +592,6 @@ impl ShellApp {
         }
     }
 
-    fn spawn_save_page_dialog(&mut self, ctx: &mut WindowCtx) {
-        if ctx.interaction.active_dialog_request.is_some() {
-            return;
-        }
-        let Some(proxy) = self.event_loop_proxy.clone() else {
-            return;
-        };
-        let req_id = self.next_dialog_request_id;
-        self.next_dialog_request_id = req_id.saturating_add(1);
-        ctx.interaction.active_dialog_request = Some(req_id);
-        ctx.interaction.active_dialog_kind = Some(PendingFileDialogKind::SavePage);
-        let req = save_page_dialog_request();
-        if let Err(err) = spawn_native_file_dialog(
-            req_id,
-            req,
-            Some(&ctx.window),
-            Arc::clone(&self.dialog_cancellation),
-            proxy,
-        ) {
-            ctx.interaction.active_dialog_request = None;
-            ctx.interaction.active_dialog_kind = None;
-            self.init_error = Some(err);
-        }
-    }
-
     fn handle_pointer_moved(&mut self, window_id: WindowId, phys_x: f64, phys_y: f64) {
         let Some(ctx) = self.windows.get_mut(&window_id) else {
             return;
@@ -631,25 +627,27 @@ impl ShellApp {
         if self.state.context_menu.open && self.state.context_menu.update_hover(cx, cy) {
             hover_changed = true;
         }
-        let next_cursor = ctx.interaction.desired_cursor_icon((cx, cy));
-        ctx.sync_cursor(next_cursor);
+        ctx.refresh_cursor();
         if hover_changed {
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
         }
-        if let Some(layout) = ctx.last_layout.as_ref()
-            && matches!(
+        let content = ctx.last_layout.as_ref().filter(|layout| {
+            matches!(
                 hit_test_shell(layout, cx, cy),
                 ShellHitTarget::ContentPane { .. }
             )
-        {
-            let page_size = self.page_area.as_ref().map(|area| area.size());
-            let (page_x, page_y) = page_point(layout.content, page_size, (cx, cy));
-            self.pending_inputs.push(ViewerInputEvent::PointerMove {
-                x: css_coord_u32(page_x),
-                y: css_coord_u32(page_y),
-            });
-            self.flush_inputs_to_sideband();
-        }
+        });
+        // The page keeps the pointer while a button that went down there is down.
+        let captured = ctx
+            .last_layout
+            .as_ref()
+            .filter(|_| self.page_buttons.any_down());
+        let page_size = self.page_area.as_ref().map(|area| area.size());
+        let at = content
+            .or(captured)
+            .map(|layout| page_place(layout.content, page_size, (cx, cy)));
+        self.page_input.pointer(at, &mut self.pending_inputs);
+        self.flush_inputs_to_sideband();
     }
 
     pub(super) fn handle_input_event(
@@ -659,11 +657,19 @@ impl ShellApp {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+                self.pending_inputs.push(modifiers_event(self.modifiers));
+                self.flush_inputs_to_sideband();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_pointer_moved(window_id, position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => {
+                if !self.page_buttons.any_down() {
+                    self.page_input.pointer(None, &mut self.pending_inputs);
+                }
+                self.flush_inputs_to_sideband();
                 if let Some(ctx) = self.windows.get_mut(&window_id) {
                     let mut changed = ctx.interaction.clear_hover();
                     if self.state.context_menu.hovered_index.take().is_some() {

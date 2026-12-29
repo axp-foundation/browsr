@@ -180,6 +180,7 @@ impl AiProvider for HttpAiProvider {
                 cookie_context: None,
                 cors_request_origin: None,
                 top_level: None,
+                referrer: None,
             };
 
             let resp = tokio::select! {

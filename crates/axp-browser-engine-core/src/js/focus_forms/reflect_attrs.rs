@@ -17,7 +17,7 @@ use crate::js::ecmar_rt::{
     js_num, js_str, js_undef, throw_dom_exception, to_dom_string,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 
 type ElementKey = (Option<u32>, u32, u32);
 
@@ -301,7 +301,7 @@ fn set_bool_attr_any(
 }
 
 fn require_tag(vm: &Vm, handle: &ElementHandle, expected: &str) -> EcmaResult<()> {
-    let ok = with_doc_dom(vm, handle.doc_id, |state| {
+    let ok = read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -318,7 +318,7 @@ fn require_tag(vm: &Vm, handle: &ElementHandle, expected: &str) -> EcmaResult<()
 ///
 /// Checking a radio button unchecks the other buttons of its group.
 pub(crate) fn set_checkedness(vm: &Vm, handle: &ElementHandle, val: bool) -> EcmaResult<()> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let others = if val {
             radio_group(&state.dom, handle.slot)
         } else {
@@ -714,7 +714,7 @@ fn is_form_named_attr(attr: &str) -> bool {
 }
 
 fn read_element_tag(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<String>> {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)

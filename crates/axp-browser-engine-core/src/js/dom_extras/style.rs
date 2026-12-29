@@ -7,7 +7,7 @@ use crate::js::ecmar_rt::{
     js_num, js_str, js_undef, pin_internal_gc_root, set_vm_data,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value, require_live_handle};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use std::any::Any;
@@ -315,9 +315,7 @@ fn style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         camel_to_kebab(&prop_str)
     };
     let (val, imp) = split_important(&val_str);
-    if set_style_prop_with_priority(vm, &handle, &kebab, val, imp) {
-        crate::js::observer::record_attribute_mutation(vm, handle, "style");
-    }
+    set_style_prop_with_priority(vm, &handle, &kebab, val, imp);
     Ok(js_bool(true))
 }
 
@@ -371,9 +369,7 @@ fn style_set_property(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
     } else {
         return Ok(js_undef());
     };
-    if set_style_prop_with_priority(vm, &handle, &name, &value, important) {
-        crate::js::observer::record_attribute_mutation(vm, handle, "style");
-    }
+    set_style_prop_with_priority(vm, &handle, &name, &value, important);
     Ok(js_undef())
 }
 
@@ -383,9 +379,7 @@ fn style_remove_property(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
     };
     let name = arg_str(vm, args, 0);
     let old = get_style_prop(vm, &handle, &name);
-    if set_style_prop_with_priority(vm, &handle, &name, "", false) {
-        crate::js::observer::record_attribute_mutation(vm, handle, "style");
-    }
+    set_style_prop_with_priority(vm, &handle, &name, "", false);
     js_str(vm, &old)
 }
 
@@ -408,7 +402,7 @@ fn style_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValu
 }
 
 fn read_style_attr(vm: &Vm, handle: &ElementHandle) -> String {
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -420,20 +414,14 @@ fn read_style_attr(vm: &Vm, handle: &ElementHandle) -> String {
 }
 
 fn write_style_attr(vm: &mut Vm, handle: &ElementHandle, css: String) {
-    let updated = with_doc_dom(vm, handle.doc_id, |state| {
+    let _ = with_doc_dom(vm, handle.doc_id, |state| {
         if let Some(node) = state.dom.get_mut(handle.slot)
             && node.generation == handle.generation
         {
             node.set_attr("style", css);
             state.dom_mutated = true;
-            return true;
         }
-        false
-    })
-    .unwrap_or(false);
-    if updated {
-        crate::js::observer::record_attribute_mutation(vm, handle.clone(), "style");
-    }
+    });
 }
 
 fn push_ascii_lowercase(out: &mut String, s: &str) {
@@ -464,7 +452,7 @@ fn format_opacity_num(n: f64) -> String {
 }
 
 fn declaration_parts(css: &str) -> impl Iterator<Item = (&str, &str)> {
-    css.split(';').filter_map(|part| {
+    crate::css::split_declarations(css).filter_map(|part| {
         let (k, v) = trim_css_ws(part).split_once(':')?;
         let (key, val) = (trim_css_ws(k), trim_css_ws(v));
         (!key.is_empty() && !val.is_empty()).then_some((key, val))
@@ -485,7 +473,7 @@ fn style_key_matches(existing: &str, target: &str, is_custom: bool) -> bool {
 
 fn append_style_decl(out: &mut String, key: &str, val: &str) {
     if !out.is_empty() {
-        out.push_str("; ");
+        out.push(' ');
     }
     if key.starts_with("--") {
         out.push_str(key);
@@ -494,6 +482,7 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
     }
     out.push_str(": ");
     out.push_str(val);
+    out.push(';');
 }
 
 pub(super) fn split_important(raw: &str) -> (&str, bool) {
@@ -513,7 +502,7 @@ pub(super) fn split_important(raw: &str) -> (&str, bool) {
 
 fn serialize_style_css(css: &str) -> String {
     let mut out = String::new();
-    for part in css.split(';') {
+    for part in crate::css::split_declarations(css) {
         let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
@@ -543,7 +532,7 @@ fn serialize_style_css(css: &str) -> String {
 fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool {
     let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -551,7 +540,7 @@ fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool
         else {
             return false;
         };
-        for part in css.split(';').rev() {
+        for part in crate::css::split_declarations(css).rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
             };
@@ -569,7 +558,7 @@ fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
-    with_doc_dom(vm, handle.doc_id, |state| {
+    read_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -598,7 +587,7 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             }
         }
         let mut best: Option<(String, bool)> = None;
-        for part in css.split(';').rev() {
+        for part in crate::css::split_declarations(css).rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
             };
@@ -670,7 +659,7 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
 
 fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {
     let mut next = String::with_capacity(css.len() + pairs.len() * 16);
-    for part in css.split(';') {
+    for part in crate::css::split_declarations(css) {
         let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
@@ -690,18 +679,18 @@ fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) ->
     next
 }
 
-pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
+pub(crate) fn set_style_prop(vm: &mut Vm, handle: &ElementHandle, name: &str, value: &str) {
     let (val, important) = split_important(value);
-    let _ = set_style_prop_with_priority(vm, handle, name, val, important);
+    set_style_prop_with_priority(vm, handle, name, val, important);
 }
 
 fn set_style_prop_with_priority(
-    vm: &Vm,
+    vm: &mut Vm,
     handle: &ElementHandle,
     name: &str,
     value: &str,
     important: bool,
-) -> bool {
+) {
     let key = trim_css_ws(name);
     let new_val = trim_css_ws(value);
     let is_custom = key.starts_with("--");
@@ -716,21 +705,22 @@ fn set_style_prop_with_priority(
         && !is_custom
         && let Some(expanded) = expand_inline_shorthand(key, new_val)
     {
-        return with_doc_dom(vm, handle.doc_id, |state| {
+        let _ = with_doc_dom(vm, handle.doc_id, |state| {
             let Some(node) = state.dom.get_mut(handle.slot) else {
-                return false;
+                return;
             };
             if node.generation != handle.generation {
-                return false;
+                return;
             }
             let css = node.attr("style").unwrap_or("");
             let next = replace_inline_decls(css, &expanded, false);
-            let changed = next != css;
+            if next == css {
+                return;
+            }
             node.set_attr("style", next);
             state.dom_mutated = true;
-            changed
-        })
-        .unwrap_or(false);
+        });
+        return;
     }
     let is_filter_prop =
         key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter");
@@ -752,7 +742,7 @@ fn set_style_prop_with_priority(
         validate_property_value(key, new_val)
     };
     if !valid {
-        return false;
+        return;
     }
     let stored_val: Cow<'_, str> = if new_val.is_empty() {
         Cow::Borrowed("")
@@ -774,22 +764,22 @@ fn set_style_prop_with_priority(
     } else {
         canonicalize_inline_value(key, new_val)
     };
-    with_doc_dom(vm, handle.doc_id, |state| {
+    let _ = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_mut(handle.slot) else {
-            return false;
+            return;
         };
         if node.generation != handle.generation {
-            return false;
+            return;
         }
         let css = node.attr("style").unwrap_or("");
         let pair = [(key, finish_val(stored_val))];
         let next = replace_inline_decls(css, &pair, is_custom);
-        let changed = next != css;
+        if next == css {
+            return;
+        }
         node.set_attr("style", next);
         state.dom_mutated = true;
-        changed
-    })
-    .unwrap_or(false)
+    });
 }
 
 pub(crate) use super::style_shorthands::camel_to_kebab;

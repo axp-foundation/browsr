@@ -14,15 +14,15 @@ use crate::js::ecmar_rt::{
     type_error,
 };
 use crate::js::gc_roots::{push_gc_root, push_gc_roots, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
+use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::observer::drain_mutation_observers;
+use crate::js::uncaught::{call_in_realm, call_listener};
 
 use super::channel::{global_structured_clone, install_message_channel};
 use super::helpers::{is_callable, read_str_arg, register_ctor, register_fn};
 
 const MAX_ABORT_CONTROLLERS: usize = 65_536;
 const MAX_ABORT_LISTENERS: usize = 32;
-const MAX_MICROTASKS: usize = 256;
 const MAX_RAF_CALLBACKS: usize = 64;
 const RAF_TICK_MS: f64 = 16.0;
 const MIN_ABORT_TIMEOUT_MS: f64 = 1.0;
@@ -30,9 +30,6 @@ const MAX_ABORT_TIMEOUT_MS: f64 = 30_000.0;
 
 #[derive(Clone, Copy)]
 struct AbortSignalStoreRoot(Handle);
-
-#[derive(Clone, Copy)]
-struct MicrotaskStoreRoot(Handle);
 
 #[derive(Clone, Copy)]
 struct RafStoreRoot(Handle);
@@ -90,18 +87,13 @@ impl HostData for AbortHandle {
     }
 }
 
-#[derive(Clone)]
-struct MicrotaskEntry {
+/// Callback of `queueMicrotask` that waits in the queue of the engine.
+struct QueuedCallback {
     doc_id: Option<u32>,
     callback: JsValue,
 }
 
-#[derive(Default)]
-struct MicrotaskStore {
-    entries: Vec<MicrotaskEntry>,
-}
-
-impl HostData for MicrotaskStore {
+impl HostData for QueuedCallback {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -111,9 +103,7 @@ impl HostData for MicrotaskStore {
     }
 
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        for entry in &self.entries {
-            visitor(entry.callback);
-        }
+        visitor(self.callback);
     }
 }
 
@@ -156,16 +146,6 @@ fn ensure_abort_signal_store(vm: &mut Vm) -> EcmaResult<Handle> {
     Ok(holder)
 }
 
-fn ensure_microtask_store(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<MicrotaskStoreRoot>(vm) {
-        return Ok(root.0);
-    }
-    let holder = install_host_data_object(vm, None, MicrotaskStore::default())?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, MicrotaskStoreRoot(holder));
-    Ok(holder)
-}
-
 fn ensure_raf_store(vm: &mut Vm) -> EcmaResult<Handle> {
     if let Some(root) = get_vm_data::<RafStoreRoot>(vm) {
         return Ok(root.0);
@@ -186,11 +166,6 @@ fn abort_signal_store_mut(vm: &mut Vm) -> Option<&mut AbortSignalStore> {
     vm.host_data_mut::<AbortSignalStore>(root)
 }
 
-fn microtask_store_mut(vm: &mut Vm) -> Option<&mut MicrotaskStore> {
-    let root = get_vm_data::<MicrotaskStoreRoot>(vm).map(|r| r.0)?;
-    vm.host_data_mut::<MicrotaskStore>(root)
-}
-
 fn raf_store(vm: &Vm) -> Option<&RafStore> {
     let root = get_vm_data::<RafStoreRoot>(vm)?;
     vm.host_data::<RafStore>(root.0)
@@ -203,7 +178,6 @@ fn raf_store_mut(vm: &mut Vm) -> Option<&mut RafStore> {
 
 pub(super) fn install_abort_and_sched(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let _ = ensure_abort_signal_store(vm)?;
-    let _ = ensure_microtask_store(vm)?;
     let _ = ensure_raf_store(vm)?;
 
     register_ctor(
@@ -258,28 +232,6 @@ pub(super) fn install_abort_and_sched(vm: &mut Vm, window: Handle) -> EcmaResult
     Ok(())
 }
 
-/// Drain queued `queueMicrotask` callbacks in FIFO order up to [`MAX_MICROTASKS`].
-pub(crate) fn drain_microtasks(
-    vm: &mut Vm,
-    watchdog: Option<&WatchdogTimer>,
-) -> Result<(), CoreEngineError> {
-    for _ in 0..MAX_MICROTASKS {
-        if let Some(wd) = watchdog {
-            wd.check()?;
-        }
-        let next = match microtask_store_mut(vm) {
-            Some(store) if !store.entries.is_empty() => store.entries.remove(0),
-            _ => return Ok(()),
-        };
-        let mark = save_gc_roots(vm);
-        push_gc_root(vm, next.callback);
-        let call_res = call_in_doc(vm, next.doc_id, next.callback, js_undef(), &[]);
-        restore_gc_roots(vm, mark);
-        let _ = call_res.map_err(|e| CoreEngineError::Script(e.to_string()))?;
-    }
-    Ok(())
-}
-
 /// Drain `requestAnimationFrame` callbacks using the active `JsLimits::raf_mode`
 /// and monotonic realm elapsed timestamps in milliseconds.
 pub(crate) fn drain_animation_frames(
@@ -290,13 +242,20 @@ pub(crate) fn drain_animation_frames(
     drain_animation_frames_with_mode(vm, raf_mode, watchdog)
 }
 
-/// Cancel every queued `requestAnimationFrame`, `queueMicrotask`, and `AbortSignal` entry for `doc_id`.
+/// Run the microtasks that wait, unless the time of the turn is over.
+fn drain_microtasks(vm: &mut Vm, watchdog: Option<&WatchdogTimer>) -> Result<(), CoreEngineError> {
+    if let Some(wd) = watchdog {
+        wd.check()?;
+    }
+    vm.drain_microtasks()
+        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+    Ok(())
+}
+
+/// Cancel every queued `requestAnimationFrame` and `AbortSignal` entry for `doc_id`.
 pub(crate) fn cancel_doc_raf_and_microtasks(vm: &mut Vm, doc_id: impl Into<Option<u32>>) {
     let doc_id = doc_id.into();
     if let Some(store) = raf_store_mut(vm) {
-        store.entries.retain(|e| e.doc_id != doc_id);
-    }
-    if let Some(store) = microtask_store_mut(vm) {
         store.entries.retain(|e| e.doc_id != doc_id);
     }
     if let Some(store) = abort_signal_store_mut(vm) {
@@ -314,7 +273,7 @@ pub(crate) fn pending_raf_count(vm: &Vm) -> u32 {
 }
 
 fn invoke_raf_callback(vm: &mut Vm, entry: &RafEntry, ts: JsValue) -> Result<(), CoreEngineError> {
-    let _ = call_in_doc(vm, entry.doc_id, entry.callback, js_undef(), &[ts])
+    call_listener(vm, entry.doc_id, entry.callback, js_undef(), &[ts])
         .map_err(|e| CoreEngineError::Script(e.to_string()))?;
     Ok(())
 }
@@ -569,7 +528,7 @@ fn controller_abort(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
         define_readonly_prop(vm, ev, "target", signal_val)?;
         for cb in callbacks {
             if crate::js::events::is_valid_listener(cb) {
-                crate::js::events::invoke_event_listener_in_doc(
+                crate::js::events::invoke_event_listener_in_realm(
                     vm, doc_id, cb, signal_val, event_val,
                 )?;
             }
@@ -699,7 +658,7 @@ fn signal_dispatch_event(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
     let res = (|| -> EcmaResult<()> {
         for cb in callbacks {
             if crate::js::events::is_valid_listener(cb) {
-                crate::js::events::invoke_event_listener_in_doc(vm, doc_id, cb, this, ev)?;
+                crate::js::events::invoke_event_listener_in_realm(vm, doc_id, cb, this, ev)?;
             }
         }
         Ok(())
@@ -723,19 +682,28 @@ fn signal_throw_if_aborted(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecm
     Ok(js_undef())
 }
 
-/// Queue a callback onto the realm's microtask store.
-pub(crate) fn enqueue_microtask(vm: &mut Vm, cb: JsValue) -> EcmaResult<()> {
+/// Queue `callback` between the promise reactions of the current document.
+fn enqueue_microtask(vm: &mut Vm, callback: JsValue) -> EcmaResult<()> {
     let doc_id = active_doc_id(vm);
-    let store =
-        microtask_store_mut(vm).ok_or_else(|| type_error("microtask store not initialized"))?;
-    if store.entries.len() >= MAX_MICROTASKS {
-        return Err(range_error("maximum queued microtasks exceeded"));
-    }
-    store.entries.push(MicrotaskEntry {
-        doc_id,
-        callback: cb,
-    });
+    let data = Box::new(QueuedCallback { doc_id, callback });
+    let job = vm.alloc_host_fn_with_data(run_queued_callback, data, "", 0)?;
+    vm.enqueue_microtask(job);
     Ok(())
+}
+
+/// Run one callback. An exception goes to `window.onerror`, and the next microtask still runs.
+fn run_queued_callback(
+    vm: &mut Vm,
+    job: Handle,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let Some(queued) = vm.host_data::<QueuedCallback>(job) else {
+        return Ok(js_undef());
+    };
+    let (doc_id, callback) = (queued.doc_id, queued.callback);
+    call_in_realm(vm, doc_id, callback, js_undef(), &[])?;
+    Ok(js_undef())
 }
 
 fn global_queue_microtask(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

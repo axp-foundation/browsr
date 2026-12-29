@@ -3,6 +3,7 @@
 use std::sync::mpsc;
 
 use super::actor::{JsRealmActor, LOCAL_REALMS, RealmCommand, WorkerMessage};
+use super::element::ElementHandle;
 use super::realm::FrameJsRealm;
 
 impl JsRealmActor {
@@ -11,7 +12,17 @@ impl JsRealmActor {
         if !self.use_thread_local && self.tx.is_none() {
             return;
         }
+        self.start_with_user_activation(now_ms);
+    }
+
+    /// Record a user activation for a script that runs next, also when no script ran before.
+    pub(crate) fn start_with_user_activation(&mut self, now_ms: u64) {
         let _ = self.send_or_run(RealmCommand::RecordUserActivation { now_ms });
+    }
+
+    /// Give the focus to `element` when the first script runs.
+    pub(crate) fn start_with_focus(&mut self, element: ElementHandle) {
+        let _ = self.send_or_run(RealmCommand::StartWithFocus { element });
     }
 
     /// Set or replace the autoplay permission override for `origin` in the realm.
@@ -26,7 +37,8 @@ impl JsRealmActor {
         let _ = self.send_or_run(RealmCommand::SetAutoplayOverride { origin, decision });
     }
 
-    pub(super) fn has_realm(&self) -> bool {
+    /// Return whether a script already ran here.
+    pub(crate) fn has_realm(&self) -> bool {
         self.use_thread_local || self.tx.is_some()
     }
 

@@ -4,7 +4,7 @@
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use axp_browser_proto::{DevToolsSnapshot, HostEvent};
+use axp_browser_proto::{DevToolsSnapshot, HostEvent, PageEditCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::surface::DamageRect;
@@ -97,6 +97,13 @@ pub enum ViewerInputEvent {
         /// Mouse button index.
         button: u8,
     },
+    /// Time passed while the primary button that went down in the page is down.
+    DragStep {
+        /// Horizontal coordinate in pixels. It can be outside the page.
+        x: i32,
+        /// Vertical coordinate in pixels. It can be outside the page.
+        y: i32,
+    },
     /// Scroll wheel delta.
     Wheel {
         /// Horizontal scroll delta.
@@ -113,6 +120,43 @@ pub enum ViewerInputEvent {
     TextInput {
         /// Text string entered by the viewer.
         text: String,
+    },
+    /// One part of a text that the user pastes.
+    Paste {
+        /// The next part of the text.
+        text: String,
+        /// The text is complete with this part.
+        is_last: bool,
+    },
+    /// Key release event with symbolic key name.
+    KeyUp {
+        /// Logical key identifier.
+        key: String,
+    },
+    /// Modifier keys that are down for the events after this one.
+    Modifiers {
+        /// Control key.
+        ctrl: bool,
+        /// Shift key.
+        shift: bool,
+        /// Alt or Option key.
+        alt: bool,
+        /// Command, Windows, or Super key.
+        meta: bool,
+    },
+    /// Pointer left the page area.
+    PointerLeave,
+    /// The user chose an editing command in the menu of the page.
+    Edit {
+        /// Command for the focused field or the selection.
+        command: PageEditCommand,
+    },
+    /// The window or its page got or lost the attention of the user.
+    PageFocus {
+        /// A part of the window is on the screen.
+        visible: bool,
+        /// Keys go to the page.
+        focused: bool,
     },
     /// The page area of the window has a new size or scale.
     PageResize {

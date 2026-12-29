@@ -2,8 +2,11 @@
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
+use super::click::LinkPlace;
 use super::encode::{Encoding, FormEntry, get_url, post_body};
-use super::frame_nav::{base_url, first_base_attr, navigate_target, sandbox_allows};
+use super::frame_nav::{
+    base_url, first_base_attr, navigate_new_tab, navigate_target, sandbox_allows,
+};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 use crate::js::ecmar_rt::{alloc_object, arg, js_str, js_undef, set_prop, type_error};
 use crate::js::element::{
@@ -11,7 +14,7 @@ use crate::js::element::{
 };
 use crate::js::events::element_dispatch_event;
 use crate::js::focus_forms::{find_form_owner_slot, node_value_string};
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::location::{compute_next_href, validate_script_navigation_url};
 
 const MAX_SUBMITTED_FORMS: usize = 64;
@@ -31,6 +34,11 @@ fn input_type(node: &NodeSlot) -> String {
 pub(crate) fn is_submit_button(node: &NodeSlot) -> bool {
     let kind = input_type(node);
     if is_tag(node, "button") {
+        // A button with a command does not send the form unless it says so.
+        let has_command = node.attr("command").is_some() || node.attr("commandfor").is_some();
+        if has_command && node.attr("type").is_none() {
+            return false;
+        }
         return kind != "button" && kind != "reset";
     }
     is_tag(node, "input") && (kind == "submit" || kind == "image")
@@ -189,7 +197,7 @@ pub(crate) fn form_entries(
     submitter: Option<&ElementHandle>,
 ) -> EcmaResult<Vec<FormEntry>> {
     let shared: &Vm = vm;
-    let candidates = with_doc_dom(shared, form.doc_id, |state| {
+    let candidates = read_doc_dom(shared, form.doc_id, |state| {
         let dom = &state.dom;
         let mut out = Vec::new();
         if !dom
@@ -235,7 +243,7 @@ pub(crate) fn form_entries(
 
 fn read_form(vm: &Vm, this: JsValue) -> EcmaResult<ElementHandle> {
     let handle = require_live_handle(vm, this)?;
-    let is_form = with_doc_dom(vm, handle.doc_id, |state| {
+    let is_form = read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -251,7 +259,7 @@ fn read_form(vm: &Vm, this: JsValue) -> EcmaResult<ElementHandle> {
 /// Implementation of `form.submit()`: no validation and no `submit` event.
 pub(crate) fn form_submit(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let form = read_form(vm, this)?;
-    navigate_form(vm, &form, None)?;
+    navigate_form(vm, &form, None, LinkPlace::Frame)?;
     Ok(js_undef())
 }
 
@@ -263,15 +271,16 @@ pub(crate) fn form_request_submit(
 ) -> EcmaResult<JsValue> {
     let form = read_form(vm, this)?;
     let submitter = crate::js::web_std::validate_submitter(vm, Some(&form), arg(args, 0))?;
-    submit_form(vm, &form, submitter.as_ref())?;
+    submit_form(vm, &form, submitter.as_ref(), LinkPlace::Frame)?;
     Ok(js_undef())
 }
 
-/// Submit `form` for the user: check it, fire `submit`, and load the result.
-pub(crate) fn submit_form(
+/// Submit `form` for the user: check it, fire `submit`, and load the result at `place`.
+pub(super) fn submit_form(
     vm: &mut Vm,
     form: &ElementHandle,
     submitter: Option<&ElementHandle>,
+    place: LinkPlace,
 ) -> EcmaResult<()> {
     if !sandbox_allows(vm, form.doc_id, "allow-forms")? {
         return Ok(());
@@ -289,7 +298,7 @@ pub(crate) fn submit_form(
         return Ok(());
     }
     if fire_submit_event(vm, form, submitter)? {
-        navigate_form(vm, form, submitter)?;
+        navigate_form(vm, form, submitter, place)?;
     }
     Ok(())
 }
@@ -331,7 +340,7 @@ fn read_request(
     form: &ElementHandle,
     submitter: Option<&ElementHandle>,
 ) -> EcmaResult<Option<Request>> {
-    with_doc_dom(vm, form.doc_id, |state| {
+    read_doc_dom(vm, form.doc_id, |state| {
         let node = state.dom.get_checked(form.slot, form.generation)?;
         if !state.dom.is_connected(form.slot) {
             return None;
@@ -370,6 +379,7 @@ fn navigate_form(
     vm: &mut Vm,
     form: &ElementHandle,
     submitter: Option<&ElementHandle>,
+    place: LinkPlace,
 ) -> EcmaResult<()> {
     if !sandbox_allows(vm, form.doc_id, "allow-forms")? {
         return Ok(());
@@ -406,7 +416,25 @@ fn navigate_form(
         };
         (url, None)
     };
-    navigate_target(vm, form.doc_id, &request.target, url, post)
+    let (referrer_policy, rel) = with_doc_dom(vm, form.doc_id, |st| {
+        let rel = st.dom.get(form.slot).and_then(|node| node.attr("rel"));
+        (
+            crate::js::referrer::element_referrer_policy(&st.dom, form.slot),
+            rel.unwrap_or_default().to_owned(),
+        )
+    })?;
+    if let Some(in_background) = place.new_tab() {
+        return navigate_new_tab(vm, form.doc_id, url, post, referrer_policy, in_background);
+    }
+    navigate_target(
+        vm,
+        form.doc_id,
+        &request.target,
+        url,
+        post,
+        referrer_policy,
+        &rel,
+    )
 }
 
 /// Close the `<dialog>` around `form` with the value of `submitter`.

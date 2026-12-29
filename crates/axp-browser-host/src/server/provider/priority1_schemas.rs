@@ -144,6 +144,11 @@ fn register_downloads<A: EngineAdapter + 'static>(
             "id": { "type": "integer", "minimum": 1 },
             "url": { "type": "string" },
             "filename": { "type": "string" },
+            "tab_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Tab whose page names `url`. Sends its cookies, and also saves `blob:` and `data:` addresses."
+            },
             "expected_revision": { "type": "integer", "minimum": 0 },
             "idempotency_key": { "type": "string", "minLength": 1 },
             "dry_run": { "type": "boolean" }
@@ -154,7 +159,7 @@ fn register_downloads<A: EngineAdapter + 'static>(
     builder.capability_with_meta(
         BROWSER_DOWNLOADS,
         "Start, list, inspect, or cancel browser downloads.",
-        "browser.downloads(action: string, id?: integer, url?: string, filename?: string, dry_run?: boolean): object",
+        "browser.downloads(action: string, id?: integer, url?: string, filename?: string, tab_id?: integer, dry_run?: boolean): object",
         schema,
         None,
         Some(mutating_ann()),

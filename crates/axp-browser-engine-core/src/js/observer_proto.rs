@@ -11,7 +11,6 @@ use crate::js::element::{
     ElementHandle, make_element_object, with_live_handle, with_live_handle_mut,
 };
 use crate::js::iframe::get_or_create_child_document;
-use crate::js::observer::record_attribute_mutation;
 
 /// Return a static uppercase tag name for common HTML/SVG tags to avoid allocating.
 #[must_use]
@@ -177,7 +176,7 @@ pub(crate) fn element_get_id(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
 /// Setter for `el.id`.
 pub(crate) fn element_set_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let value = arg_str(vm, args, 0);
-    let outcome = with_live_handle_mut(vm, this, |state, handle| {
+    with_live_handle_mut(vm, this, |state, handle| {
         check_string_limit(&value, state.limits.max_string_bytes, "id")?;
         if handle.slot == state.dom.document_slot() {
             return Err(crate::js::ecmar_rt::dom_exception(
@@ -194,13 +193,9 @@ pub(crate) fn element_set_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
                 .dom
                 .note_index_attr_change(handle.slot, "id", old_val, Some(value));
             state.dom_mutated = true;
-            return Ok(Some(handle));
         }
-        Ok(None)
+        Ok(())
     })??;
-    if let Some(handle) = outcome {
-        record_attribute_mutation(vm, handle, "id");
-    }
     Ok(js_undef())
 }
 
@@ -212,6 +207,10 @@ pub(crate) fn reclaim_unwrapped_subtrees(
     roots: &[u32],
 ) {
     let mut stack = Vec::new();
+    // The records of the observers still name the removed nodes.
+    if dom.has_changes() {
+        return;
+    }
     for &root in roots {
         stack.clear();
         stack.push(root);

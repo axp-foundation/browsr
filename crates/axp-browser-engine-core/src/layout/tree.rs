@@ -181,6 +181,18 @@ pub struct BoxPaintEffects {
 }
 
 impl BoxPaintEffects {
+    /// Move the text of the box by `(dx, dy)`.
+    pub(super) fn move_text(&mut self, dx: f32, dy: f32) {
+        for run in &mut self.inline_runs {
+            run.x += dx;
+            run.y += dy;
+        }
+        for part in &mut self.inline_fragments {
+            part.rect.x += dx;
+            part.rect.y += dy;
+        }
+    }
+
     /// Build boxed paint effects from `style`, returning `None` when all effects are absent/default.
     #[must_use]
     pub fn from_style(style: &ComputedStyle) -> Option<Box<Self>> {
@@ -422,6 +434,51 @@ impl ChildIndex {
     }
 }
 
+/// An element that scrolls its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScrollArea {
+    /// Scroll offset, within the limits.
+    pub(crate) offset: (f32, f32),
+    /// Smallest horizontal offset. It is below zero when the content starts at the right.
+    pub(crate) min_x: f32,
+    /// Largest offset.
+    pub(crate) max: (f32, f32),
+    /// Padding box, relative to the border box.
+    pub(crate) port: Rect,
+    /// Axes that can scroll at all.
+    pub(crate) axes: (bool, bool),
+    /// Width and height of the content.
+    pub(crate) content: (f32, f32),
+    /// Axes that the user can scroll. Scripts can scroll both.
+    pub(crate) user: (bool, bool),
+    /// Axes on which the area around this one scrolls when this one is at its end.
+    pub(crate) chains: (bool, bool),
+}
+
+impl ScrollArea {
+    /// Return what the area shows when its border box stands at `(x, y)`.
+    pub(crate) fn scrolled_at(&self, (x, y): (f32, f32)) -> super::scroll_bars::Scrolled {
+        super::scroll_bars::Scrolled {
+            port: Rect {
+                x: x + self.port.x,
+                y: y + self.port.y,
+                ..self.port
+            },
+            offset: self.offset,
+            min: (self.min_x, 0.0),
+            max: self.max,
+        }
+    }
+
+    /// Return `to` within the limits.
+    pub(crate) fn clamp(&self, to: (f32, f32)) -> (f32, f32) {
+        (
+            to.0.clamp(self.min_x, self.max.0),
+            to.1.clamp(0.0, self.max.1),
+        )
+    }
+}
+
 /// Computed layout tree sorted in paint order.
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
@@ -431,6 +488,9 @@ pub struct LayoutTree {
     inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
     child_index: std::sync::OnceLock<ChildIndex>,
     calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
+    scroll_areas: std::collections::HashMap<u32, ScrollArea>,
+    reach: (f32, f32),
+    page_user_axes: (bool, bool),
     scroll_end_margins: crate::opentype_cache::FxHashMap<u32, f32>,
     scroll_overflow_heights: crate::opentype_cache::FxHashMap<u32, f32>,
 }
@@ -461,9 +521,70 @@ impl LayoutTree {
             inline_fragments: std::collections::HashMap::new(),
             child_index: std::sync::OnceLock::new(),
             calc_size_resolved: std::collections::HashMap::new(),
+            scroll_areas: std::collections::HashMap::new(),
+            reach: (0.0, 0.0),
+            page_user_axes: (true, true),
             scroll_end_margins: crate::opentype_cache::FxHashMap::default(),
             scroll_overflow_heights: crate::opentype_cache::FxHashMap::default(),
         }
+    }
+
+    /// Attach the scrolling elements, how far the boxes reach, and the axes of the page that the
+    /// user can scroll.
+    pub(super) fn with_scrolling(
+        mut self,
+        scroll_areas: std::collections::HashMap<u32, ScrollArea>,
+        reach: (f32, f32),
+        page_user_axes: (bool, bool),
+    ) -> Self {
+        self.scroll_areas = scroll_areas;
+        self.reach = reach;
+        self.page_user_axes = page_user_axes;
+        self
+    }
+
+    /// Return the scroll limits of the element `slot`. Return `None` when it never scrolls.
+    pub(crate) fn scroll_area(&self, slot: u32) -> Option<&ScrollArea> {
+        self.scroll_areas.get(&slot)
+    }
+
+    /// Return all elements that scroll.
+    pub(crate) fn scroll_areas(&self) -> impl Iterator<Item = (u32, &ScrollArea)> {
+        self.scroll_areas.iter().map(|(&slot, area)| (slot, area))
+    }
+
+    /// Return the right and bottom edge of the visible boxes in the page.
+    pub(crate) fn reach(&self) -> (f32, f32) {
+        self.reach
+    }
+
+    /// Return the axes on which the user can scroll the page.
+    pub(crate) fn page_user_axes(&self) -> (bool, bool) {
+        self.page_user_axes
+    }
+
+    /// Return the scrolling elements that move `slot`, from inner to outer, with `slot` itself.
+    pub(crate) fn scroll_areas_around(&self, slot: u32) -> Vec<(u32, ScrollArea)> {
+        let mut around = Vec::new();
+        if self.scroll_areas.is_empty() {
+            return around;
+        }
+        let mut next = Some(slot);
+        for _ in 0..self.boxes.len() {
+            let Some(slot) = next else {
+                break;
+            };
+            if let Some(area) = self.scroll_areas.get(&slot) {
+                around.push((slot, *area));
+            }
+            // A box that is fixed to the window does not move with the areas around it.
+            next = self
+                .get(slot)
+                .filter(|b| !b.is_fixed)
+                .and_then(|b| b.parent_slot)
+                .filter(|&p| p != slot);
+        }
+        around
     }
 
     pub(super) fn with_scroll_overflow_heights(

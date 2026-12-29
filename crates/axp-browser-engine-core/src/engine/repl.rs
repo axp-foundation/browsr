@@ -7,7 +7,7 @@ use axp_browser_proto::DevToolsConsoleEntry;
 use crate::error::CoreEngineError;
 use crate::js::{JsLimits, JsRealmActor, TurnState};
 
-use super::frame_state::apply_turn_side_effects;
+use super::frame_state::{apply_turn_side_effects, queue_turn_messages};
 use super::renderer::CoreRenderer;
 
 /// Maximum byte length allowed for a single DevTools Console REPL expression.
@@ -64,6 +64,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        super::frame_state_scripts::start_page_actor(frame);
         let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let epoch = frame.document_epoch;
@@ -77,7 +78,7 @@ impl CoreRenderer {
             local_storage: std::mem::take(local_storage),
             session_storage: std::mem::take(&mut frame.session_storage),
             child_frames: std::mem::take(&mut frame.child_frames),
-            frame_tree: std::mem::take(&mut frame.frame_tree),
+            frame_tree: frame.take_frame_tree(),
             layout_resources: frame.layout_resources(),
             shared_layout: None,
             font_faces: None,
@@ -104,9 +105,7 @@ impl CoreRenderer {
         frame.frame_tree = returned.frame_tree;
 
         apply_turn_side_effects(frame, &outcome);
-        frame
-            .queued_agent_messages
-            .extend(outcome.outbound_agent_messages.iter().cloned());
+        queue_turn_messages(frame, &outcome);
         super::bench_subresources::record_turn_subresource_hints(frame, &outcome, max_hints);
 
         let mut console_entries: Vec<DevToolsConsoleEntry> = outcome

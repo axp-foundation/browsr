@@ -123,4 +123,35 @@ pub enum HostError {
         /// Human-readable reason the control cannot execute.
         reason: String,
     },
+
+    /// The page of a tab did not load.
+    #[error("the page did not load: {message}")]
+    PageLoad {
+        /// Reason that the person sees.
+        kind: axp_browser_proto::LoadErrorKind,
+        /// Detail of the error.
+        message: String,
+    },
+
+    /// The address leads to a file instead of a page.
+    #[error("the address is a file to save, not a page")]
+    Attachment(crate::downloads::PendingDownload),
+
+    /// The browser saves the file at the address, and the tab keeps its page.
+    #[error("the address is a file, so the browser saves it as download {id}")]
+    BecameDownload {
+        /// Identifier of the download.
+        id: u64,
+    },
+
+    /// The page answers a form, so loading it again sends the form again.
+    #[error("loading this page sends its form again")]
+    FormResend {
+        /// Tab of the page.
+        tab_id: u64,
+        /// History entry to load, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the document that answered the form.
+        form: u64,
+    },
 }

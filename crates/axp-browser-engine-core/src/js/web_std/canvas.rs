@@ -680,7 +680,8 @@ fn c2d_create_linear_gradient(
 
 fn grad_add_color_stop(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     if let Some(obj) = this.as_handle() {
-        let color = js_str(vm, &arg_str(vm, args, 1))?;
+        let color = arg_str(vm, args, 1);
+        let color = js_str(vm, &color)?;
         set_prop(vm, obj, "__axp_last_color", color)?;
     }
     Ok(js_undef())

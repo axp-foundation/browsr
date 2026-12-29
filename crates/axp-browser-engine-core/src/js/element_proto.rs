@@ -13,6 +13,7 @@ use super::element_select::{
     element_get_options, element_get_selected_index, element_set_selected_index, get_bool_attr,
     set_bool_attr,
 };
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_extras::{attach_extra_element_apis, attach_extra_node_apis, node_normalize};
 use crate::js::dom_ranges::element_insert_before_impl;
 use crate::js::ecmar_rt::{define_accessor, define_stateless_accessor, define_stateless_method};
@@ -90,10 +91,10 @@ pub(crate) fn install_dom_prototypes(vm: &mut Vm) -> EcmaResult<DomPrototypes> {
         define_stateless_method(vm, event_target_proto, name, f)?;
     }
     for (name, f) in [
-        ("appendChild", element_append_child as MethodFn),
-        ("insertBefore", element_insert_before_impl),
+        ("appendChild", reacting!(element_append_child) as MethodFn),
+        ("insertBefore", reacting!(element_insert_before_impl)),
         ("hasChildNodes", crate::js::dom_extras::node_has_child_nodes),
-        ("normalize", node_normalize),
+        ("normalize", reacting!(node_normalize)),
     ] {
         define_stateless_method(vm, node_proto, name, f)?;
     }
@@ -109,14 +110,14 @@ pub(crate) fn install_dom_prototypes(vm: &mut Vm) -> EcmaResult<DomPrototypes> {
         node_proto,
         "textContent",
         Some(element_get_text),
-        Some(element_set_text),
+        Some(reacting!(element_set_text)),
     )?;
     define_stateless_accessor(
         vm,
         html_element_proto,
         "innerText",
         Some(element_get_inner_text),
-        Some(element_set_inner_text),
+        Some(reacting!(element_set_inner_text)),
     )?;
     attach_extra_node_apis(vm, node_proto)?;
     attach_element_proto_methods(vm, element_proto)?;
@@ -143,8 +144,11 @@ pub(crate) const STANDARD_EVENT_HANDLER_PROPS: &str = "\
     onclick ondblclick onmousedown onmouseup onmousemove onmouseover onmouseout \
     onmouseenter onmouseleave onkeydown onkeyup onkeypress oninput onchange onsubmit \
     onreset onfocus onblur onfocusin onfocusout onscroll onwheel onload onerror onresize \
-    oncontextmenu onpointerdown onpointerup onpointermove ontouchstart ontouchmove \
-    ontouchend onanimationend ontransitionend onhashchange onpopstate onselectionchange \
+    onauxclick oncontextmenu onpointerdown onpointerup onpointermove ontouchstart ontouchmove \
+    ontouchend onanimationstart onanimationiteration onanimationend onanimationcancel \
+    onwebkitanimationstart onwebkitanimationiteration onwebkitanimationend onwebkittransitionend \
+    ontransitionrun ontransitionstart ontransitionend ontransitioncancel onhashchange onpopstate onselectionchange \
+    onvisibilitychange \
     oncopy oncut onpaste";
 
 fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
@@ -153,12 +157,12 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         ("getAttribute", element_get_attribute),
         ("getAttributeNames", element_get_attribute_names),
         ("hasAttributes", element_has_attributes),
-        ("setAttribute", element_set_attribute),
-        ("removeAttribute", element_remove_attribute),
-        ("toggleAttribute", element_toggle_attribute),
+        ("setAttribute", reacting!(element_set_attribute)),
+        ("removeAttribute", reacting!(element_remove_attribute)),
+        ("toggleAttribute", reacting!(element_toggle_attribute)),
         ("getText", element_get_text),
         ("setText", element_set_text),
-        ("remove", element_remove),
+        ("remove", reacting!(element_remove)),
         ("click", crate::js::activation::element_click),
         ("attachShadow", element_attach_shadow),
         ("matches", element_matches),
@@ -168,10 +172,10 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
             "computedStyleMap",
             crate::js::dom_extras::element_computed_style_map,
         ),
-        ("animate", crate::js::focus_forms::element_animate),
+        ("animate", crate::js::animations::element_animate),
         (
             "getAnimations",
-            crate::js::focus_forms::element_get_animations,
+            crate::js::animations::element_get_animations,
         ),
     ];
     for &(name, func) in methods {
@@ -198,12 +202,12 @@ fn attach_element_proto_accessors(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
         ("children", element_get_children, None),
         ("firstElementChild", element_get_first_element_child, None),
         ("tagName", element_get_tag_name, None),
-        ("id", element_get_id, Some(element_set_id)),
+        ("id", element_get_id, Some(reacting!(element_set_id))),
         ("shadowRoot", element_get_shadow_root, None),
         (
             "contentEditable",
             element_get_content_editable,
-            Some(element_set_content_editable),
+            Some(reacting!(element_set_content_editable)),
         ),
         ("isContentEditable", element_is_content_editable, None),
     ];

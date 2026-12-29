@@ -14,7 +14,7 @@ use crate::shell::paint::ShellPalette;
 use crate::shell::vector::{VectorPainter, lerp_rgba, scale_f64, scale_rect, scale_u32};
 use crate::tokens::{ICON_STROKE_PX, OMNIBOX_RADIUS_PX, RADIUS_CONTROL_PX};
 
-fn dimmed_color(color: [u8; 4]) -> [u8; 4] {
+pub(crate) fn dimmed_color(color: [u8; 4]) -> [u8; 4] {
     [
         color[0],
         color[1],
@@ -73,20 +73,26 @@ const SPLIT_PILL_H: u32 = 40;
 fn paint_toolbar_nav_group(
     painter: &mut VectorPainter,
     bar: PixelRect,
-    has_tab: bool,
+    state: &ShellState,
     palette: &ShellPalette,
     accent: [u8; 4],
     interaction: &UiInteractionState,
     s: f32,
 ) {
+    let (back, forward) = (state.back_command(), state.forward_command());
+    let has_tab = state.active_tab().is_some();
     let stroke_w = f64::from(ICON_STROKE_PX);
     let nav_cy = scale_f64(f64::from(bar.y) + f64::from(bar.height) * 0.5, s);
     let nav_items = [
-        (UiIcon::ChevronLeft, ShellControlHit::Back),
-        (UiIcon::ChevronRight, ShellControlHit::Forward),
-        (UiIcon::Reload, ShellControlHit::Reload),
+        (UiIcon::ChevronLeft, ShellControlHit::Back, back.is_some()),
+        (
+            UiIcon::ChevronRight,
+            ShellControlHit::Forward,
+            forward.is_some(),
+        ),
+        (UiIcon::Reload, ShellControlHit::Reload, has_tab),
     ];
-    for (idx, (icon, ctrl)) in nav_items.into_iter().enumerate() {
+    for (idx, (icon, ctrl, enabled)) in nav_items.into_iter().enumerate() {
         let cx_logical = bar.x.saturating_add(24 + (idx as u32) * 34);
         let btn_rect = PixelRect {
             x: cx_logical.saturating_sub(16),
@@ -99,13 +105,13 @@ fn paint_toolbar_nav_group(
             btn_rect,
             ctrl,
             false,
-            has_tab,
+            enabled,
             palette,
             accent,
             interaction,
             s,
         );
-        let icon_color = if !has_tab {
+        let icon_color = if !enabled {
             dimmed_color(palette.text_muted)
         } else if interaction.is_control_hovered(ctrl) || interaction.is_control_pressed(ctrl) {
             palette.text
@@ -144,7 +150,7 @@ pub(crate) fn paint_omnibox_vector(
     let nav_offset = if show_nav { NAV_GROUP_W } else { 0 };
     let has_tab = state.active_tab().is_some();
     if show_nav {
-        paint_toolbar_nav_group(painter, bar, has_tab, palette, accent, interaction, s);
+        paint_toolbar_nav_group(painter, bar, state, palette, accent, interaction, s);
     }
 
     let show_top_profile = layout.sidebar.is_none() && layout.profile_button.is_non_empty();

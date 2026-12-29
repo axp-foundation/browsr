@@ -6,9 +6,9 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_extras::computed_style::resolve_computed_style_data;
 use crate::js::dom_extras::node_std::alloc_detached_attr;
-use crate::js::dom_extras::outer_html::serialize_node;
 use crate::js::dom_extras::scroll::{
     el_get_scroll_left, el_get_scroll_top, el_set_scroll_left, el_set_scroll_top,
 };
@@ -20,8 +20,9 @@ use crate::js::element::{
     ElementHandle, is_ancestor_or_too_deep, make_element_object, read_handle_from_value,
     require_live_handle,
 };
-use crate::js::iframe::with_doc_dom;
-use crate::js::web_apis::arg_str_cow;
+use crate::js::html_serialize::children_html;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -51,12 +52,15 @@ pub(super) fn install_element_std_members(vm: &mut Vm, el_proto: Handle) -> Ecma
     )?;
     let methods: [(&str, StatelessMethodFn); 9] = [
         ("getAttributeNS", el_get_attribute_ns),
-        ("removeAttributeNS", el_remove_attribute_ns),
+        ("removeAttributeNS", reacting!(el_remove_attribute_ns)),
         ("hasAttributeNS", el_has_attribute_ns),
         ("getAttributeNode", el_get_attribute_node),
-        ("setAttributeNode", el_set_attribute_node),
+        ("setAttributeNode", reacting!(el_set_attribute_node)),
         ("getElementsByTagNameNS", el_get_elements_by_tag_name_ns),
-        ("insertAdjacentElement", el_insert_adjacent_element),
+        (
+            "insertAdjacentElement",
+            reacting!(el_insert_adjacent_element),
+        ),
         ("getHTML", el_get_html),
         ("checkVisibility", el_check_visibility),
     ];
@@ -116,9 +120,10 @@ fn el_get_slot(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsVa
 fn el_set_slot(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let h = require_live_handle(vm, this)?;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let val = arg_str_cow(vm, args, 0);
     check_string_limit(&val, max_bytes, "slot")?;
-    with_doc_dom(vm, h.doc_id, |state| {
+    read_doc_dom(vm, h.doc_id, |state| {
         if let Some(n) = state.dom.get_mut(h.slot)
             && n.generation == h.generation
         {
@@ -126,6 +131,7 @@ fn el_set_slot(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
             state.dom_mutated = true;
         }
     })?;
+    crate::js::mutation_observer::report_changes(vm, h.doc_id);
     Ok(js_undef())
 }
 
@@ -157,8 +163,9 @@ fn match_attr_ns(
 fn el_get_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let h = require_live_handle(vm, this)?;
     let ns_filter = normalize_ns_arg(vm, arg(args, 0));
+    let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
-    let found = with_doc_dom(vm, h.doc_id, |state| {
+    let found = read_doc_dom(vm, h.doc_id, |state| {
         let node = state.dom.get_checked(h.slot, h.generation)?;
         let idx = match_attr_ns(vm, &h, &node.attrs, ns_filter.as_deref(), &local_name)?;
         node.attrs.get(idx).map(|(_, v)| v.clone())
@@ -172,8 +179,9 @@ fn el_get_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
 fn el_has_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let h = require_live_handle(vm, this)?;
     let ns_filter = normalize_ns_arg(vm, arg(args, 0));
+    let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
-    let has = with_doc_dom(vm, h.doc_id, |state| {
+    let has = read_doc_dom(vm, h.doc_id, |state| {
         state
             .dom
             .get_checked(h.slot, h.generation)
@@ -187,8 +195,9 @@ fn el_has_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
 fn el_remove_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let h = require_live_handle(vm, this)?;
     let ns_filter = normalize_ns_arg(vm, arg(args, 0));
-    let local_name = arg_str_cow(vm, args, 1);
-    let removed_key = with_doc_dom(vm, h.doc_id, |state| {
+    let args = &string_args(vm, args, &[1])?;
+    let local_name = arg_str(vm, args, 1);
+    let removed_key = change_doc_dom(vm, h.doc_id, |vm, state| {
         let node = state.dom.get_checked(h.slot, h.generation)?;
         let idx = match_attr_ns(vm, &h, &node.attrs, ns_filter.as_deref(), &local_name)?;
         let (k, old) = node.attrs.get(idx)?.clone();
@@ -202,7 +211,6 @@ fn el_remove_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     })?;
     if let Some(k) = removed_key {
         crate::js::dom_extras::attributes::record_attr_ns(vm, &h, &k, None);
-        crate::js::observer::record_attribute_mutation(vm, h, &k);
     }
     Ok(js_undef())
 }
@@ -269,7 +277,6 @@ fn el_set_attribute_node(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
     .flatten();
     set_prop(vm, attr_obj, "ownerElement", this)?;
     crate::js::dom_extras::attributes::cache_owned_attr(vm, &h, &name, attr_obj)?;
-    crate::js::observer::record_attribute_mutation(vm, h, &name);
     match old {
         Some(prev) => {
             let prev_js = alloc_detached_attr(vm, None, None, &name, &name)?;
@@ -301,6 +308,7 @@ fn el_get_elements_by_tag_name_ns(
         check_string_limit(&s, max_bytes, "namespaceURI")?;
         (!s.is_empty()).then_some(s)
     };
+    let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
     check_string_limit(&local_name, max_bytes, "localName")?;
     let spec = crate::js::live_collections::LiveCollectionSpec::new(
@@ -429,17 +437,11 @@ fn el_get_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
             && mode == ShadowMode::Open
         {
             out.push_str("<template shadowrootmode=\"open\">");
-            if let Some(sr_node) = state.dom.get(sr_slot) {
-                for &child in &sr_node.children {
-                    serialize_node(&state.dom, child, &mut out, 0);
-                }
-            }
+            out.push_str(&children_html(&state.dom, sr_slot));
             out.push_str("</template>");
         }
-        if let Some(node) = state.dom.get_checked(h.slot, h.generation) {
-            for &child in &node.children {
-                serialize_node(&state.dom, child, &mut out, 0);
-            }
+        if state.dom.get_checked(h.slot, h.generation).is_some() {
+            out.push_str(&children_html(&state.dom, h.slot));
         }
         out
     })?;
@@ -562,6 +564,8 @@ mod tests {
             var sr = host.attachShadow({ mode: "open" });
             sr.innerHTML = "<b>s</b>";
             var ghtml = host.getHTML({ serializableShadowRoots: true }).indexOf("shadowrootmode=\"open\"") !== -1;
+            host.setAttribute("style", "width:20px;height:20px;overflow:hidden");
+            sr.innerHTML = "<div style='width:200px;height:200px'></div>";
             host.scrollLeft = 42;
             host.scrollTop = 17;
             var vis = host.checkVisibility() && !document.getElementById("hid").checkVisibility() && !document.createElement("div").checkVisibility();
@@ -593,7 +597,7 @@ mod tests {
         );
         assert_eq!(
             res,
-            "header|#x|true|true|true|1|true|true|42|17|true|true|true|false|auto|b:closed->open,t:closed->open,b:open->closed,t:open->closed|true|true|true|true"
+            "header|#x|true|true|true|1|true|true|42|17|true|true|true|false|auto|b:closed->open,b:open->closed|true|true|true|true"
         );
     }
 

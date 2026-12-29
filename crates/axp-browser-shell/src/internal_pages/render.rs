@@ -1,13 +1,15 @@
 //! Vector scene builders and painters for `browsr://welcome` and `browsr://settings`.
 
 use crate::agent_sessions::AGENT_ROUTES;
-use crate::exceptions::{compute_exception_layout, exception_spec, paint_exception_page};
+use crate::exceptions::{
+    compute_exception_layout, exception_spec, leave_label, paint_exception_page,
+};
 use crate::gpu::sdf::{
     DrawLayer, GpuSharedContext, SceneDrawList, SdfRectInstance, emit_text_run_gpu,
     flush_vector_recorder_to_scene, srgb_rgba_to_linear,
 };
 use crate::interaction::{FrameHitMap, InternalPageHit, UiInteractionState};
-use crate::model::ShellState;
+use crate::model::{ShellState, TabItem};
 use crate::shell::font_bitmap::draw_text_rgba_scaled;
 use crate::shell::font_vector::{UiFont, draw_text_styled};
 use crate::shell::layout::PixelRect;
@@ -45,7 +47,7 @@ pub(crate) fn render_internal_page_with_interaction(
     interaction: Option<&UiInteractionState>,
     hit_map: Option<&mut FrameHitMap>,
 ) {
-    let Some(url) = state.active_tab().map(|t| t.url.as_str()) else {
+    let Some(url) = state.active_tab().map(TabItem::shown_url) else {
         return;
     };
     let s = clamp_scale_factor(scale);
@@ -53,7 +55,8 @@ pub(crate) fn render_internal_page_with_interaction(
     if let Some(route_id) = normalize_internal_route(url)
         && let Some(spec) = exception_spec(route_id)
     {
-        paint_exception_page(buf, cw, ch, content_rect, s, spec, palette, accent);
+        let leave = leave_label(state);
+        paint_exception_page(buf, cw, ch, content_rect, s, spec, leave, palette, accent);
         if let Some(hm) = hit_map {
             let hits = super::actions::build_internal_page_hits(state, content_rect);
             hm.push_internal_hits(hits);
@@ -98,7 +101,7 @@ pub(crate) fn emit_internal_page_to_gpu_scene(
     scale: f32,
     interaction: &UiInteractionState,
 ) -> Vec<InternalPageHit> {
-    let Some(url) = state.active_tab().map(|t| t.url.as_str()) else {
+    let Some(url) = state.active_tab().map(TabItem::shown_url) else {
         return Vec::new();
     };
     let s = clamp_scale_factor(scale);
@@ -119,7 +122,17 @@ pub(crate) fn emit_internal_page_to_gpu_scene(
     if let Some(route_id) = normalize_internal_route(url)
         && let Some(spec) = exception_spec(route_id)
     {
-        emit_exception_page_gpu(scene, shared_gpu, content_rect, s, spec, palette, accent);
+        let leave = leave_label(state);
+        emit_exception_page_gpu(
+            scene,
+            shared_gpu,
+            content_rect,
+            s,
+            spec,
+            leave,
+            palette,
+            accent,
+        );
         return super::actions::build_internal_page_hits(state, content_rect);
     }
     let mut painter = VectorPainter::new_sdf_recorder(s);
@@ -141,16 +154,18 @@ pub(crate) fn emit_internal_page_to_gpu_scene(
     internal_hits
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_exception_page_gpu(
     scene: &mut SceneDrawList,
     shared_gpu: &GpuSharedContext,
     content_rect: PixelRect,
     s: f32,
     spec: crate::exceptions::ExceptionSpec,
+    leave: &str,
     palette: &ShellPalette,
     accent: [u8; 4],
 ) {
-    let layout = compute_exception_layout(content_rect, spec.cta_label, "Go back", 1.0);
+    let layout = compute_exception_layout(content_rect, spec.cta_label, leave, 1.0);
     let mut painter = VectorPainter::new_sdf_recorder(s);
     painter.fill_rounded_rect(layout.primary_btn, 8.0, accent);
     painter.fill_rounded_rect(layout.secondary_btn, 8.0, palette.raised);
@@ -206,7 +221,7 @@ fn emit_exception_page_gpu(
         13.5 * s,
         UiFont::Medium,
         palette.text,
-        "Go back",
+        leave,
         s,
     );
 }

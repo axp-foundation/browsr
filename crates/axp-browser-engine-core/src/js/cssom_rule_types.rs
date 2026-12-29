@@ -579,7 +579,8 @@ pub(super) fn define_style_accessor(
         Some(Box::new(move |_, _, _| Ok(JsValue::from_handle(st)))),
         Some(Box::new(|vm, this, args| {
             if let Some(d) = super::cssom_rules::read_ref_data(vm, this) {
-                super::cssom_rules::write_rule_decls(vm, d, &arg_str(vm, args, 0))?;
+                let css = arg_str(vm, args, 0);
+                super::cssom_rules::write_rule_decls(vm, d, &css)?;
             }
             Ok(js_undef())
         })),

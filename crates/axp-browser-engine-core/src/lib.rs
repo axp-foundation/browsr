@@ -3,15 +3,21 @@
 mod canvas2d;
 mod css;
 mod dom;
+mod dom_changes;
 mod dom_mutate;
 mod dom_offsets;
 mod dom_ops;
+mod dom_reactions;
 mod dom_readiness;
+mod dom_scroll;
 mod dom_simple_fragment;
 mod dom_style_dirty;
+mod dom_top_layer;
 mod dom_tree_sink;
+mod dom_user_state;
 mod engine;
 mod error;
+mod field_undo;
 mod font_decode;
 mod font_decode_woff2;
 mod font_face;
@@ -28,10 +34,12 @@ mod opentype_font_meta;
 mod opentype_gpos;
 mod opentype_gsub;
 mod opentype_shaper;
+mod page_text;
 mod pdf_viewer;
 mod project;
 mod project_budget;
 mod raster;
+mod selection;
 mod shaping_metrics;
 mod storage_engine;
 mod subresource;
@@ -75,6 +83,8 @@ pub use dom::{
     HTML_CHUNK_BYTES, NO_NODE, NodeKind, NodeSlot, ShadowMode, ShadowRootMeta, SlabDom,
     parse_html_chunked, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
+#[cfg(unix)]
+pub use engine::preload_system_fonts;
 pub use engine::{
     ConsoleEvalResult, CoreRenderer, EngineFrameTree, FindInPageResult, FrameTreeNode,
     FrameTreeSnapshot, ImeTraceEvent, MAX_REPL_EXPR_BYTES, MAX_REPL_RESULT_BYTES,

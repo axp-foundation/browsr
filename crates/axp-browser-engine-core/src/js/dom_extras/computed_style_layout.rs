@@ -2,13 +2,11 @@
 
 use ecmar::Vm;
 
-use crate::css::{
-    ComputedStyle, Display, GridTrack, GridTrackBound, InteractionState, Length, MediaEnv, Position,
-};
+use crate::css::{ComputedStyle, Display, GridTrack, GridTrackBound, Length, MediaEnv, Position};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::ecmar_rt::get_vm_data;
 use crate::js::element::ElementHandle;
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::read_doc_dom;
 use crate::layout::{LayoutTree, Rect};
 
 use super::computed_style::{ComputedStyleCache, ComputedStyleData};
@@ -213,7 +211,7 @@ fn apply_auto_margin_values(
     (psid, box_bounds, parent_bounds): (u32, Rect, Rect),
     data: &mut ComputedStyleData,
 ) {
-    let parent_insets = with_doc_dom(vm, doc_id, |state| {
+    let parent_insets = read_doc_dom(vm, doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
         if !cache.valid || cache.key.doc_id != doc_id {
             return None;
@@ -221,7 +219,7 @@ fn apply_auto_margin_values(
         let (ps, _) = cache.compiled.resolve_element_with_custom_props(
             &state.dom,
             psid,
-            &InteractionState::default(),
+            &state.dom.interaction_state(),
         )?;
         let [_, pr, _, pl] = ps.border_sides.used_widths();
         Some((
@@ -346,7 +344,7 @@ fn resolve_padding_cb_width(
     if style.position == Position::Fixed {
         return env.viewport_width;
     }
-    let cb_slot = with_doc_dom(vm, handle.doc_id, |state| {
+    let cb_slot = read_doc_dom(vm, handle.doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
         if !cache.valid || cache.key.doc_id != handle.doc_id {
             return None;
@@ -357,7 +355,7 @@ fn resolve_padding_cb_width(
                 let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
                     &state.dom,
                     cur,
-                    &InteractionState::default(),
+                    &state.dom.interaction_state(),
                 )?;
                 if is_abs_containing_block(&anc_style) {
                     return Some((cur, anc_style));
@@ -370,7 +368,7 @@ fn resolve_padding_cb_width(
             let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
                 &state.dom,
                 cur,
-                &InteractionState::default(),
+                &state.dom.interaction_state(),
             )?;
             return Some((cur, anc_style));
         }
@@ -463,7 +461,7 @@ fn lookup_slot_cb_metrics(
     fallback_bw: f32,
 ) -> ([f32; 4], bool, bool) {
     let bw = fallback_bw.max(0.0);
-    let found = with_doc_dom(vm, doc_id, |state| {
+    let found = read_doc_dom(vm, doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
         if !cache.valid || cache.key.doc_id != doc_id {
             return None;
@@ -471,7 +469,7 @@ fn lookup_slot_cb_metrics(
         let (s, _) = cache.compiled.resolve_element_with_custom_props(
             &state.dom,
             slot_id,
-            &InteractionState::default(),
+            &state.dom.interaction_state(),
         )?;
         let cb_vertical = s.writing_mode.is_vertical();
         let cb_rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
@@ -502,7 +500,7 @@ fn grid_child_max_sizes(dom: &SlabDom, tree: &LayoutTree, slot: u32) -> (f32, f3
 
 fn extract_inline_decl<'a>(inline: &'a str, prop: &str) -> Option<&'a str> {
     let mut found = None;
-    for part in inline.split(';') {
+    for part in crate::css::split_declarations(inline) {
         if let Some((k, v)) = part.split_once(':')
             && k.trim().eq_ignore_ascii_case(prop)
         {

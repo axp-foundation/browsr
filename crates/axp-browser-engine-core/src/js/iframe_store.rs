@@ -1,6 +1,7 @@
 //! Child `<iframe>` document handles, GC-rooted window/listener store, and doc switching.
 
 use std::any::Any;
+use std::collections::HashSet;
 
 use ecmar::{Handle, HostData, JsValue, RealmId, Vm};
 
@@ -26,6 +27,8 @@ pub(crate) struct ChildFrameDoc {
     pub(crate) loaded: bool,
     /// Script set `src`, so the document is fetched again even from an earlier URL.
     pub(crate) refetch: bool,
+    /// The frame loads another address and shows this document until the new one is here.
+    pub(crate) keeps_document: bool,
     /// Scroll offset in CSS pixels.
     pub(crate) scroll: (f32, f32),
     pub(crate) write_buf: String,
@@ -43,6 +46,7 @@ impl ChildFrameDoc {
             generation,
             loaded: false,
             refetch: false,
+            keeps_document: false,
             scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin: false,
@@ -169,6 +173,8 @@ pub(crate) struct ChildWindowStore {
     pub(crate) realms: FxHashMap<u32, (u32, RealmId)>,
     /// Realms of closed documents that wait for the end of the turn before the VM drops them.
     pub(crate) retired_realms: Vec<RealmId>,
+    /// Child documents that stay until the document of a new address replaces them.
+    pub(crate) kept_documents: HashSet<u32>,
 }
 
 /// Resolve the collision-free `doc_id` for an `<iframe>` at `(parent_doc_id, iframe_slot)`.

@@ -492,10 +492,19 @@ impl EngineAdapter for SupervisedRenderer {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
+        attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
-        let result =
-            EngineAdapter::tick_frame(adapter.as_ref(), frame_id, advance_ms, run_raf).await;
+        let result = EngineAdapter::tick_frame(
+            adapter.as_ref(),
+            frame_id,
+            advance_ms,
+            run_raf,
+            document_epoch,
+            attention,
+        )
+        .await;
         self.record_if_transport_error(call_gen, result).await
     }
 
@@ -531,6 +540,61 @@ impl EngineAdapter for SupervisedRenderer {
     async fn hold_page_commands(&self, frame_id: u64, commands: crate::PageCommands) {
         if let Ok((_, adapter)) = self.current_adapter().await {
             EngineAdapter::hold_page_commands(adapter.as_ref(), frame_id, commands).await;
+        }
+    }
+
+    async fn deliver_window_message(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        message: axp_browser_ipc::WireCrossProcessMessage,
+    ) -> Result<(), HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result =
+            EngineAdapter::deliver_window_message(adapter.as_ref(), frame_id, child_frame, message)
+                .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
+    async fn read_page_file(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result =
+            EngineAdapter::read_page_file(adapter.as_ref(), frame_id, child_frame, url, offset)
+                .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
+    async fn page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result =
+            EngineAdapter::page_history(adapter.as_ref(), frame_id, document_epoch, select).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
+    async fn set_history_context(&self, tab_id: u64, context: axp_browser_ipc::WireHistoryContext) {
+        if let Ok((_, adapter)) = self.current_adapter().await {
+            EngineAdapter::set_history_context(adapter.as_ref(), tab_id, context).await;
+        }
+    }
+
+    async fn set_first_attention(
+        &self,
+        tab_id: u64,
+        attention: axp_browser_ipc::WirePageAttention,
+    ) {
+        if let Ok((_, adapter)) = self.current_adapter().await {
+            EngineAdapter::set_first_attention(adapter.as_ref(), tab_id, attention).await;
         }
     }
 

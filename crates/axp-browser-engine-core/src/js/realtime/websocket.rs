@@ -127,6 +127,7 @@ pub(super) fn deliver_ws_closed(
     };
     remove_handle(vm, id, true);
     let ev = make_basic_event(vm, "close", h)?;
+    crate::js::idl_core_ctors::set_instance_proto(vm, ev, "CloseEvent");
     set_prop(vm, ev, "code", js_num(f64::from(code)))?;
     let reason_val = js_str(vm, &reason)?;
     set_prop(vm, ev, "reason", reason_val)?;
@@ -182,7 +183,8 @@ pub(super) fn web_socket_ctor(
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let url = validate_url(vm, &arg_str(vm, args, 0), &["ws", "wss"], "WebSocket")?;
+    let url = arg_str(vm, args, 0);
+    let url = validate_url(vm, &url, &["ws", "wss"], "WebSocket")?;
     let protocols = parse_protocols(vm, arg(args, 1))?;
     let id = {
         let q = queue_mut(vm)?;

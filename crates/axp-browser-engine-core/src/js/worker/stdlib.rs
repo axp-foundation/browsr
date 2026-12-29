@@ -245,9 +245,10 @@ pub(super) fn worker_text_encoder_ctor(
         obj,
         "encode",
         Box::new(|vm, _, args| {
+            let text = arg_str(vm, args, 0);
             Ok(JsValue::from_handle(alloc_uint8_array(
                 vm,
-                arg_str(vm, args, 0).into_bytes(),
+                text.into_bytes(),
             )?))
         }),
     )?;

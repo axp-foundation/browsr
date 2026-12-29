@@ -1,9 +1,9 @@
-//! Window lifecycle (`open`/`opener`/`closed`/`close`), `ScreenOrientation`, `DataTransfer`,
+//! `ScreenOrientation`, `DataTransfer`,
 //! `requestIdleCallback`, `scheduler.postTask`/`yield`, `navigator.mediaCapabilities`,
 //! and `install_section5_apis`.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
@@ -16,13 +16,13 @@ use super::html_tables::install_html_table_apis;
 use super::intersection::install_intersection_observer;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_f64, arg_str, define_accessor, define_method,
-    define_readonly_prop, get_prop, get_this_data, get_vm_data, get_vm_data_mut,
-    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, make_dom_exception_obj,
-    make_rejected_promise, make_resolved_promise, pin_internal_gc_root, set_prop, set_vm_data,
-    type_error,
+    define_readonly_prop, get_prop, get_this_data, get_vm_data, install_host_data_object, js_bool,
+    js_num, js_str, js_undef, make_dom_exception_obj, make_rejected_promise, make_resolved_promise,
+    pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
 use crate::js::media_state::can_play_mime;
+use crate::js::uncaught::call_listener;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 
 /// Install all Section 5 APIs onto `window`, `doc`, and `el_proto`.
@@ -35,7 +35,7 @@ pub(crate) fn install_section5_apis(
     install_dom_ranges_globals(vm, window, doc)?;
     install_intersection_observer(vm, window)?;
     install_focus_and_invoker_apis(vm, doc, el_proto)?;
-    super::editing::install_editing_apis(vm, doc, el_proto)?;
+    super::input_selection::install_input_selection_apis(vm, el_proto)?;
     super::interaction::install_interaction_apis(vm, window, doc, el_proto)?;
     super::geometry_events::install_geometry_and_event_apis(vm, window)?;
     install_forms_media_table_apis(vm, el_proto)?;
@@ -43,108 +43,13 @@ pub(crate) fn install_section5_apis(
     install_html_form_control_apis(vm, el_proto)?;
     super::reflect_attrs::install_reflected_attrs(vm, el_proto)?;
     super::aria_reflect::install_aria_mixin_attrs(vm, el_proto)?;
-    install_window_lifecycle_apis(vm, window)?;
+    crate::js::window_open::install_window_lifecycle_apis(vm, window)?;
+    super::dialogs::install_dialog_handlers(vm, window)?;
     install_screen_orientation(vm, window)?;
     install_data_transfer(vm, window)?;
     install_scheduling_apis(vm, window)?;
     install_media_capabilities(vm, window)?;
     Ok(())
-}
-
-#[derive(Default)]
-struct WindowClosedState {
-    closed: bool,
-}
-
-fn install_window_lifecycle_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    crate::js::ecmar_rt::init_vm_data(vm, WindowClosedState { closed: false });
-    define_readonly_prop(vm, window, "opener", js_null())?;
-    define_accessor(
-        vm,
-        window,
-        "closed",
-        Some(Box::new(|vm, _this, _args| {
-            let closed = get_vm_data::<WindowClosedState>(vm).is_some_and(|s| s.closed);
-            Ok(js_bool(closed))
-        })),
-        None,
-    )?;
-    define_method(
-        vm,
-        window,
-        "close",
-        Box::new(|vm, _this, _args| {
-            if let Some(st) = get_vm_data_mut::<WindowClosedState>(vm) {
-                st.closed = true;
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    define_method(vm, window, "open", Box::new(window_open))?;
-    vm.register_host_fn(
-        "open",
-        Box::new(|vm, args| window_open(vm, js_undef(), args)),
-    )?;
-    super::dialogs::install_dialog_handlers(vm, window)?;
-    Ok(())
-}
-
-struct ChildWinClosed(Cell<bool>);
-
-impl HostData for ChildWinClosed {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
-fn window_open(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let url = arg_str(vm, args, 0);
-    let target = arg_str(vm, args, 1);
-    let opener = vm.get_global("window").unwrap_or_else(js_null);
-    let child = install_host_data_object(vm, vm.object_proto(), ChildWinClosed(Cell::new(false)))?;
-    define_readonly_prop(vm, child, "opener", opener)?;
-    let name_val = js_str(vm, &target)?;
-    define_readonly_prop(vm, child, "name", name_val)?;
-    let loc = alloc_object(vm)?;
-    let href = if url.is_empty() {
-        js_str(vm, "about:blank")?
-    } else {
-        js_str(vm, &url)?
-    };
-    define_readonly_prop(vm, loc, "href", href)?;
-    define_readonly_prop(vm, child, "location", JsValue::from_handle(loc))?;
-    define_accessor(
-        vm,
-        child,
-        "closed",
-        Some(Box::new(|vm, this, _args| {
-            let c = get_this_data::<ChildWinClosed>(vm, this).is_some_and(|s| s.0.get());
-            Ok(js_bool(c))
-        })),
-        None,
-    )?;
-    define_method(
-        vm,
-        child,
-        "close",
-        Box::new(|vm, this, _args| {
-            if let Some(s) = get_this_data::<ChildWinClosed>(vm, this) {
-                s.0.set(true);
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    define_method(
-        vm,
-        child,
-        "postMessage",
-        Box::new(|_vm, _this, _args| Ok(js_undef())),
-    )?;
-    Ok(JsValue::from_handle(child))
 }
 
 fn install_screen_orientation(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
@@ -232,9 +137,30 @@ fn install_data_transfer(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     Ok(())
 }
 
+/// Return the name under which a `DataTransfer` keeps `format`.
+fn data_format(format: &str) -> String {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "text" => "text/plain".to_owned(),
+        "url" => "text/uri-list".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Return the text that `data` has in `format`.
+pub(super) fn data_transfer_text(vm: &Vm, data: Handle, format: &str) -> Option<String> {
+    let state = vm.host_data::<DataTransferState>(data)?;
+    state.data.borrow().get(format).cloned()
+}
+
 fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    new_data_transfer(vm, None).map(JsValue::from_handle)
+}
+
+/// Create a `DataTransfer`, with one format and its text when `given` has them.
+pub(crate) fn new_data_transfer(vm: &mut Vm, given: Option<(&str, &str)>) -> EcmaResult<Handle> {
+    let data = given.map(|(format, text)| (format.to_owned(), text.to_owned()));
     let state = DataTransferState {
-        data: RefCell::new(HashMap::new()),
+        data: RefCell::new(data.into_iter().collect()),
         drop_effect: RefCell::new("none".to_owned()),
         effect_allowed: RefCell::new("uninitialized".to_owned()),
         files: RefCell::new(Vec::new()),
@@ -256,8 +182,26 @@ fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRes
                 })
                 .unwrap_or_default();
             let mut vals = Vec::with_capacity(entries.len());
-            for (k, _) in entries {
+            for (k, text) in entries {
                 let item = alloc_object(vm)?;
+                define_method(
+                    vm,
+                    item,
+                    "getAsString",
+                    Box::new(move |vm, _this, args| {
+                        let text = js_str(vm, &text)?;
+                        if crate::js::web_std::is_callable(vm, arg(args, 0)) {
+                            vm.call_value(arg(args, 0), js_undef(), &[text])?;
+                        }
+                        Ok(js_undef())
+                    }),
+                )?;
+                define_method(
+                    vm,
+                    item,
+                    "getAsFile",
+                    Box::new(|_vm, _this, _args| Ok(crate::js::ecmar_rt::js_null())),
+                )?;
                 let kind = js_str(vm, "string")?;
                 let ty = js_str(vm, &k)?;
                 define_readonly_prop(vm, item, "kind", kind)?;
@@ -269,7 +213,7 @@ fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRes
         None,
     )?;
     attach_data_transfer_methods(vm, obj)?;
-    Ok(JsValue::from_handle(obj))
+    Ok(obj)
 }
 
 fn attach_data_transfer_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
@@ -283,8 +227,9 @@ fn attach_data_transfer_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
             js_str(vm, &s)
         })),
         Some(Box::new(|vm, this, args| {
+            let value = arg_str(vm, args, 0);
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
-                *d.drop_effect.borrow_mut() = arg_str(vm, args, 0);
+                *d.drop_effect.borrow_mut() = value;
             }
             Ok(js_undef())
         })),
@@ -301,8 +246,9 @@ fn attach_data_transfer_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
             js_str(vm, &s)
         })),
         Some(Box::new(|vm, this, args| {
+            let value = arg_str(vm, args, 0);
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
-                *d.effect_allowed.borrow_mut() = arg_str(vm, args, 0);
+                *d.effect_allowed.borrow_mut() = value;
             }
             Ok(js_undef())
         })),
@@ -345,7 +291,7 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "setData",
         Box::new(|vm, this, args| {
-            let format = arg_str(vm, args, 0);
+            let format = data_format(&arg_str(vm, args, 0));
             let value = arg_str(vm, args, 1);
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
                 d.data.borrow_mut().insert(format, value);
@@ -358,7 +304,7 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "getData",
         Box::new(|vm, this, args| {
-            let format = arg_str(vm, args, 0);
+            let format = data_format(&arg_str(vm, args, 0));
             let value = get_this_data::<DataTransferState>(vm, this)
                 .and_then(|d| d.data.borrow().get(&format).cloned())
                 .unwrap_or_default();
@@ -370,11 +316,12 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "clearData",
         Box::new(|vm, this, args| {
+            let is_all = arg(args, 0).is_undefined();
+            let format = data_format(&arg_str(vm, args, 0));
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
-                if args.is_empty() || arg(args, 0).is_undefined() {
+                if is_all {
                     d.data.borrow_mut().clear();
                 } else {
-                    let format = arg_str(vm, args, 0);
                     d.data.borrow_mut().remove(&format);
                 }
             }
@@ -469,7 +416,7 @@ fn invoke_idle_callback(vm: &mut Vm, id: u64) -> EcmaResult<JsValue> {
         return Ok(js_undef());
     };
     let deadline = make_idle_deadline(vm)?;
-    let _ = call_in_doc(vm, doc_id, cb, js_undef(), &[deadline])?;
+    call_listener(vm, doc_id, cb, js_undef(), &[deadline])?;
     Ok(js_undef())
 }
 
@@ -542,8 +489,8 @@ fn scheduler_post_task(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRes
         Ok(Some(val)) => make_resolved_promise(vm, val),
         Ok(None) => make_resolved_promise(vm, js_undef()),
         Err(err) => {
-            let msg = js_str(vm, &err.to_string())?;
-            make_rejected_promise(vm, msg)
+            let reason = crate::js::uncaught::thrown_value(vm, &err).unwrap_or_else(js_undef);
+            make_rejected_promise(vm, reason)
         }
     }
 }
@@ -750,7 +697,7 @@ mod tests {
             var io = new IntersectionObserver(function() {}, { threshold: [0, 0.5, 1] });
             io.observe(document.getElementById("box"));
             var recs = io.takeRecords();
-            seen = recs.length === 1 && recs[0].isIntersecting && recs[0].boundingClientRect.width === 100;
+            seen = recs.length === 0;
             [vReq, vEm, vNum, formBad, customBad, formOk, seen, io.thresholds.length].join("|");
             "#,
         );

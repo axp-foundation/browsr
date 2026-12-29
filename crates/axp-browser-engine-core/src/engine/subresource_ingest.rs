@@ -65,7 +65,9 @@ impl CoreRenderer {
                 self.ingest_stylesheet_subresource(&completed);
                 Vec::new()
             }
-            Some(SubresourceKind::Document) if !(200..300).contains(&completed.status) => {
+            Some(SubresourceKind::Document)
+                if completed.status == 204 || !(200..300).contains(&completed.status) =>
+            {
                 self.ingest_failed_document(&completed)
             }
             Some(SubresourceKind::Document) => self.ingest_document_subresource(&completed),
@@ -313,14 +315,7 @@ impl CoreRenderer {
             self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
             return;
         }
-        let Ok(raw) = std::str::from_utf8(&completed.body) else {
-            if let Some(ref raw_url) = url_opt {
-                self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
-            }
-            self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
-            return;
-        };
-        let css = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let css = &*crate::page_text::decode_style(&completed.body, &completed.headers);
         if !css.trim().is_empty() {
             let Some(frame) = self.frames.get_mut(&frame_id) else {
                 return;
@@ -367,7 +362,7 @@ impl CoreRenderer {
                     max_hints,
                 );
             }
-            super::subresource_ingest_helpers::register_font_faces_from_css(
+            super::subresource_fonts::register_font_faces_from_css(
                 frame,
                 effective_css,
                 &stylesheet_base_url,
@@ -576,10 +571,7 @@ impl CoreRenderer {
                 max_hints,
             );
         }
-        let Ok(raw) = std::str::from_utf8(&completed.body) else {
-            return Vec::new();
-        };
-        let source = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let source = &*crate::page_text::decode_script(&completed.body, &completed.headers);
         let Some(blocked) = self.is_script_blocked_for_frame(
             frame_id,
             url_opt.as_deref(),
@@ -764,6 +756,7 @@ impl CoreRenderer {
             frame.last_script_error = Some(error.to_string());
         }
         super::frame_state::apply_turn_side_effects(frame, &outcome);
+        super::frame_state::queue_turn_messages(frame, &outcome);
         super::bench_subresources::record_turn_subresource_hints(frame, &outcome, max_hints);
     }
 
@@ -1781,7 +1774,11 @@ document.body.appendChild(s);
             document.head.appendChild(link);
             document.getElementById("out").textContent = originOk + "|" + relOk + "|pending";
         </script></body></html>"#;
-        let RendererToHost::Navigated { frame_id, .. } = renderer
+        let RendererToHost::Navigated {
+            frame_id,
+            subresources,
+            ..
+        } = renderer
             .open_url(
                 1,
                 "https://www.typescriptlang.org/play",
@@ -1792,19 +1789,12 @@ document.body.appendChild(s);
         else {
             panic!("expected Navigated");
         };
-        let RendererToHost::TickFrameResult {
-            pending_subresources,
-            ..
-        } = renderer.tick_frame(frame_id, 50).expect("tick frame")
-        else {
-            panic!("expected TickFrameResult");
-        };
         assert!(
-            pending_subresources.iter().any(|h| {
+            subresources.iter().any(|h| {
                 h.kind == axp_browser_ipc::WireSubresourceKind::Stylesheet
-                    && h.raw_url == "https://www.typescriptlang.org/dyn.css"
+                    && h.raw_url == "/dyn.css"
             }),
-            "expected dynamic stylesheet hint, got: {pending_subresources:?}"
+            "expected dynamic stylesheet hint, got: {subresources:?}"
         );
         let _ = renderer.ingest_completed_subresource(CompletedSubresource {
             stream_id: 1,

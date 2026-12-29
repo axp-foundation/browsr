@@ -11,13 +11,13 @@ use tokio::sync::{mpsc, watch};
 use axp_browser_net::IpFilterPolicy;
 
 use crate::adapter::EngineAdapter;
-use crate::commands::{ActorContext, ExecOptions, NavCommandResult};
+use crate::commands::{ActorContext, ExecOptions, MAX_SCRIPT_REDIRECTS, NavCommandResult};
+use crate::error::HostError;
 use crate::live_turn::{TabClockEntry, TabTurn, TurnResult};
 use crate::media_player::{MediaPlayers, WakePage};
 use crate::realtime_bridge::TabWsRegistry;
 use crate::server::BrowserServerState;
 
-const MAX_SCRIPT_REDIRECTS: usize = 20;
 /// Minimum foreground interval for `requestAnimationFrame` waves (~60 Hz).
 pub const FOREGROUND_RAF_INTERVAL_MS: u64 = 16;
 /// Minimum interval for background tab event-loop turns (1 Hz).
@@ -30,8 +30,17 @@ pub enum HistoryNavKind {
     Back,
     /// Navigate forward one history entry.
     Forward,
+    /// Navigate this many history entries. A negative number goes back.
+    Go(i32),
     /// Reload the active document.
     Reload,
+    /// Load the page of a form and send the form again. The person agreed to that.
+    Resend {
+        /// History entry, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the form that the person agreed to send.
+        form: u64,
+    },
 }
 
 /// Visual/state change emitted by [`LiveTabScheduler`] when a tab's page changed.
@@ -52,6 +61,27 @@ pub struct TabFrameUpdate {
 /// Asynchronous result delivered from a background network or navigation task.
 #[derive(Debug)]
 pub enum LiveBgEvent {
+    /// A page load stopped, because it sends a form again and nobody agreed to that.
+    FormResend {
+        /// Tab of the page.
+        tab_id: u64,
+        /// History entry to load, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the form.
+        form: u64,
+    },
+    /// The page in front of the person copied a text.
+    TextCopied {
+        /// Text for the clipboard.
+        text: String,
+    },
+    /// The page asked for an entry of its session history that another document made.
+    HistoryMove {
+        /// Tab of the page.
+        tab_id: u64,
+        /// Number of entries to move. A negative number goes back.
+        delta: i32,
+    },
     /// One subresource/fetch item or ordered batch finished for `(tab_id, frame_id, document_epoch)`.
     SubresourcesReady {
         /// Owning tab identifier.
@@ -102,6 +132,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
     #[must_use]
     pub fn new(state: Arc<BrowserServerState<A>>, window_id: Option<u64>) -> Self {
         let active_tab_id = window_id.and_then(|wid| state.active_tab_id(wid));
+        let _ = state.with_ui_state(|ui| {
+            ui.set_page_window(crate::server::ui_state::PageWindow {
+                window_id,
+                ..ui.page_window()
+            });
+        });
         let (bg_tx, bg_rx) = mpsc::unbounded_channel();
         Self {
             state,
@@ -129,25 +165,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         let mut live_ids = HashSet::with_capacity(open.len());
         for tab in open {
             live_ids.insert(tab.tab_id);
-            match self.tabs.get_mut(&tab.tab_id) {
-                Some(entry)
-                    if entry.frame_id == tab.frame_id
-                        && entry.document_epoch == tab.document_epoch => {}
-                Some(entry) => {
-                    let old_fid = entry.frame_id;
-                    entry.reset_for_new_document(tab.frame_id, tab.document_epoch, now);
-                    self.abort_tab_fetches(tab.tab_id);
-                    self.ws_registry.abort_tab(tab.tab_id).await;
-                    self.media.close_tab(tab.tab_id);
-                    self.state.adapter().cancel_all_fetches(old_fid).await;
-                }
-                None => {
-                    self.tabs.insert(
-                        tab.tab_id,
-                        TabClockEntry::new_document(tab.frame_id, tab.document_epoch, now),
-                    );
-                }
-            }
+            self.track_document(tab.tab_id, tab.frame_id, tab.document_epoch, now)
+                .await;
         }
         let closed: Vec<(u64, u64)> = self
             .tabs
@@ -163,8 +182,37 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.state.adapter().cancel_all_fetches(fid).await;
         }
         self.refresh_active_tab(now);
+        self.follow_page_focus();
         let touched = self.state.take_touched_tabs();
         touched.into_iter().for_each(|id| self.wake_tab(id));
+    }
+
+    /// Track the document that `tab_id` shows and end the work of the document before it.
+    ///
+    /// A document that is already tracked keeps its clock, so its running turn still counts.
+    async fn track_document(
+        &mut self,
+        tab_id: u64,
+        frame_id: u64,
+        document_epoch: u64,
+        now: Instant,
+    ) {
+        let Some(entry) = self.tabs.get_mut(&tab_id) else {
+            self.tabs.insert(
+                tab_id,
+                TabClockEntry::new_document(frame_id, document_epoch, now),
+            );
+            return;
+        };
+        if entry.frame_id == frame_id && entry.document_epoch == document_epoch {
+            return;
+        }
+        let old_fid = entry.frame_id;
+        entry.reset_for_new_document(frame_id, document_epoch, now);
+        self.abort_tab_fetches(tab_id);
+        self.ws_registry.abort_tab(tab_id).await;
+        self.media.close_tab(tab_id);
+        self.state.adapter().cancel_all_fetches(old_fid).await;
     }
 
     fn refresh_active_tab(&mut self, now: Instant) {
@@ -181,6 +229,17 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 if entry.next_due_at.is_some() || entry.had_pending_raf {
                     entry.wake(now);
                 }
+            }
+        }
+    }
+
+    /// Wake each page that does not know yet what the user sees of it.
+    pub fn follow_page_focus(&mut self) {
+        let now = Instant::now();
+        for (&tab_id, entry) in &mut self.tabs {
+            let live = self.state.page_attention(tab_id);
+            if entry.attention.is_some_and(|known| known != live) {
+                entry.wake(now);
             }
         }
     }
@@ -250,6 +309,11 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 let (turn, result) = *ended;
                 updates.extend(self.finish_turn(turn, result).await);
             }
+            // Only a window can ask the person or reach their clipboard.
+            LiveBgEvent::FormResend { .. } | LiveBgEvent::TextCopied { .. } => {}
+            LiveBgEvent::HistoryMove { tab_id, delta } => {
+                self.spawn_page_history_move(tab_id, delta);
+            }
             LiveBgEvent::NavigationReady {
                 tab_id,
                 req_id,
@@ -273,10 +337,9 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                     return updates;
                 }
                 let now = Instant::now();
-                self.tabs.insert(
-                    tab_id,
-                    TabClockEntry::new_document(cmd.frame_id, cmd.document_epoch, now),
-                );
+                self.track_document(tab_id, cmd.frame_id, cmd.document_epoch, now)
+                    .await;
+                self.wake_tab(tab_id);
                 updates.push(TabFrameUpdate {
                     tab_id,
                     frame_id: cmd.frame_id,
@@ -358,6 +421,9 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 &tab.url,
                 tick.pending_subresources,
             );
+        }
+        if !tick.window_messages.is_empty() {
+            self.apply_window_messages(tab, tick.window_messages).await;
         }
         if let Some(navigation) = tick.navigation {
             self.spawn_script_navigation(
@@ -571,6 +637,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
 
     /// Spawn a non-blocking history navigation (`Back`, `Forward`, `Reload`) for `tab_id`.
     pub fn spawn_history_navigation(&mut self, tab_id: u64, kind: HistoryNavKind) {
+        let events = self.bg_tx.clone();
         let state = Arc::clone(&self.state);
         self.spawn_navigation_future(tab_id, move |cancel| async move {
             let opts = ExecOptions::default();
@@ -579,6 +646,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 .history_navigate_cancellable(&ActorContext::Human, tab_id, kind, &opts, cancel)
                 .await
                 .unwrap_or_else(|err| {
+                    report_form_resend(&events, &err);
                     eprintln!(
                         "axp-browser live loop: history nav({kind:?}, tab={tab_id}) failed: {err}"
                     );
@@ -604,6 +672,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             return;
         }
         let state = Arc::clone(&self.state);
+        let events = self.bg_tx.clone();
         self.spawn_navigation_future(tab_id, move |cancel| async move {
             match state
                 .commands()
@@ -619,6 +688,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             {
                 Ok(nav) => nav,
                 Err(err) => {
+                    report_form_resend(&events, &err);
                     eprintln!(
                         "axp-browser live loop: script navigation(tab={tab_id}, url={}) rejected: {err}",
                         request.url
@@ -626,6 +696,22 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                     None
                 }
             }
+        });
+    }
+}
+
+/// Tell the window when `err` means that the person must agree to send a form again.
+fn report_form_resend(events: &mpsc::UnboundedSender<LiveBgEvent>, err: &HostError) {
+    if let HostError::FormResend {
+        tab_id,
+        delta,
+        form,
+    } = *err
+    {
+        let _ = events.send(LiveBgEvent::FormResend {
+            tab_id,
+            delta,
+            form,
         });
     }
 }

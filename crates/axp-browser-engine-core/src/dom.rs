@@ -89,8 +89,6 @@ pub struct NodeSlot {
     pub disabled: bool,
     /// Whether open as a popover (`:popover-open`).
     pub popover_open: bool,
-    /// Whether open as a modal dialog via `showModal()` (`:modal`).
-    pub dialog_modal: bool,
     /// Live dirty `checked` state written via `HTMLInputElement.prototype.checked`.
     pub(crate) dirty_checked: Option<bool>,
     /// Live dirty `selected` state written via `HTMLOptionElement.prototype.selected`.
@@ -103,6 +101,8 @@ pub struct NodeSlot {
     pub natural_size: Option<(u32, u32)>,
     /// HTML `<script>` "already started" flag (copied by `cloneNode`, set by fragment parsing).
     pub script_already_started: bool,
+    /// Index of the last attribute that was set to the value it had, for `MutationObserver`.
+    pub(crate) same_attr: Option<u16>,
 }
 
 impl NodeSlot {
@@ -142,11 +142,15 @@ impl NodeSlot {
         if name.eq_ignore_ascii_case("value") && self.value.is_none() {
             self.value = Some(value.clone());
         }
-        if let Some((_, existing)) = self
+        if let Some((index, (_, existing))) = self
             .attrs
             .iter_mut()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .enumerate()
+            .find(|(_, (k, _))| k.eq_ignore_ascii_case(name))
         {
+            if *existing == value {
+                self.same_attr = u16::try_from(index).ok();
+            }
             *existing = value;
         } else {
             let key = if name.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -193,6 +197,13 @@ pub struct SlabDom {
     pub(crate) named_tracker: crate::js::window_named_index::WindowNamedTracker,
     pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
     pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
+    pub(crate) scrolls: crate::dom_scroll::ElementScrolls,
+    pub(crate) page_selection: Option<crate::selection::PageSelection>,
+    pub(crate) changes: crate::dom_changes::ChangeLog,
+    pub(crate) reactions: crate::dom_reactions::ReactionLog,
+    pub(crate) field_history: crate::field_undo::FieldHistory,
+    pub(crate) user_state: crate::dom_user_state::UserStateLog,
+    pub(crate) open_layers: Vec<crate::dom_top_layer::OpenLayer>,
 }
 
 impl Default for SlabDom {
@@ -226,6 +237,13 @@ impl SlabDom {
             named_tracker: crate::js::window_named_index::WindowNamedTracker::default(),
             css_imports: None,
             readiness: crate::dom_readiness::DocumentReadiness::default(),
+            scrolls: crate::dom_scroll::ElementScrolls::default(),
+            page_selection: None,
+            changes: crate::dom_changes::ChangeLog::default(),
+            reactions: crate::dom_reactions::ReactionLog::default(),
+            field_history: crate::field_undo::FieldHistory::default(),
+            user_state: crate::dom_user_state::UserStateLog::default(),
+            open_layers: Vec::new(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
         dom
@@ -322,6 +340,9 @@ impl SlabDom {
         } else {
             self.mark_style_dirty(slot_index);
         }
+        if self.is_watched() {
+            self.note_node_access(slot_index);
+        }
         self.slots.get_mut(slot_index as usize)?.as_mut()
     }
 
@@ -369,13 +390,13 @@ impl SlabDom {
             checked: None,
             disabled,
             popover_open: false,
-            dialog_modal: false,
             dirty_checked: None,
             dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
             natural_size: None,
             script_already_started: false,
+            same_attr: None,
         });
         self.live_count = self.live_count.saturating_add(1);
         if is_style {
@@ -383,113 +404,6 @@ impl SlabDom {
         }
         self.bump_mutation_epoch();
         slot_index
-    }
-
-    /// Append `child` as the last child of `parent`, detaching from any previous parent.
-    /// Refuses inserting a `DocumentFragment` node itself as a child (no-op).
-    pub fn append_child(&mut self, parent: u32, child: u32) {
-        if self.is_fragment(child) {
-            return;
-        }
-        let Some(child_parent) = self.get(child).map(|c| c.parent) else {
-            return;
-        };
-        if self.get(parent).is_none() {
-            return;
-        }
-        if child_parent != NO_NODE {
-            self.detach(child);
-        }
-        self.insert_child_at(parent, child, usize::MAX);
-    }
-
-    fn slot_links(&self, slot: u32) -> Option<(u32, u32, u32)> {
-        self.get(slot)
-            .map(|s| (s.parent, s.prev_sibling, s.next_sibling))
-    }
-
-    fn endpoint_pos(parent: &NodeSlot, target: u32, prev: u32, next: u32) -> Option<usize> {
-        if prev == NO_NODE && parent.children.first() == Some(&target) {
-            Some(0)
-        } else if next == NO_NODE && parent.children.last() == Some(&target) {
-            parent.children.len().checked_sub(1)
-        } else {
-            None
-        }
-    }
-
-    fn resolve_insert_positions(
-        pslot: &NodeSlot,
-        before: u32,
-        b_ends: (u32, u32),
-        child: Option<(u32, u32, u32)>,
-    ) -> (Option<usize>, Option<usize>) {
-        let mut bpos = Self::endpoint_pos(pslot, before, b_ends.0, b_ends.1);
-        let mut cpos = child.and_then(|(c, p, n)| Self::endpoint_pos(pslot, c, p, n));
-        if bpos.is_some() && (child.is_none() || cpos.is_some()) {
-            return (bpos, cpos);
-        }
-        for (idx, &c) in pslot.children.iter().enumerate() {
-            if bpos.is_none() && c == before {
-                bpos = Some(idx);
-            } else if let Some((ch, _, _)) = child
-                && cpos.is_none()
-                && c == ch
-            {
-                cpos = Some(idx);
-            }
-            if bpos.is_some() && (child.is_none() || cpos.is_some()) {
-                break;
-            }
-        }
-        (bpos, cpos)
-    }
-
-    /// Insert `child` immediately before direct child `before` under `parent`.
-    ///
-    /// Returns `false` if `child` is missing, is a `DocumentFragment`, or `before` is not a direct
-    /// child of `parent`, leaving the DOM unchanged.
-    pub fn insert_before(&mut self, parent: u32, child: u32, before: u32) -> bool {
-        if self.is_fragment(child) {
-            return false;
-        }
-        let (Some((cp, cprev, cnext)), Some((bp, bprev, bnext))) =
-            (self.slot_links(child), self.slot_links(before))
-        else {
-            return false;
-        };
-        if bp != parent {
-            return false;
-        }
-        if child == before || (cp == parent && cnext == before) {
-            return true;
-        }
-        let Some(pslot) = self.get(parent) else {
-            return false;
-        };
-        let same = (cp == parent).then_some((child, cprev, cnext));
-        let (Some(mut pos), cpos) =
-            Self::resolve_insert_positions(pslot, before, (bprev, bnext), same)
-        else {
-            return false;
-        };
-        if let Some(old_pos) = cpos {
-            pos = if old_pos < pos { pos - 1 } else { pos };
-            self.note_subtree_removed_for_index(parent, child);
-            self.note_child_form_named_change(child);
-            self.unlink_siblings(cprev, cnext);
-            if let Some(ps) = self.get_mut(parent)
-                && ps.children.get(old_pos) == Some(&child)
-            {
-                ps.children.remove(old_pos);
-            }
-            self.mark_child_list_middle_dirty(parent, old_pos);
-            self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
-        } else if cp != NO_NODE {
-            self.detach(child);
-        }
-        self.insert_child_at(parent, child, pos);
-        true
     }
 
     pub(super) fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
@@ -530,6 +444,9 @@ impl SlabDom {
             self.mark_child_list_tail_dirty(parent, old_len, prev_last_el);
         } else {
             self.mark_child_list_middle_dirty(parent, clamped);
+        }
+        if self.is_watched() {
+            self.note_children_added(parent, &[child], (prev, next));
         }
     }
 
@@ -577,9 +494,13 @@ impl SlabDom {
                 self.note_child_detached_for_style(parent, child);
                 self.note_subtree_removed_for_index(parent, child);
                 self.note_child_form_named_change(child);
+                if self.is_watched() {
+                    self.note_children_removed(parent, &[child], (prev, next));
+                }
             }
         }
         self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
+        self.close_removed_layers();
     }
 
     /// Iterate over all live slots in ascending slot-index order.

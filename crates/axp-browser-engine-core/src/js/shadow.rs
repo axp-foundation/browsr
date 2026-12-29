@@ -8,6 +8,7 @@ use crate::js::dom_bridge::{
     cache_element_wrapper, check_string_limit, get_cached_element_wrapper, with_bridge,
 };
 pub(crate) use crate::js::dom_constructors::install_custom_elements_api;
+use crate::js::dom_constructors::reacting;
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_readonly_prop, define_stateless_accessor,
@@ -18,7 +19,7 @@ use crate::js::element::{
     ElementHandle, dom_prototypes, element_append_child, make_element_object,
     read_handle_from_value, require_live_handle,
 };
-use crate::js::iframe::with_doc_dom;
+use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
 use crate::js::observer::element_get_children;
 
 const MAX_TRAVERSAL_NODES: usize = 65_536;
@@ -147,27 +148,39 @@ pub(crate) fn make_shadow_root_object(handle: ElementHandle, vm: &mut Vm) -> Ecm
 fn attach_shadow_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
     type ShadowMethod = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     let methods: [(&str, ShadowMethod); 19] = [
-        ("appendChild", element_append_child),
-        ("append", crate::js::dom_extras::element_append),
-        ("prepend", crate::js::dom_constructors::node_prepend),
-        ("appendHTML", crate::js::dom_bridge_doc::node_append_html),
+        ("appendChild", reacting!(element_append_child)),
+        ("append", reacting!(crate::js::dom_extras::element_append)),
+        (
+            "prepend",
+            reacting!(crate::js::dom_constructors::node_prepend),
+        ),
+        (
+            "appendHTML",
+            reacting!(crate::js::dom_bridge_doc::node_append_html),
+        ),
         (
             "appendHTMLUnsafe",
-            crate::js::dom_bridge_doc::node_append_html,
+            reacting!(crate::js::dom_bridge_doc::node_append_html),
         ),
-        ("prependHTML", crate::js::dom_bridge_doc::node_prepend_html),
+        (
+            "prependHTML",
+            reacting!(crate::js::dom_bridge_doc::node_prepend_html),
+        ),
         (
             "prependHTMLUnsafe",
-            crate::js::dom_bridge_doc::node_prepend_html,
+            reacting!(crate::js::dom_bridge_doc::node_prepend_html),
         ),
-        ("removeChild", crate::js::dom_extras::element_remove_child),
+        (
+            "removeChild",
+            reacting!(crate::js::dom_extras::element_remove_child),
+        ),
         (
             "insertBefore",
-            crate::js::dom_ranges::element_insert_before_impl,
+            reacting!(crate::js::dom_ranges::element_insert_before_impl),
         ),
-        ("replaceChild", shadow_replace_child),
+        ("replaceChild", reacting!(shadow_replace_child)),
         ("contains", shadow_contains),
-        ("cloneNode", shadow_clone_node),
+        ("cloneNode", reacting!(shadow_clone_node)),
         ("getSelection", shadow_get_selection),
         ("getElementById", shadow_get_element_by_id),
         (
@@ -194,14 +207,14 @@ fn attach_shadow_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "textContent",
         Some(Box::new(shadow_get_text)),
-        Some(Box::new(shadow_set_text)),
+        Some(Box::new(reacting!(shadow_set_text))),
     )?;
     define_stateless_accessor(
         vm,
         obj,
         "innerHTML",
         Some(shadow_get_inner_html),
-        Some(shadow_set_inner_html),
+        Some(reacting!(shadow_set_inner_html)),
     )?;
     define_accessor(
         vm,
@@ -236,6 +249,13 @@ fn attach_shadow_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "ownerDocument",
         Some(Box::new(shadow_get_owner_document)),
+        None,
+    )?;
+    define_stateless_accessor(
+        vm,
+        obj,
+        "activeElement",
+        Some(crate::js::focus_forms::shadow_get_active_element),
         None,
     )?;
     define_accessor(
@@ -349,7 +369,7 @@ fn shadow_get_selection(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
 
 fn require_shadow_handle(vm: &Vm, this: JsValue) -> EcmaResult<ElementHandle> {
     let handle = require_live_handle(vm, this)?;
-    let is_shadow = with_doc_dom(vm, handle.doc_id, |state| {
+    let is_shadow = read_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
@@ -409,7 +429,7 @@ fn shadow_set_text(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&text, max_bytes, "textContent")?;
     let (removed_iframes, parent_connected, existing_children) =
-        with_doc_dom(vm, handle.doc_id, |state| {
+        change_doc_dom(vm, handle.doc_id, |vm, state| {
             let parent_connected =
                 crate::js::dom_bridge::is_node_connected(&state.dom, handle.slot);
             let existing = state
@@ -443,12 +463,10 @@ fn shadow_set_text(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     Ok(js_undef())
 }
 
-use super::shadow_serialize::serialize_children_html;
-
 fn shadow_get_inner_html(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_shadow_handle(vm, this)?;
     let html = with_doc_dom(vm, handle.doc_id, |state| {
-        serialize_children_html(&state.dom, handle.slot, state.limits.max_string_bytes)
+        crate::js::html_serialize::children_html(&state.dom, handle.slot)
     })?;
     js_str(vm, &html)
 }
@@ -469,7 +487,7 @@ fn shadow_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
         ));
     };
     let remaining = crate::js::dom_bridge::remaining_dom_node_budget(vm, handle.doc_id)?;
-    let outcome = with_doc_dom(vm, handle.doc_id, |state| {
+    let outcome = change_doc_dom(vm, handle.doc_id, |vm, state| {
         if total_nodes > remaining {
             return Err(());
         }

@@ -1,66 +1,38 @@
 //! CSS `@keyframes` active progress evaluation and CSS transition interpolation tracking.
 
-use super::anim_eval_css::{
-    get_active_css_animation_time, set_pending_anim_elapsed_ms, take_pending_anim_elapsed_ms,
-};
 use super::anim_eval_props::{
-    extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
-    logical_to_physical_prop,
-};
-use super::anim_eval_transitions::{
-    TransitionTarget, apply_interpolated_transition, apply_matching_transitions,
-    has_active_transition, is_discrete_prop, matching_active_overrides, prune_stale_transitions,
+    extract_computed_prop, initial_kw_value, is_sizing_prop, logical_to_physical_prop,
 };
 pub(super) use super::border_format::try_interp_text_shadow;
-use super::cascade_decl::apply_cascaded_declaration;
+use super::cascade_decl::{CascadeOrigins, apply_cascaded_declaration, apply_with_vars};
 use super::custom_props::CustomPropScope;
-use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
+use super::effect_timing::EffectTiming;
+use super::expand::WideKeyword;
+use super::keyframes::{AnimationSpec, KeyframeStop};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, interpolate_css_value_with_options,
 };
 use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
-use super::pseudo_props::PseudoElementKind;
-use super::style_map::FxHashMap;
-use super::transitions::{
-    AnimationDirection, AnimationIterationCount, AnimationPlayState, TransitionBehavior,
-};
+use super::parser::parse_declaration_list;
+use super::transition_pass::KeyframeSource;
+use super::transitions::{AnimationPlayState, TimingFunction};
 use super::types::{ComputedStyle, InheritedFlags};
 use super::units::LengthContext;
-use crate::dom::{NodeSlot, SlabDom};
+
 use crate::layout::Viewport;
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
-
-const MAX_TRANSITION_ENTRIES: usize = 4096;
-
-struct PrevStyleEntry {
-    generation: u32,
-    style: ComputedStyle,
-    custom_props: FxHashMap<String, String>,
-    sizing_kws: FxHashMap<String, String>,
-}
-
-type TransitionCacheKey = (usize, u32, Option<PseudoElementKind>);
-
-#[derive(Default)]
-struct TransitionCache {
-    entries: FxHashMap<TransitionCacheKey, PrevStyleEntry>,
-    order: VecDeque<TransitionCacheKey>,
-}
+use std::cell::Cell;
 
 thread_local! {
     static IN_FULL_CASCADE: Cell<bool> = const { Cell::new(false) };
     static READ_ONLY_TRANSITIONS: Cell<bool> = const { Cell::new(false) };
-    static TRANSITION_CACHE: RefCell<TransitionCache> = RefCell::new(TransitionCache::default());
-    static CURRENT_PARENT_STYLE: RefCell<Option<ComputedStyle>> = const { RefCell::new(None) };
 }
 
-/// RAII guard preventing transition tracking and `TRANSITION_CACHE` mutations
+/// RAII guard preventing new transitions and changes of the kept styles
 /// while still applying already-active transition overrides during read-only passes.
 pub(crate) struct ReadOnlyTransitionsGuard(bool);
 
 impl ReadOnlyTransitionsGuard {
-    /// Enter read-only transition mode, suppressing writes to `ACTIVE_TRANSITIONS` and `TRANSITION_CACHE`.
+    /// Enter read-only transition mode, suppressing writes to the animation record of the document.
     pub(crate) fn enter() -> Self {
         let prev = READ_ONLY_TRANSITIONS.with(|c| c.replace(true));
         Self(prev)
@@ -73,14 +45,8 @@ impl Drop for ReadOnlyTransitionsGuard {
     }
 }
 
-fn read_only_transitions() -> bool {
+pub(super) fn read_only_transitions() -> bool {
     READ_ONLY_TRANSITIONS.with(Cell::get)
-}
-
-pub(super) fn set_current_parent_style(parent: Option<&ComputedStyle>) {
-    CURRENT_PARENT_STYLE.with(|cell| {
-        *cell.borrow_mut() = parent.cloned();
-    });
 }
 
 /// RAII guard marking execution inside a full-DOM `walk_cascade`.
@@ -104,31 +70,85 @@ pub(super) fn in_full_cascade() -> bool {
     IN_FULL_CASCADE.with(Cell::get)
 }
 
-/// Evaluate active CSS `@keyframes` on `style`, including negative `animation-delay`,
-/// easing functions, direction, iterations, fill modes, and forwards-fill compatibility.
-pub(super) fn apply_active_keyframes(
+/// Give `style` the values of the `@keyframes` animation `spec` at `elapsed_ms`.
+///
+/// Without a time, a page is a still picture: an animation that keeps its last value shows it.
+/// Returns `true` when the animation has an effect.
+pub(super) fn apply_keyframe_layer(
     style: &mut ComputedStyle,
-    keyframes: &KeyframeMap,
-    props: Option<&CustomPropScope>,
+    spec: &AnimationSpec,
+    source: KeyframeSource<'_>,
     elapsed_ms: Option<f64>,
-    vp: Viewport,
+    is_important: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(stops) = spec
+        .name
+        .as_deref()
+        .and_then(|name| source.keyframes.get(name))
+        .filter(|stops| !stops.is_empty())
+    else {
+        return false;
+    };
+    let props = source.props;
+    let mut flags = flags_for(style, source.viewport);
+    if elapsed_ms.is_none() && spec.delay_ms >= 0.0 {
+        if spec.fills_forwards() && spec.play_state != AnimationPlayState::Paused {
+            apply_final_keyframe_direct(style, &mut flags, stops, props);
+            return true;
+        }
+        if spec.delay_ms > 0.0 || spec.duration_ms <= 0.0 {
+            return false;
+        }
+    }
+    let elapsed = elapsed_ms.unwrap_or(0.0);
+    let Some(progress) = EffectTiming::of_spec(spec).progress_at(elapsed, false) else {
+        return false;
+    };
+    apply_stops(
+        style,
+        stops,
+        progress,
+        spec.timing_function,
+        source,
+        is_important,
+    );
+    true
+}
+
+/// Give `style` the values that `stops` have at `progress`.
+///
+/// `easing` is for the keyframes without their own easing.
+pub(super) fn apply_stops(
+    style: &mut ComputedStyle,
+    stops: &[KeyframeStop],
+    progress: f64,
+    easing: TimingFunction,
+    source: KeyframeSource<'_>,
+    is_important: &dyn Fn(&str) -> bool,
 ) {
-    let Some(spec) = style.animation.as_deref().cloned() else {
-        return;
-    };
-    if keyframes.is_empty() {
-        return;
+    let mut flags = flags_for(style, source.viewport);
+    let base = style.clone();
+    for prop in collect_animated_props(&base, stops) {
+        if is_important(&prop) {
+            continue;
+        }
+        let kf_stops = build_prop_stops(&base, flags, stops, &prop, source);
+        if kf_stops.is_empty() {
+            continue;
+        }
+        let val = eval_prop_stops(
+            &kf_stops,
+            &prop,
+            progress as f32,
+            easing,
+            base.interpolate_size_allow_keywords,
+        );
+        store_anim_value(style, &mut flags, &prop, val);
     }
-    let Some(name) = spec.name.as_deref() else {
-        return;
-    };
-    let Some(stops) = keyframes.get(name) else {
-        return;
-    };
-    if stops.is_empty() {
-        return;
-    }
-    let mut flags = InheritedFlags {
+}
+
+fn flags_for(style: &ComputedStyle, vp: Viewport) -> InheritedFlags {
+    InheritedFlags {
         lengths: LengthContext {
             font_size: style.font_size,
             root_font_size: style.root_font_size,
@@ -136,46 +156,21 @@ pub(super) fn apply_active_keyframes(
             viewport_height: vp.height,
         },
         ..InheritedFlags::default()
-    };
-
-    // Consume any per-element scrubbed animation time prepared by `apply_css_transitions`.
-    let elapsed_ms = take_pending_anim_elapsed_ms().or(elapsed_ms);
-
-    // Preserve static forwards-fill snapshot behavior when no clock is set and delay >= 0.
-    if elapsed_ms.is_none() && spec.delay_ms >= 0.0 {
-        if spec.fills_forwards() && spec.play_state != AnimationPlayState::Paused {
-            apply_final_keyframe_direct(style, &mut flags, stops, props);
-            return;
-        }
-        if spec.delay_ms > 0.0 || spec.duration_ms <= 0.0 {
-            return;
-        }
     }
+}
 
-    let elapsed = elapsed_ms.unwrap_or(0.0);
-    let Some(progress) = compute_animation_progress(&spec, elapsed) else {
-        return;
-    };
-    let base = style.clone();
-    let prop_names = collect_animated_props(stops);
-    for prop in prop_names {
-        let kf_stops = build_prop_stops(&base, flags, stops, &prop, props);
-        if kf_stops.is_empty() {
-            continue;
-        }
-        let val = eval_prop_stops(
-            &kf_stops,
-            &prop,
-            progress,
-            base.interpolate_size_allow_keywords,
-        );
-        if prop.starts_with("--") {
-            set_computed_custom_prop(style, &prop, val);
-        } else if val.starts_with("calc-size(") {
-            set_calc_size_prop(style, &prop, val);
-        } else {
-            apply_anim_declaration(style, &mut flags, &prop, &val);
-        }
+fn store_anim_value(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    prop: &str,
+    val: String,
+) {
+    if prop.starts_with("--") {
+        set_computed_custom_prop(style, prop, val);
+    } else if val.starts_with("calc-size(") {
+        set_calc_size_prop(style, prop, val);
+    } else {
+        apply_anim_declaration(style, flags, prop, &val);
     }
 }
 
@@ -220,7 +215,7 @@ pub(super) use super::anim_eval_props::set_calc_size_prop;
 fn apply_final_keyframe_direct(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
-    stops: &[super::keyframes::KeyframeStop],
+    stops: &[KeyframeStop],
     props: Option<&CustomPropScope>,
 ) {
     for decl in stops
@@ -242,65 +237,6 @@ fn apply_final_keyframe_direct(
     }
 }
 
-fn compute_animation_progress(spec: &AnimationSpec, elapsed_ms: f64) -> Option<f32> {
-    let duration_ms = f64::from(spec.duration_ms.max(0.0));
-    let delay_ms = f64::from(spec.delay_ms);
-    let iterations = match spec.iteration_count {
-        AnimationIterationCount::Infinite => f64::INFINITY,
-        AnimationIterationCount::Finite(n) => f64::from(n.max(0.0)),
-    };
-    let active_dur = duration_ms * iterations;
-    if elapsed_ms < delay_ms {
-        if !matches!(
-            spec.fill_mode,
-            AnimationFillMode::Backwards | AnimationFillMode::Both
-        ) {
-            return None;
-        }
-        let rev = matches!(
-            spec.direction,
-            AnimationDirection::Reverse | AnimationDirection::AlternateReverse
-        );
-        let directed = if rev { 1.0 } else { 0.0 };
-        return Some(spec.timing_function.eval(directed));
-    }
-    if active_dur.is_finite() && elapsed_ms >= delay_ms + active_dur {
-        if !spec.fills_forwards() {
-            return None;
-        }
-        let (iter, raw) = if iterations == 0.0 {
-            (0.0, 0.0)
-        } else if iterations.fract() == 0.0 {
-            ((iterations - 1.0).max(0.0), 1.0)
-        } else {
-            (iterations.floor(), iterations.fract())
-        };
-        let directed = apply_direction(raw, iter, spec.direction);
-        return Some(spec.timing_function.eval(directed as f32));
-    }
-    let local = (elapsed_ms - delay_ms).max(0.0);
-    let overall = if duration_ms <= 0.0 {
-        1.0
-    } else {
-        local / duration_ms
-    };
-    let iter = overall.floor();
-    let raw = (overall - iter).clamp(0.0, 1.0);
-    let directed = apply_direction(raw, iter, spec.direction);
-    Some(spec.timing_function.eval(directed as f32))
-}
-
-fn apply_direction(raw: f64, iter: f64, direction: AnimationDirection) -> f64 {
-    let odd = (iter as i64).rem_euclid(2) == 1;
-    let rev = match direction {
-        AnimationDirection::Normal => false,
-        AnimationDirection::Reverse => true,
-        AnimationDirection::Alternate => odd,
-        AnimationDirection::AlternateReverse => !odd,
-    };
-    if rev { 1.0 - raw } else { raw }
-}
-
 const FONT_LONGHANDS: &[&str] = &[
     "font-style",
     "font-weight",
@@ -311,7 +247,7 @@ const FONT_LONGHANDS: &[&str] = &[
     "font-family",
 ];
 
-fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<String> {
+fn collect_animated_props(base: &ComputedStyle, stops: &[KeyframeStop]) -> Vec<String> {
     let mut props = Vec::new();
     for decl in stops.iter().flat_map(|s| &s.declarations) {
         let p = decl.property.as_ref();
@@ -319,7 +255,10 @@ fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<Strin
             continue;
         }
         let items: &[&str] = if p == "font" { FONT_LONGHANDS } else { &[p] };
-        for &item in items {
+        for item in items
+            .iter()
+            .map(|item| logical_to_physical_prop(base, item))
+        {
             if !props.iter().any(|existing: &String| existing == item) {
                 props.push(item.to_owned());
             }
@@ -328,13 +267,22 @@ fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<Strin
     props
 }
 
+/// Value of one property in a keyframe.
+struct PropStop {
+    offset: f32,
+    value: String,
+    /// Easing up to the next keyframe, when the keyframe has its own.
+    easing: Option<TimingFunction>,
+}
+
 fn build_prop_stops(
     base: &ComputedStyle,
     flags: InheritedFlags,
-    stops: &[super::keyframes::KeyframeStop],
+    stops: &[KeyframeStop],
     prop: &str,
-    custom_props: Option<&CustomPropScope>,
-) -> Vec<(f32, String)> {
+    source: KeyframeSource<'_>,
+) -> Vec<PropStop> {
+    let custom_props = source.props;
     let base_val = if prop.starts_with("--") {
         custom_props
             .and_then(|cp| cp.get(prop))
@@ -351,6 +299,7 @@ fn build_prop_stops(
     let mut out = Vec::new();
     for stop in stops {
         let mut comp = KeyframeComposite::Replace;
+        let mut easing = None;
         let mut found: Option<(&str, String)> = None;
         for decl in &stop.declarations {
             let dp = decl.property.as_ref();
@@ -358,7 +307,11 @@ fn build_prop_stops(
                 if let Some(c) = KeyframeComposite::parse(&decl.value) {
                     comp = c;
                 }
-            } else if dp == prop || (dp == "font" && FONT_LONGHANDS.contains(&prop)) {
+            } else if dp == "animation-timing-function" {
+                easing = TimingFunction::parse(&decl.value);
+            } else if logical_to_physical_prop(base, dp) == prop
+                || (dp == "font" && FONT_LONGHANDS.contains(&prop))
+            {
                 let raw = if decl.has_var {
                     super::custom_props::resolve_var_references(&decl.value, custom_props)
                 } else {
@@ -370,19 +323,28 @@ fn build_prop_stops(
             }
         }
         if let Some((src_prop, raw)) = found {
-            let resolved = resolve_kf_value(base, flags, prop, src_prop, &raw);
+            let resolved = resolve_kf_value(base, flags, prop, src_prop, &raw, source);
             let composed = compose_css_value(prop, &base_val, &resolved, comp);
-            out.push((stop.offset, composed));
+            out.push(PropStop {
+                offset: stop.offset,
+                value: composed,
+                easing,
+            });
         }
     }
     if out.is_empty() {
         return out;
     }
-    if out.first().is_some_and(|s| s.0 > f32::EPSILON) {
-        out.insert(0, (0.0, base_val.clone()));
+    let base_stop = |offset, value| PropStop {
+        offset,
+        value,
+        easing: None,
+    };
+    if out.first().is_some_and(|s| s.offset > f32::EPSILON) {
+        out.insert(0, base_stop(0.0, base_val.clone()));
     }
-    if out.last().is_some_and(|s| s.0 < 1.0 - f32::EPSILON) {
-        out.push((1.0, base_val));
+    if out.last().is_some_and(|s| s.offset < 1.0 - f32::EPSILON) {
+        out.push(base_stop(1.0, base_val));
     }
     out
 }
@@ -393,17 +355,14 @@ fn resolve_kf_value(
     prop: &str,
     src_prop: &str,
     raw: &str,
+    source: KeyframeSource<'_>,
 ) -> String {
     if prop.starts_with("--") {
         return raw.trim().to_owned();
     }
     let lower = raw.trim().to_ascii_lowercase();
     if (lower == "inherit" || (lower == "unset" && prop == "text-shadow"))
-        && let Some(val) = CURRENT_PARENT_STYLE.with(|cell| {
-            cell.borrow()
-                .as_ref()
-                .and_then(|p| extract_computed_prop(p, prop))
-        })
+        && let Some(val) = extract_computed_prop(source.parent, prop)
     {
         return val;
     }
@@ -445,7 +404,18 @@ fn resolve_kf_value(
     }
     let mut tmp = base.clone();
     let mut f = flags;
-    apply_anim_declaration(&mut tmp, &mut f, src_prop, raw);
+    if WideKeyword::parse(raw.trim()).is_some() {
+        let origins = CascadeOrigins {
+            parent: source.parent,
+            ua: source.ua,
+            prev_layer: None,
+        };
+        for decl in parse_declaration_list(&format!("{src_prop}:{raw}")) {
+            apply_with_vars(&mut tmp, &mut f, &origins, &decl, source.props, None);
+        }
+    } else {
+        apply_anim_declaration(&mut tmp, &mut f, src_prop, raw);
+    }
     extract_computed_prop(&tmp, prop).unwrap_or_else(|| raw.to_owned())
 }
 
@@ -468,214 +438,28 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
 }
 
 fn eval_prop_stops(
-    stops: &[(f32, String)],
+    stops: &[PropStop],
     prop: &str,
     progress: f32,
+    easing: TimingFunction,
     allow_keywords: bool,
 ) -> String {
-    if stops.len() == 1 {
-        return stops[0].1.clone();
-    }
-    let idx = if progress < stops[0].0 {
-        0
-    } else if progress > stops[stops.len() - 1].0 {
-        stops.len() - 2
-    } else {
-        stops
-            .windows(2)
-            .rposition(|w| progress >= w[0].0 && progress <= w[1].0)
-            .unwrap_or(stops.len() - 2)
+    let segment = stops
+        .windows(2)
+        .rfind(|w| progress >= w[0].offset)
+        .or_else(|| stops.windows(2).next());
+    let Some([a, b]) = segment else {
+        return stops.first().map(|s| s.value.clone()).unwrap_or_default();
     };
-    let (a, b) = (&stops[idx], &stops[idx + 1]);
-    let span = b.0 - a.0;
-    let seg_t = if span.abs() < 1e-6 {
+    let span = b.offset - a.offset;
+    let part = if span.abs() < 1e-6 {
         1.0
     } else {
-        (progress - a.0) / span
+        a.easing
+            .unwrap_or(easing)
+            .eval((progress - a.offset) / span)
     };
-    interpolate_css_value_with_options(prop, &a.1, &b.1, seg_t, allow_keywords)
-}
-
-/// Track previous computed style per element and interpolate changed properties
-/// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
-#[cfg(test)]
-pub(super) fn apply_css_transitions(
-    dom: &SlabDom,
-    slot: &NodeSlot,
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-) {
-    apply_css_transitions_with_starting(dom, slot, style, flags, None);
-}
-
-/// Track previous computed style per element and interpolate changed properties
-/// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
-///
-/// When `starting` is provided and the element is newly rendered (`prev` is `None` or had
-/// `display: none`), `starting` is used as the before-change style per CSS Transitions 2.
-pub(super) fn apply_css_transitions_with_starting(
-    dom: &SlabDom,
-    slot: &NodeSlot,
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-    starting: Option<&ComputedStyle>,
-) {
-    apply_css_transitions_inner(dom, slot, None, style, flags, starting);
-}
-
-/// Track previous computed style per pseudo-element and interpolate changed properties
-/// matching `style.transitions`, using `starting` as the before-change style when newly rendered.
-pub(super) fn apply_css_transitions_for_pseudo(
-    dom: &SlabDom,
-    slot: &NodeSlot,
-    kind: PseudoElementKind,
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-    starting: Option<&ComputedStyle>,
-) {
-    apply_css_transitions_inner(dom, slot, Some(kind), style, flags, starting);
-}
-
-/// Mark cached pseudo-element styles as `display: none` when their owner is hidden.
-pub(super) fn mark_pseudo_transition_cache_hidden(dom: &SlabDom, slot: &NodeSlot) {
-    let dom_ptr = dom as *const SlabDom as usize;
-    TRANSITION_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        for kind in [PseudoElementKind::Before, PseudoElementKind::After] {
-            let key = (dom_ptr, slot.slot_index, Some(kind));
-            if let Some(e) = cache.entries.get_mut(&key) {
-                e.style.display = super::types::Display::None;
-            }
-        }
-    });
-}
-
-fn apply_css_transitions_inner(
-    dom: &SlabDom,
-    slot: &NodeSlot,
-    pseudo: Option<PseudoElementKind>,
-    style: &mut ComputedStyle,
-    mut flags: InheritedFlags,
-    starting: Option<&ComputedStyle>,
-) {
-    if !slot.is_real_element() {
-        if pseudo.is_none() {
-            set_pending_anim_elapsed_ms(None);
-        }
-        return;
-    }
-    let key: TransitionCacheKey = (dom as *const SlabDom as usize, slot.slot_index, pseudo);
-    let target = TransitionTarget {
-        dom_ptr: key.0,
-        slot_index: slot.slot_index,
-        generation: slot.generation,
-        pseudo,
-    };
-    if pseudo.is_none() {
-        let scrubbed = style
-            .animation
-            .as_deref()
-            .and_then(|a| a.name.as_deref())
-            .and_then(|name| {
-                get_active_css_animation_time(key.0, slot.slot_index, slot.generation, name)
-            });
-        set_pending_anim_elapsed_ms(scrubbed);
-    }
-    let full = in_full_cascade();
-    let read_only = read_only_transitions();
-    let prev = TRANSITION_CACHE.with(|c| {
-        c.borrow()
-            .entries
-            .get(&key)
-            .filter(|e| e.generation == slot.generation)
-            .map(|e| {
-                (
-                    e.style.clone(),
-                    e.custom_props.clone(),
-                    e.sizing_kws.clone(),
-                )
-            })
-    });
-    let use_starting = starting.filter(|_| {
-        style.display != super::types::Display::None
-            && prev
-                .as_ref()
-                .is_none_or(|(ps, _, _)| ps.display == super::types::Display::None)
-    });
-    if full && style.transitions.is_empty() && prev.is_none() && use_starting.is_none() {
-        return;
-    }
-    let next = style.clone();
-    let (next_custom, next_sizing) = if pseudo.is_some() {
-        (FxHashMap::default(), FxHashMap::default())
-    } else {
-        extract_inline_anim_props(slot)
-    };
-    if !read_only { prune_stale_transitions(target, &next); }
-    let overrides = matching_active_overrides(target, &next, &next_custom, &next_sizing);
-    for ov in &overrides {
-        if ov.behavior == TransitionBehavior::AllowDiscrete || !is_discrete_prop(&ov.property) {
-            apply_interpolated_transition(
-                style,
-                &mut flags,
-                &ov.property,
-                &ov.from_val,
-                &ov.to_val,
-                ov.eased,
-                ov.allow_keywords,
-            );
-        }
-    }
-    let owned_starting =
-        use_starting.map(|s| (s.clone(), next_custom.clone(), next_sizing.clone()));
-    if !read_only
-        && let Some((ps, pc, pk)) = owned_starting.as_ref().or(prev.as_ref())
-        && !next.transitions.is_empty()
-    {
-        apply_matching_transitions(
-            target,
-            ps,
-            &next,
-            pc,
-            &next_custom,
-            pk,
-            &next_sizing,
-            style,
-            flags,
-        );
-    }
-    if !read_only && (!full || (next.transitions.is_empty() && !has_active_transition(target))) {
-        store_prev_style(key, slot.generation, next, next_custom, next_sizing);
-    }
-}
-
-fn store_prev_style(
-    key: TransitionCacheKey,
-    generation: u32,
-    style: ComputedStyle,
-    custom_props: FxHashMap<String, String>,
-    sizing_kws: FxHashMap<String, String>,
-) {
-    TRANSITION_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        if !cache.entries.contains_key(&key) {
-            while cache.order.len() >= MAX_TRANSITION_ENTRIES {
-                if let Some(old) = cache.order.pop_front() {
-                    cache.entries.remove(&old);
-                }
-            }
-            cache.order.push_back(key);
-        }
-        cache.entries.insert(
-            key,
-            PrevStyleEntry {
-                generation,
-                style,
-                custom_props,
-                sizing_kws,
-            },
-        );
-    });
+    interpolate_css_value_with_options(prop, &a.value, &b.value, part, allow_keywords)
 }
 
 pub(super) fn compose_origin(prop: &str, base: &str, val: &str) -> Option<String> {
@@ -800,12 +584,31 @@ pub(super) fn text_decor_zero_endpoint(
 
 #[cfg(test)]
 mod tests {
+    use super::super::anim_eval_css::is_discrete_prop;
+    use super::super::anim_test_support::{apply_active_keyframes, set_style, with_source};
+    use super::super::keyframes::KeyframeMap;
     use super::*;
     use crate::css::at_rules::MediaEnv;
     use crate::css::keyframes::parse_keyframes_from_stylesheet;
-    use crate::css::transitions::TransitionSpec;
+    use crate::css::transitions::{TransitionBehavior, TransitionSpec};
     use crate::css::types::{Color, Length};
     use crate::dom::parse_html_chunked;
+
+    fn resolve_in(
+        parent: &ComputedStyle,
+        base: &ComputedStyle,
+        flags: InheritedFlags,
+        prop: &str,
+        raw: &str,
+    ) -> String {
+        with_source(&KeyframeMap::default(), parent, |source| {
+            resolve_kf_value(base, flags, prop, prop, raw, source)
+        })
+    }
+
+    fn resolve(base: &ComputedStyle, flags: InheritedFlags, prop: &str, raw: &str) -> String {
+        resolve_in(&ComputedStyle::default(), base, flags, prop, raw)
+    }
 
     #[test]
     fn negative_delay_keyframes_interpolate_at_zero_elapsed() {
@@ -829,7 +632,7 @@ mod tests {
             "animation-timing-function",
             "linear",
         );
-        apply_active_keyframes(&mut style, &kf, None, None, Viewport::default());
+        apply_active_keyframes(&mut style, &kf, None);
         assert_eq!(
             style.background,
             Some(Color {
@@ -854,7 +657,7 @@ mod tests {
             opacity: 0.0,
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut initial, flags);
+        set_style(&dom, slot, &mut initial, flags);
         assert!((initial.opacity - 0.0).abs() < 1e-5);
 
         let mut changed = ComputedStyle {
@@ -868,7 +671,7 @@ mod tests {
             }],
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut changed, flags);
+        set_style(&dom, slot, &mut changed, flags);
         assert!((changed.opacity - 0.5).abs() < 1e-4);
     }
 
@@ -940,22 +743,20 @@ mod tests {
             height: Length::Px(200.0),
             ..ComputedStyle::default()
         };
-        set_current_parent_style(Some(&parent));
         let base = ComputedStyle {
             height: Length::Px(10.0),
             ..ComputedStyle::default()
         };
         assert_eq!(
-            resolve_kf_value(
+            resolve_in(
+                &parent,
                 &base,
                 InheritedFlags::default(),
-                "height",
                 "height",
                 "inherit"
             ),
             "200px"
         );
-        set_current_parent_style(None);
     }
 
     #[test]
@@ -1019,7 +820,7 @@ mod tests {
             "animation-timing-function",
             "linear",
         );
-        apply_active_keyframes(&mut s, &kf, None, None, Viewport::default());
+        apply_active_keyframes(&mut s, &kf, None);
         assert_eq!(
             s.computed_colors
                 .as_deref()
@@ -1047,7 +848,7 @@ mod tests {
         };
         super::super::keyframes::apply_animation_declaration(&mut s, "animation-duration", "1s");
         super::super::keyframes::apply_animation_declaration(&mut s, "animation-name", "green");
-        apply_active_keyframes(&mut s, &kf, None, None, Viewport::default());
+        apply_active_keyframes(&mut s, &kf, None);
         assert_eq!(
             s.color,
             Some(Color {
@@ -1075,7 +876,7 @@ mod tests {
             "animation-timing-function",
             "linear",
         );
-        apply_active_keyframes(&mut s2, &kf2, None, None, Viewport::default());
+        apply_active_keyframes(&mut s2, &kf2, None);
         assert_eq!(
             s2.computed_colors
                 .as_deref()
@@ -1110,28 +911,20 @@ mod tests {
             }],
             ..ComputedStyle::default()
         };
-        set_current_parent_style(Some(&parent));
         assert_eq!(
-            resolve_kf_value(
+            resolve_in(
+                &parent,
                 &ComputedStyle::default(),
                 InheritedFlags::default(),
-                "text-shadow",
                 "text-shadow",
                 "unset"
             ),
             "rgb(255, 165, 0) 30px 10px 30px"
         );
         assert_eq!(
-            resolve_kf_value(
-                &parent,
-                InheritedFlags::default(),
-                "text-shadow",
-                "text-shadow",
-                "initial"
-            ),
+            resolve(&parent, InheritedFlags::default(), "text-shadow", "initial"),
             "none"
         );
-        set_current_parent_style(None);
     }
 
     #[test]
@@ -1220,7 +1013,7 @@ mod tests {
             opacity: 0.0,
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut initial, flags);
+        set_style(&dom, slot, &mut initial, flags);
 
         let spec = TransitionSpec {
             property: "opacity".to_owned(),
@@ -1236,7 +1029,7 @@ mod tests {
                 transitions: vec![spec.clone()],
                 ..ComputedStyle::default()
             };
-            apply_css_transitions(&dom, slot, &mut during_full, flags);
+            set_style(&dom, slot, &mut during_full, flags);
             // A full pass samples the transition too, but keeps the cached start value.
             assert!((during_full.opacity - 0.5).abs() < 1e-4);
         }
@@ -1246,7 +1039,7 @@ mod tests {
             transitions: vec![spec],
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut after_full, flags);
+        set_style(&dom, slot, &mut after_full, flags);
         assert!((after_full.opacity - 0.5).abs() < 1e-4);
     }
 
@@ -1260,34 +1053,10 @@ mod tests {
             ..ComputedStyle::default()
         };
         let flags = InheritedFlags::default();
-        assert_eq!(
-            resolve_kf_value(&base, flags, "outline-width", "outline-width", "initial"),
-            "3px"
-        );
-        assert_eq!(
-            resolve_kf_value(&base, flags, "outline-width", "outline-width", "unset"),
-            "3px"
-        );
-        assert_eq!(
-            resolve_kf_value(
-                &base,
-                flags,
-                "border-top-width",
-                "border-top-width",
-                "initial"
-            ),
-            "3px"
-        );
-        assert_eq!(
-            resolve_kf_value(
-                &base,
-                flags,
-                "column-rule-width",
-                "column-rule-width",
-                "initial"
-            ),
-            "3px"
-        );
+        assert_eq!(resolve(&base, flags, "outline-width", "initial"), "3px");
+        assert_eq!(resolve(&base, flags, "outline-width", "unset"), "3px");
+        assert_eq!(resolve(&base, flags, "border-top-width", "initial"), "3px");
+        assert_eq!(resolve(&base, flags, "column-rule-width", "initial"), "3px");
         let mut deco_style = ComputedStyle::default();
         deco_style.text_decoration.color = Some(Color {
             r: 10,
@@ -1443,10 +1212,7 @@ mod tests {
             },
             ..ComputedStyle::default()
         };
-        assert_eq!(
-            resolve_kf_value(&base_pad, flags, "padding", "padding", "initial"),
-            "0px"
-        );
+        assert_eq!(resolve(&base_pad, flags, "padding", "initial"), "0px");
         assert_eq!(
             extract_computed_prop(&base_pad, "padding").as_deref(),
             Some("10px")
@@ -1459,7 +1225,7 @@ mod tests {
             .expect("target slot");
         let slot = dom.get(slot_idx).expect("slot");
         let mut s0 = ComputedStyle::default();
-        apply_css_transitions(&dom, slot, &mut s0, flags);
+        set_style(&dom, slot, &mut s0, flags);
         let mut s1 = ComputedStyle {
             padding: super::super::types::BoxEdges {
                 top: 20.0,
@@ -1476,7 +1242,7 @@ mod tests {
             }],
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut s1, flags);
+        set_style(&dom, slot, &mut s1, flags);
         assert_eq!(
             extract_computed_prop(&s1, "padding").as_deref(),
             Some("10px 20px 30px 40px")
@@ -1527,7 +1293,7 @@ mod tests {
             },
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut p0, flags);
+        set_style(&dom, slot, &mut p0, flags);
         let mut p1 = ComputedStyle {
             padding: super::super::types::BoxEdges {
                 top: 0.0,
@@ -1544,7 +1310,7 @@ mod tests {
             }],
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut p1, flags);
+        set_style(&dom, slot, &mut p1, flags);
         assert_eq!(
             extract_computed_prop(&p1, "padding-inline").as_deref(),
             Some("13px")
@@ -1607,7 +1373,7 @@ mod tests {
             "animation-timing-function",
             "linear",
         );
-        apply_active_keyframes(&mut s, &kf, None, None, Viewport::default());
+        apply_active_keyframes(&mut s, &kf, None);
         assert_eq!(s.padding.left, 13.0);
         assert_eq!(s.padding.right, 13.0);
 
@@ -1624,7 +1390,7 @@ mod tests {
             margin: super::super::types::BoxEdges::default(),
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut base, flags);
+        set_style(&dom, slot, &mut base, flags);
         let mut target = ComputedStyle {
             writing_mode: super::super::writing_bidi::WritingMode::VerticalRl,
             direction: Some(crate::text_shaping::TextDirection::Rtl),
@@ -1652,7 +1418,7 @@ mod tests {
             ..ComputedStyle::default()
         };
         let _guard = FullCascadeGuard::enter();
-        apply_css_transitions(&dom, slot, &mut target, flags);
+        set_style(&dom, slot, &mut target, flags);
         drop(_guard);
         assert_eq!(target.width, Length::Px(50.0));
         assert_eq!(target.margin.bottom, 50.0);
@@ -1670,7 +1436,7 @@ mod tests {
             height: Length::Auto,
             ..ComputedStyle::default()
         };
-        apply_css_transitions(&dom, slot, &mut initial, flags);
+        set_style(&dom, slot, &mut initial, flags);
         let mut changed = ComputedStyle {
             height: Length::Px(20.0),
             transitions: vec![TransitionSpec {
@@ -1686,7 +1452,7 @@ mod tests {
             ..ComputedStyle::default()
         };
         let _guard = FullCascadeGuard::enter();
-        apply_css_transitions(&dom, slot, &mut changed, flags);
+        set_style(&dom, slot, &mut changed, flags);
         drop(_guard);
         assert_eq!(changed.height, Length::Auto);
     }
@@ -1713,11 +1479,11 @@ mod tests {
         };
         let flags = InheritedFlags::default();
         assert_eq!(
-            resolve_kf_value(&base, flags, "outline-color", "outline-color", "initial"),
+            resolve(&base, flags, "outline-color", "initial"),
             "rgb(0, 0, 0)"
         );
         assert_eq!(
-            resolve_kf_value(&base, flags, "outline-color", "outline-color", "unset"),
+            resolve(&base, flags, "outline-color", "unset"),
             "rgb(0, 0, 0)"
         );
     }
@@ -1731,14 +1497,8 @@ mod tests {
             extract_computed_prop(&base, "margin-top").as_deref(),
             Some("10%")
         );
-        assert_eq!(
-            resolve_kf_value(&base, flags, "margin-top", "margin-top", "20%"),
-            "20%"
-        );
-        assert_eq!(
-            resolve_kf_value(&base, flags, "margin-top", "margin-top", "auto"),
-            "auto"
-        );
+        assert_eq!(resolve(&base, flags, "margin-top", "20%"), "20%");
+        assert_eq!(resolve(&base, flags, "margin-top", "auto"), "auto");
         assert_eq!(
             compose_css_value("margin-top", "10%", "100px", KeyframeComposite::Add),
             "calc(10% + 100px)"
@@ -1785,43 +1545,19 @@ mod tests {
         };
         let flags = InheritedFlags::default();
         assert_eq!(
-            resolve_kf_value(
-                &base,
-                flags,
-                "background-color",
-                "background-color",
-                "initial"
-            ),
+            resolve(&base, flags, "background-color", "initial"),
             "rgba(0, 0, 0, 0)"
         );
         assert_eq!(
-            resolve_kf_value(
-                &base,
-                flags,
-                "background-color",
-                "background-color",
-                "unset"
-            ),
+            resolve(&base, flags, "background-color", "unset"),
             "rgba(0, 0, 0, 0)"
         );
         assert_eq!(
-            resolve_kf_value(
-                &base,
-                flags,
-                "background-position",
-                "background-position",
-                "initial"
-            ),
+            resolve(&base, flags, "background-position", "initial"),
             "0% 0%"
         );
         assert_eq!(
-            resolve_kf_value(
-                &base,
-                flags,
-                "background-position",
-                "background-position",
-                "unset"
-            ),
+            resolve(&base, flags, "background-position", "unset"),
             "0% 0%"
         );
         base.text_decoration.thickness_from_font = true;
@@ -1890,20 +1626,18 @@ mod tests {
             ..ComputedStyle::default()
         };
         assert_eq!(
-            resolve_kf_value(
+            resolve(
                 &base,
                 InheritedFlags::default(),
-                "filter",
                 "filter",
                 "drop-shadow(0px 0px)"
             ),
             "drop-shadow(rgb(0, 0, 255) 0px 0px 0px)"
         );
         assert_eq!(
-            resolve_kf_value(
+            resolve(
                 &base,
                 InheritedFlags::default(),
-                "backdrop-filter",
                 "backdrop-filter",
                 "drop-shadow(0px 0px)"
             ),
@@ -2043,7 +1777,7 @@ mod tests {
         ];
         for (ms, exp_filter, exp_width) in cases {
             let mut s = base.clone();
-            apply_active_keyframes(&mut s, &kf, None, Some(ms), Viewport::default());
+            apply_active_keyframes(&mut s, &kf, Some(ms));
             assert_eq!(
                 extract_computed_prop(&s, "filter").as_deref(),
                 Some(exp_filter),
@@ -2077,7 +1811,7 @@ mod tests {
         );
         for (ms, expected) in [(300.0, "auto"), (500.0, "middle"), (1000.0, "middle")] {
             let mut s = base.clone();
-            apply_active_keyframes(&mut s, &kf, None, Some(ms), Viewport::default());
+            apply_active_keyframes(&mut s, &kf, Some(ms));
             assert_eq!(
                 extract_computed_prop(&s, "dominant-baseline").as_deref(),
                 Some(expected),
@@ -2092,7 +1826,7 @@ mod tests {
         let slot = dom.get(slot_idx).expect("slot");
         let flags = InheritedFlags::default();
         let mut prev = ComputedStyle::default();
-        apply_css_transitions(&dom, slot, &mut prev, flags);
+        set_style(&dom, slot, &mut prev, flags);
 
         let mut next = ComputedStyle {
             transitions: vec![TransitionSpec {
@@ -2107,7 +1841,7 @@ mod tests {
         next.computed_colors
             .get_or_insert_with(Box::default)
             .insert("dominant-baseline".to_owned(), "middle".to_owned());
-        apply_css_transitions(&dom, slot, &mut next, flags);
+        set_style(&dom, slot, &mut next, flags);
         assert_eq!(
             extract_computed_prop(&next, "dominant-baseline").as_deref(),
             Some("auto")
@@ -2127,7 +1861,6 @@ mod tests {
         };
         let bar1 = find_slot("bar1");
         let bar2 = find_slot("bar2");
-        let dom_ptr = &dom as *const SlabDom as usize;
         let flags = InheritedFlags::default();
         let make_style = |transform: &str, with_transition: bool| {
             let mut s = ComputedStyle::default();
@@ -2150,14 +1883,14 @@ mod tests {
         // Initial unchecked state seeds TRANSITION_CACHE.
         let mut s1_init = make_style("translate(2px) rotate(35deg)", true);
         let mut s2_init = make_style("translate(10px) rotate(145deg)", true);
-        apply_css_transitions(&dom, bar1, &mut s1_init, flags);
-        apply_css_transitions(&dom, bar2, &mut s2_init, flags);
+        set_style(&dom, bar1, &mut s1_init, flags);
+        set_style(&dom, bar2, &mut s2_init, flags);
 
         // Incremental toggle to :checked starts t=0 transition back at unchecked matrix.
         let mut s1_inc = make_style("translate(2px) rotate(-35deg)", true);
         let mut s2_inc = make_style("translate(10px) rotate(215deg)", true);
-        apply_css_transitions(&dom, bar1, &mut s1_inc, flags);
-        apply_css_transitions(&dom, bar2, &mut s2_inc, flags);
+        set_style(&dom, bar1, &mut s1_inc, flags);
+        set_style(&dom, bar2, &mut s2_inc, flags);
         let s1_t0 = extract_computed_prop(&s1_inc, "transform").expect("bar1 t=0 transform");
         let s2_t0 = extract_computed_prop(&s2_inc, "transform").expect("bar2 t=0 transform");
         assert!(s1_t0.starts_with("matrix("), "expected matrix, got {s1_t0}");
@@ -2181,8 +1914,8 @@ mod tests {
             let _ro = ReadOnlyTransitionsGuard::enter();
             let mut s1_fresh = make_style("translate(2px) rotate(-35deg)", true);
             let mut s2_fresh = make_style("translate(10px) rotate(215deg)", true);
-            apply_css_transitions(&dom, bar1, &mut s1_fresh, flags);
-            apply_css_transitions(&dom, bar2, &mut s2_fresh, flags);
+            set_style(&dom, bar1, &mut s1_fresh, flags);
+            set_style(&dom, bar2, &mut s2_fresh, flags);
             assert_eq!(
                 extract_computed_prop(&s1_fresh, "transform").as_deref(),
                 Some(s1_t0.as_str())
@@ -2192,21 +1925,6 @@ mod tests {
                 Some(s2_t0.as_str())
             );
         }
-
-        super::super::anim_eval_transitions::cancel_active_transition(
-            dom_ptr,
-            bar1.slot_index,
-            bar1.generation,
-            None,
-            "transform",
-        );
-        super::super::anim_eval_transitions::cancel_active_transition(
-            dom_ptr,
-            bar2.slot_index,
-            bar2.generation,
-            None,
-            "transform",
-        );
     }
 
     #[test]
@@ -2236,7 +1954,7 @@ mod tests {
                 "animation-timing-function",
                 "linear",
             );
-            apply_active_keyframes(&mut style, &kf, None, None, Viewport::default());
+            apply_active_keyframes(&mut style, &kf, None);
             assert_eq!(
                 extract_computed_prop(&style, "color-interpolation-filters").as_deref(),
                 Some(expected),
@@ -2251,7 +1969,7 @@ mod tests {
         let slot = dom.get(slot_idx).expect("slot");
         let flags = InheritedFlags::default();
         let mut prev = ComputedStyle::default();
-        apply_css_transitions(&dom, slot, &mut prev, flags);
+        set_style(&dom, slot, &mut prev, flags);
         let mut next = ComputedStyle {
             transitions: vec![TransitionSpec {
                 property: "color-interpolation-filters".to_owned(),
@@ -2265,7 +1983,7 @@ mod tests {
         next.computed_colors
             .get_or_insert_with(Box::default)
             .insert("color-interpolation-filters".to_owned(), "auto".to_owned());
-        apply_css_transitions(&dom, slot, &mut next, flags);
+        set_style(&dom, slot, &mut next, flags);
         assert_eq!(
             extract_computed_prop(&next, "color-interpolation-filters").as_deref(),
             Some("linearrgb")
@@ -2297,7 +2015,7 @@ mod tests {
             "animation-fill-mode",
             "both",
         );
-        apply_active_keyframes(&mut style, &kf, None, None, Viewport::default());
+        apply_active_keyframes(&mut style, &kf, None);
         assert_eq!(
             style
                 .computed_colors

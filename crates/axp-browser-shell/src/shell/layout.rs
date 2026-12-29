@@ -45,6 +45,8 @@ pub fn layout_input_from_shell(state: &ShellState) -> LayoutInput {
         tabs,
         split_panes: None,
         show_home_button: state.settings.show_home_button,
+        can_go_back: state.back_command().is_some(),
+        can_go_forward: state.forward_command().is_some(),
         omnibox_text: state.omnibox.text.clone(),
         omnibox_focused: state.omnibox.focused,
         active_profile_name,
@@ -675,6 +677,7 @@ mod tests {
             &[(42, "Example".to_owned(), "https://example.com".to_owned())],
             Some(42),
         );
+        state.set_active_tab_history(true, true);
         let layout = compute_shell_layout(&state, 1280, 800);
         let rects = toolbar_control_rects(&layout);
 

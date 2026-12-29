@@ -27,13 +27,33 @@ where
     spawn_http_router_on("127.0.0.1", handler).await
 }
 
+/// Serve on `address`, which must be free.
+pub(super) async fn spawn_http_router_at<F>(
+    address: std::net::SocketAddr,
+    handler: F,
+) -> (String, u16, JoinHandle<()>)
+where
+    F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind(address).await.expect("bind loopback");
+    serve_router(listener, handler)
+}
+
 /// Serve on loopback address `ip`. Another address is another site.
 pub(super) async fn spawn_http_router_on<F>(ip: &str, handler: F) -> (String, u16, JoinHandle<()>)
 where
     F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
 {
     let listener = TcpListener::bind((ip, 0)).await.expect("bind loopback");
-    let port = listener.local_addr().expect("local_addr").port();
+    serve_router(listener, handler)
+}
+
+fn serve_router<F>(listener: TcpListener, handler: F) -> (String, u16, JoinHandle<()>)
+where
+    F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
+{
+    let address = listener.local_addr().expect("local_addr");
+    let port = address.port();
     let handler = Arc::new(handler);
     let task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
@@ -65,7 +85,7 @@ where
             });
         }
     });
-    (format!("http://{ip}:{port}"), port, task)
+    (format!("http://{address}"), port, task)
 }
 
 pub(super) async fn run_bench_url_done(url: &str, timeout_secs: u64) -> String {

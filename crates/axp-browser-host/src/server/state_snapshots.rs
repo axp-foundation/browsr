@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::adapter::EngineAdapter;
 use crate::server::state::BrowserServerState;
+use crate::server::tab_snapshot::TabSnapshot;
 
 /// Maximum number of list entries included in a pushed `StateSnapshot` payload.
 const MAX_SNAPSHOT_ITEMS: usize = 200;
@@ -41,24 +42,39 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         serde_json::to_string(&value).ok()
     }
 
+    /// Build one row of the tab list, with the history position of the tab.
+    pub(super) fn tab_row_value(&self, tab: &TabSnapshot) -> Value {
+        let view = self.active_tab_view(Some(tab.tab_id));
+        json!({
+            "tab_id": tab.tab_id,
+            "profile_id": tab.profile_id,
+            "url": tab.url,
+            "revision": tab.revision,
+            "control_generation": tab.control_generation,
+            "can_go_back": view.can_go_back,
+            "can_go_forward": view.can_go_forward,
+            "load_error": self.load_error_value(tab.tab_id),
+        })
+    }
+
+    /// Describe the load of `tab_id` that failed last. `null` means that its page shows.
+    fn load_error_value(&self, tab_id: u64) -> Value {
+        let Ok(history) = self.tab_history.lock() else {
+            return Value::Null;
+        };
+        history.failure(tab_id).map_or(
+            Value::Null,
+            |(failure, _)| json!({ "kind": failure.kind, "url": failure.url }),
+        )
+    }
+
     fn snapshot_tabs_value(&self) -> Value {
         let snaps = self.list_snapshots();
         let active_tab_id = self
             .active_tab_id(1)
             .or_else(|| snaps.first().map(|s| s.tab_id));
         let (bounded, total_count) = take_tail(snaps, MAX_SNAPSHOT_ITEMS);
-        let tabs: Vec<Value> = bounded
-            .iter()
-            .map(|s| {
-                json!({
-                    "tab_id": s.tab_id,
-                    "profile_id": s.profile_id,
-                    "url": s.url,
-                    "revision": s.revision,
-                    "control_generation": s.control_generation,
-                })
-            })
-            .collect();
+        let tabs: Vec<Value> = bounded.iter().map(|s| self.tab_row_value(s)).collect();
         json!({
             "active_tab_id": active_tab_id,
             "tabs": tabs,

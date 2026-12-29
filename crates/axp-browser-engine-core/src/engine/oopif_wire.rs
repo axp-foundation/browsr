@@ -67,6 +67,7 @@ pub(super) fn cross_agent_to_wire(msg: &CrossAgentMessage) -> WireCrossProcessMe
             child_frame_id: *child_frame_id,
             iframe_slot: *iframe_slot,
         },
+        CrossAgentMessage::Window(message) => WireCrossProcessMessage::Window(message.clone()),
     }
 }
 
@@ -97,6 +98,10 @@ pub(super) fn maybe_queue_remote_cross_agent_msg(
             let resolved_peer = frame.port_table.peer_of(*port_id).unwrap_or(*peer_id);
             frame.port_table.owner_of(*port_id).is_none()
                 && frame.port_table.owner_of(resolved_peer).is_none()
+        }
+        CrossAgentMessage::Window(message) => {
+            frame.frame_tree.apply_window_request(message);
+            true
         }
     };
     if !target_remote {

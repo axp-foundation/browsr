@@ -58,14 +58,17 @@ pub(super) fn measure_intrinsic_width(
         ..space
     };
 
-    let raw_w = if node.formatting_context == FormattingContext::Replaced
-        || node.kind == BoxKind::Replaced
+    let is_filled_button = tree
+        .replaced_meta(box_id)
+        .is_some_and(|m| m.kind == ReplacedKind::Button)
+        && !tree.children(box_id).is_empty();
+    let has_width = matches!(style.width, Length::Px(px) if px.is_finite());
+    let raw_w = if (node.formatting_context == FormattingContext::Replaced
+        || node.kind == BoxKind::Replaced)
+        // The content of a button counts only without a width of its own.
+        && !(is_filled_button && has_width)
     {
-        if tree
-            .replaced_meta(box_id)
-            .is_some_and(|m| m.kind == ReplacedKind::Button)
-            && !tree.children(box_id).is_empty()
-        {
+        if is_filled_button {
             if matches!(style.display, Display::Flex)
                 || style.display_computed.as_deref() == Some("inline-flex")
             {

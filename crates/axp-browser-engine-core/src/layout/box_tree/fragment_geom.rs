@@ -1,8 +1,5 @@
 //! Direct geometry queries over `BoxTree` + `PlacedChild` without materializing a `LayoutTree`.
 
-#[cfg(test)]
-use std::collections::{HashMap, HashSet};
-
 use crate::css::{ComputedStyle, Position, StyleMap};
 use crate::dom::SlabDom;
 use crate::layout::geometry::ClientMetrics;
@@ -11,10 +8,9 @@ use crate::layout::tree::HitLayer;
 use crate::layout::tree::{Rect, Viewport};
 
 use super::fc::{Fragment, PlacedChild};
-#[cfg(test)]
-use super::fc_emit::resolve_frame_flags;
 use super::fc_emit::{child_pct_base_width, resolve_box_edges, resolve_frame_position};
-use super::tree::{BoxId, BoxTree};
+use super::scroll_area::{ScrollWalk, page_overflow};
+use super::tree::{BoxId, BoxTree, LayoutBoxNode};
 
 fn finite_or(v: f32, fallback: f32) -> f32 {
     if v.is_finite() { v } else { fallback }
@@ -37,6 +33,10 @@ pub struct FragmentBoxGeom {
     pub is_fixed: bool,
     /// Whether `position: sticky` applies to this box.
     pub is_sticky: bool,
+    /// Whether this box or one around it is fixed or sticky, so the scroll of the page moves it.
+    pub moves_with_page: bool,
+    /// How far the elements up to the offset parent scrolled this box.
+    pub scrolled: (f32, f32),
 }
 
 impl FragmentBoxGeom {
@@ -95,12 +95,52 @@ impl FragmentBoxGeom {
 
 /// Shared read-only context passed across geometry walk helpers.
 struct GeomCtx<'a> {
-    #[cfg(test)]
     tree: &'a BoxTree,
     dom: &'a SlabDom,
     styles: &'a StyleMap,
     default_style: ComputedStyle,
     viewport: Viewport,
+    /// A sticky box needs the scroll limits of the elements around it.
+    needs_limits: bool,
+}
+
+/// Where the children of a box stand.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    /// Position and size of the box, with all that it scrolls.
+    parent: Rect,
+    /// Visible part of the area that scrolls the children.
+    port: Rect,
+    /// How far all elements around the children scrolled them.
+    scrolled: (f32, f32),
+    /// The part of `scrolled` that also moves the offset parent.
+    scrolled_with_parent: (f32, f32),
+    moves_with_page: bool,
+}
+
+impl Place {
+    fn of_page(viewport: Viewport) -> Self {
+        let window = |x, y| Rect {
+            x,
+            y,
+            width: viewport.width,
+            height: viewport.height,
+        };
+        Self {
+            parent: window(0.0, 0.0),
+            port: window(viewport.scroll_x, viewport.scroll_y),
+            scrolled: (0.0, 0.0),
+            scrolled_with_parent: (0.0, 0.0),
+            moves_with_page: false,
+        }
+    }
+
+    fn scrolled_within(&self) -> (f32, f32) {
+        (
+            self.scrolled.0 - self.scrolled_with_parent.0,
+            self.scrolled.1 - self.scrolled_with_parent.1,
+        )
+    }
 }
 
 /// Coordinate and stacking scope established by a frame for its children and inline lists.
@@ -111,6 +151,8 @@ struct NodeScope {
     my_slot: Option<u32>,
     offset_parent: Option<u32>,
     pct_base_w: f32,
+    moves_with_page: bool,
+    scrolled: (f32, f32),
     #[cfg(test)]
     layer: HitLayer,
     #[cfg(test)]
@@ -122,49 +164,78 @@ struct NodeScope {
 struct FramePos {
     abs_x: f32,
     abs_y: f32,
-    child_clip: Option<Rect>,
     next_offset_parent: Option<u32>,
     is_fixed: bool,
     is_sticky: bool,
+    /// Scroll between the box and its offset parent.
+    scrolled: (f32, f32),
+    /// Place of the children and of the text.
+    inner: Place,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn step_frame_position(
     placed: &PlacedChild,
-    parent_x: f32,
-    parent_y: f32,
-    parent_h: f32,
+    place: Place,
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
-    clip: Option<Rect>,
-    dom_slot: Option<u32>,
+    node: &LayoutBoxNode,
     node_style: &ComputedStyle,
     ctx: &GeomCtx<'_>,
+    scrolling: &mut ScrollWalk,
 ) -> FramePos {
     let frag = &placed.fragment;
-    let (abs_x, abs_y, _own_clip, child_clip, next_offset_parent) = resolve_frame_position(
+    let (abs_x, abs_y, _, _, next_offset_parent) = resolve_frame_position(
         placed.x,
         placed.y,
-        parent_x,
-        parent_y,
-        parent_h,
+        place.parent,
         parent_slot,
         offset_parent,
-        clip,
+        None,
         ctx.dom,
-        dom_slot,
+        node.dom_slot,
         node_style,
         frag,
         ctx.styles,
         ctx.viewport,
+        place.port,
+        scrolling,
     );
+    let is_fixed = node_style.position == Position::Fixed;
+    let is_sticky = node_style.position == Position::Sticky;
+    let area = scrolling.measure_for(
+        ctx.tree,
+        placed,
+        node,
+        node_style,
+        ctx.styles,
+        ctx.dom,
+        ctx.needs_limits,
+    );
+    let moved = area.map_or((0.0, 0.0), |(_, area)| area.offset);
+    let (parent, port) =
+        scrolling.enter(area, (abs_x, abs_y), (frag.width, frag.height), place.port);
+    // The elements around a fixed box do not scroll it.
+    let (outer, with_parent) = if is_fixed {
+        ((0.0, 0.0), (0.0, 0.0))
+    } else {
+        (place.scrolled, place.scrolled_with_parent)
+    };
+    let is_offset_parent = node.dom_slot.is_some() && next_offset_parent == node.dom_slot;
     FramePos {
         abs_x,
         abs_y,
-        child_clip,
         next_offset_parent,
-        is_fixed: node_style.position == Position::Fixed,
-        is_sticky: node_style.position == Position::Sticky,
+        is_fixed,
+        is_sticky,
+        scrolled: (outer.0 - with_parent.0, outer.1 - with_parent.1),
+        inner: Place {
+            parent,
+            port,
+            scrolled: (outer.0 + moved.0, outer.1 + moved.1),
+            scrolled_with_parent: if is_offset_parent { outer } else { with_parent },
+            moves_with_page: place.moves_with_page || is_fixed || is_sticky,
+        },
     }
 }
 
@@ -235,6 +306,8 @@ fn find_inline_geom_in_fragment(
             offset_parent_slot: scope.offset_parent,
             is_fixed: false,
             is_sticky: false,
+            moves_with_page: scope.moves_with_page,
+            scrolled: scope.scrolled,
         });
     }
     find_inline_run_geom(frag, dom_slot, scope, ctx)
@@ -278,6 +351,8 @@ fn find_inline_run_geom(
                 offset_parent_slot: scope.offset_parent,
                 is_fixed: false,
                 is_sticky: false,
+                moves_with_page: scope.moves_with_page,
+                scrolled: scope.scrolled,
             });
         }
         if run.slot_index == dom_slot {
@@ -300,6 +375,8 @@ fn find_inline_run_geom(
                 offset_parent_slot: scope.offset_parent,
                 is_fixed: false,
                 is_sticky: false,
+                moves_with_page: scope.moves_with_page,
+                scrolled: scope.scrolled,
             });
         }
     }
@@ -326,13 +403,18 @@ pub fn query_fragment_geometry(
     if chain.first().copied() != Some(root.box_id) {
         return None;
     }
+    let default_style = ComputedStyle::default();
     let ctx = GeomCtx {
-        #[cfg(test)]
         tree,
         dom,
         styles,
         default_style: ComputedStyle::default(),
         viewport,
+        needs_limits: chain.iter().any(|&id| {
+            tree.get(id).is_some_and(|node| {
+                tree.node_style(node, styles, &default_style).position == Position::Sticky
+            })
+        }),
     };
     let initial = NodeScope {
         abs_x: 0.0,
@@ -340,6 +422,8 @@ pub fn query_fragment_geometry(
         my_slot: None,
         offset_parent: None,
         pct_base_w: viewport.width,
+        moves_with_page: false,
+        scrolled: (0.0, 0.0),
         #[cfg(test)]
         layer: HitLayer::Normal,
         #[cfg(test)]
@@ -353,9 +437,9 @@ pub fn query_fragment_geometry(
         dom_slot,
         target_id,
         initial,
-        viewport.height,
-        None,
+        Place::of_page(viewport),
         &ctx,
+        &mut ScrollWalk::new(page_overflow(dom, styles)),
     )
 }
 
@@ -368,24 +452,22 @@ fn query_from_placed(
     dom_slot: u32,
     target_id: BoxId,
     mut parent: NodeScope,
-    mut parent_h: f32,
-    mut clip: Option<Rect>,
+    mut place: Place,
     ctx: &GeomCtx<'_>,
+    scrolling: &mut ScrollWalk,
 ) -> Option<FragmentBoxGeom> {
     loop {
         let node = tree.get(current.box_id)?;
         let node_style = tree.node_style(node, ctx.styles, &ctx.default_style);
         let pos = step_frame_position(
             current,
-            parent.abs_x,
-            parent.abs_y,
-            parent_h,
+            place,
             parent.my_slot,
             parent.offset_parent,
-            clip,
-            node.dom_slot,
+            node,
             node_style,
             ctx,
+            scrolling,
         );
         let (border, padding) = resolve_box_edges(node_style, ctx.viewport, parent.pct_base_w);
         let my_slot = node
@@ -407,15 +489,19 @@ fn query_from_placed(
                 offset_parent_slot: parent.offset_parent,
                 is_fixed: pos.is_fixed,
                 is_sticky: pos.is_sticky,
+                moves_with_page: pos.inner.moves_with_page,
+                scrolled: pos.scrolled,
             });
         }
 
         let scope = NodeScope {
-            abs_x: pos.abs_x,
-            abs_y: pos.abs_y,
+            abs_x: pos.inner.parent.x,
+            abs_y: pos.inner.parent.y,
             my_slot,
             offset_parent: pos.next_offset_parent,
             pct_base_w: child_pct_base_width(&current.fragment, border, padding),
+            moves_with_page: pos.inner.moves_with_page,
+            scrolled: pos.inner.scrolled_within(),
             #[cfg(test)]
             layer: HitLayer::Normal,
             #[cfg(test)]
@@ -431,11 +517,10 @@ fn query_from_placed(
             .iter()
             .any(|c| c.box_id == candidate);
         if !has_more {
-            parent_h = current.fragment.height;
             current = &children[first_pos];
             chain_idx = next_idx;
             parent = scope;
-            clip = pos.child_clip;
+            place = pos.inner;
             continue;
         }
         return merge_matching_slices(
@@ -447,9 +532,9 @@ fn query_from_placed(
             dom_slot,
             target_id,
             scope,
-            current.fragment.height,
-            pos.child_clip,
+            pos.inner,
             ctx,
+            scrolling,
         );
     }
 }
@@ -464,9 +549,9 @@ fn merge_matching_slices(
     dom_slot: u32,
     target_id: BoxId,
     scope: NodeScope,
-    parent_h: f32,
-    clip: Option<Rect>,
+    place: Place,
     ctx: &GeomCtx<'_>,
+    scrolling: &mut ScrollWalk,
 ) -> Option<FragmentBoxGeom> {
     let mut merged: Option<FragmentBoxGeom> = None;
     for child in children {
@@ -474,7 +559,7 @@ fn merge_matching_slices(
             continue;
         }
         if let Some(geom) = query_from_placed(
-            tree, child, chain, next_idx, dom_slot, target_id, scope, parent_h, clip, ctx,
+            tree, child, chain, next_idx, dom_slot, target_id, scope, place, ctx, scrolling,
         ) {
             merged = Some(match merged {
                 None => geom,
@@ -505,373 +590,11 @@ pub fn query_fragment_rect(
 }
 
 #[cfg(test)]
-pub use test_index::FragmentGeomIndex;
-
-#[cfg(test)]
-mod test_index {
-    use super::*;
-
-    /// Compact walk frame for building [`FragmentGeomIndex`].
-    struct IndexWalkFrame<'a> {
-        placed: &'a PlacedChild,
-        parent_x: f32,
-        parent_y: f32,
-        parent_h: f32,
-        parent_slot: Option<u32>,
-        offset_parent: Option<u32>,
-        clip: Option<Rect>,
-        pct_base_w: f32,
-        layer: HitLayer,
-        z_index: i32,
-        inert: bool,
-        sensitive: bool,
-    }
-
-    /// Mutable accumulators updated while constructing [`FragmentGeomIndex`].
-    #[cfg(test)]
-    struct IndexBuilder {
-        entries: Vec<Option<FragmentBoxGeom>>,
-        sort_keys: Vec<Option<(HitLayer, i32, u32)>>,
-        inline_fragments: HashMap<u32, Vec<Rect>>,
-        paint_order: u32,
-    }
-
-    #[cfg(test)]
-    impl IndexBuilder {
-        fn new(slot_capacity: usize) -> Self {
-            Self {
-                entries: vec![None; slot_capacity],
-                sort_keys: vec![None; slot_capacity],
-                inline_fragments: HashMap::new(),
-                paint_order: 0,
-            }
-        }
-
-        fn next_paint_order(&mut self) -> u32 {
-            let po = self.paint_order;
-            self.paint_order = self.paint_order.saturating_add(1);
-            po
-        }
-
-        fn record(&mut self, slot_idx: u32, geom: FragmentBoxGeom, key: (HitLayer, i32, u32)) {
-            let idx = slot_idx as usize;
-            if idx >= self.entries.len() {
-                return;
-            }
-            let replace = self.sort_keys[idx].is_none_or(|prev| key >= prev);
-            if replace {
-                self.sort_keys[idx] = Some(key);
-                self.entries[idx] = Some(geom);
-            }
-        }
-    }
-
-    /// Allocation-light geometry index built lazily over `(&BoxTree, &PlacedChild)` for `O(1)`
-    /// repeated queries by `dom_slot`.
-    ///
-    /// Unlike [`LayoutTree`](crate::layout::LayoutTree), this never clones `LayoutBox`, `String`,
-    /// `InlineRun`, or `BoxPaintEffects` vectors and never sorts a full box slice.
-    #[cfg(test)]
-    #[derive(Debug, Clone, Default)]
-    pub struct FragmentGeomIndex {
-        entries: Vec<Option<FragmentBoxGeom>>,
-        #[allow(dead_code)]
-        inline_fragments: HashMap<u32, Vec<Rect>>,
-    }
-
-    #[cfg(test)]
-    impl FragmentGeomIndex {
-        /// Build a geometry index for `root`, matching `fragment_to_layout_tree`'s
-        /// coordinates and paint-order overwrite semantics for every non-pseudo DOM slot.
-        #[must_use]
-        pub fn build(
-            tree: &BoxTree,
-            root: &PlacedChild,
-            dom: &SlabDom,
-            styles: &StyleMap,
-            viewport: Viewport,
-        ) -> Self {
-            let ctx = GeomCtx {
-                tree,
-                dom,
-                styles,
-                default_style: ComputedStyle::default(),
-                viewport,
-            };
-            let mut builder = IndexBuilder::new(dom.slot_capacity());
-            let mut stack = vec![IndexWalkFrame {
-                placed: root,
-                parent_x: 0.0,
-                parent_y: 0.0,
-                parent_h: viewport.height,
-                parent_slot: None,
-                offset_parent: None,
-                clip: None,
-                pct_base_w: viewport.width,
-                layer: HitLayer::Normal,
-                z_index: 0,
-                inert: false,
-                sensitive: false,
-            }];
-            while let Some(frame) = stack.pop() {
-                index_walk_frame(frame, &ctx, &mut builder, &mut stack);
-            }
-            Self {
-                entries: builder.entries,
-                inline_fragments: builder.inline_fragments,
-            }
-        }
-
-        /// Return the indexed geometry for `dom_slot`, if present.
-        #[must_use]
-        pub fn get(&self, dom_slot: u32) -> Option<&FragmentBoxGeom> {
-            self.entries.get(dom_slot as usize).and_then(Option::as_ref)
-        }
-
-        /// Return the document-space border-box [`Rect`] for `dom_slot`, if present.
-        #[allow(dead_code)]
-        #[must_use]
-        pub fn bounds(&self, dom_slot: u32) -> Option<Rect> {
-            self.get(dom_slot).map(|g| g.bounds)
-        }
-
-        /// Return per-line document-space rectangles for an inline element `dom_slot`.
-        #[allow(dead_code)]
-        #[must_use]
-        pub fn inline_fragments(&self, dom_slot: u32) -> &[Rect] {
-            self.inline_fragments
-                .get(&dom_slot)
-                .map_or(&[], Vec::as_slice)
-        }
-    }
-
-    #[cfg(test)]
-    fn index_walk_frame<'a>(
-        frame: IndexWalkFrame<'a>,
-        ctx: &GeomCtx<'_>,
-        builder: &mut IndexBuilder,
-        stack: &mut Vec<IndexWalkFrame<'a>>,
-    ) {
-        let placed = frame.placed;
-        let Some(node) = ctx.tree.get(placed.box_id) else {
-            return;
-        };
-        let node_style = ctx.tree.node_style(node, ctx.styles, &ctx.default_style);
-        let pos = step_frame_position(
-            placed,
-            frame.parent_x,
-            frame.parent_y,
-            frame.parent_h,
-            frame.parent_slot,
-            frame.offset_parent,
-            frame.clip,
-            node.dom_slot,
-            node_style,
-            ctx,
-        );
-        let (node_layer, node_z, node_inert, node_sensitive) = resolve_frame_flags(
-            frame.layer,
-            frame.z_index,
-            frame.inert,
-            frame.sensitive,
-            node.dom_slot,
-            node_style,
-            ctx.dom,
-        );
-        let (border, padding) = resolve_box_edges(node_style, ctx.viewport, frame.pct_base_w);
-        let mut my_slot = frame.parent_slot;
-        if let Some(slot_idx) = node.dom_slot {
-            let po = builder.next_paint_order();
-            if node.pseudo.is_none() {
-                builder.record(
-                    slot_idx,
-                    FragmentBoxGeom {
-                        bounds: Rect {
-                            x: pos.abs_x,
-                            y: pos.abs_y,
-                            width: placed.fragment.width,
-                            height: placed.fragment.height,
-                        },
-                        border,
-                        padding,
-                        parent_slot: frame.parent_slot,
-                        offset_parent_slot: frame.offset_parent,
-                        is_fixed: pos.is_fixed,
-                        is_sticky: pos.is_sticky,
-                    },
-                    (node_layer, node_z, po),
-                );
-                my_slot = Some(slot_idx);
-            }
-        }
-
-        let next_pct_w = child_pct_base_width(&placed.fragment, border, padding);
-        let scope = NodeScope {
-            abs_x: pos.abs_x,
-            abs_y: pos.abs_y,
-            my_slot,
-            offset_parent: pos.next_offset_parent,
-            pct_base_w: next_pct_w,
-            layer: node_layer,
-            z_index: node_z,
-        };
-        let inline_owned = index_inline_elements(&placed.fragment, scope, ctx, builder);
-        index_inline_runs(&placed.fragment, &inline_owned, scope, ctx, builder);
-
-        for child in placed.fragment.children.iter().rev() {
-            stack.push(IndexWalkFrame {
-                placed: child,
-                parent_x: pos.abs_x,
-                parent_y: pos.abs_y,
-                parent_h: placed.fragment.height,
-                parent_slot: my_slot,
-                offset_parent: pos.next_offset_parent,
-                clip: pos.child_clip,
-                pct_base_w: next_pct_w,
-                layer: node_layer,
-                z_index: node_z,
-                inert: node_inert,
-                sensitive: node_sensitive,
-            });
-        }
-    }
-
-    #[cfg(test)]
-    fn index_inline_elements(
-        frag: &Fragment,
-        scope: NodeScope,
-        ctx: &GeomCtx<'_>,
-        builder: &mut IndexBuilder,
-    ) -> HashSet<u32> {
-        let mut order: Vec<u32> = Vec::new();
-        let mut seen: HashSet<u32> = HashSet::new();
-        for ifrag in &frag.inline_fragments {
-            let doc_rect = Rect {
-                x: scope.abs_x + ifrag.rect.x,
-                y: scope.abs_y + ifrag.rect.y,
-                width: ifrag.rect.width,
-                height: ifrag.rect.height,
-            };
-            builder
-                .inline_fragments
-                .entry(ifrag.dom_slot)
-                .or_default()
-                .push(doc_rect);
-            if seen.insert(ifrag.dom_slot) {
-                order.push(ifrag.dom_slot);
-            }
-        }
-        for slot_idx in order {
-            if Some(slot_idx) == scope.my_slot {
-                continue;
-            }
-            let Some(eslot) = ctx.dom.get(slot_idx) else {
-                continue;
-            };
-            if !matches!(eslot.kind, crate::dom::NodeKind::Element { .. }) {
-                continue;
-            }
-            let Some(rects) = builder.inline_fragments.get(&slot_idx) else {
-                continue;
-            };
-            let Some((&first, rest)) = rects.split_first() else {
-                continue;
-            };
-            let union = rest.iter().fold(first, |acc, r| acc.union(r));
-            let estyle = ctx.styles.get(&slot_idx).unwrap_or(&ctx.default_style);
-            let (border, padding) = resolve_box_edges(estyle, ctx.viewport, scope.pct_base_w);
-            let parent_slot = (eslot.parent != crate::dom::NO_NODE)
-                .then_some(eslot.parent)
-                .or(scope.my_slot);
-            let po = builder.next_paint_order();
-            builder.record(
-                slot_idx,
-                FragmentBoxGeom {
-                    bounds: union,
-                    border,
-                    padding,
-                    parent_slot,
-                    offset_parent_slot: scope.offset_parent,
-                    is_fixed: false,
-                    is_sticky: false,
-                },
-                (scope.layer, scope.z_index, po),
-            );
-        }
-        seen
-    }
-
-    #[cfg(test)]
-    fn index_inline_runs(
-        frag: &Fragment,
-        inline_owned: &HashSet<u32>,
-        scope: NodeScope,
-        ctx: &GeomCtx<'_>,
-        builder: &mut IndexBuilder,
-    ) {
-        for run in &frag.inline_runs {
-            let Some(tslot) = ctx.dom.get(run.slot_index) else {
-                continue;
-            };
-            if !matches!(tslot.kind, crate::dom::NodeKind::Text(_)) {
-                continue;
-            }
-            let run_bounds = Rect {
-                x: scope.abs_x + run.x,
-                y: scope.abs_y + run.y,
-                width: run.width,
-                height: run.height,
-            };
-            let mut text_parent_slot = scope.my_slot;
-            if tslot.parent != crate::dom::NO_NODE
-                && Some(tslot.parent) != scope.my_slot
-                && ctx
-                    .dom
-                    .get(tslot.parent)
-                    .is_some_and(|p| matches!(p.kind, crate::dom::NodeKind::Element { .. }))
-                && !super::super::build::is_display_contents(ctx.styles.get(&tslot.parent))
-            {
-                if !inline_owned.contains(&tslot.parent) {
-                    let pstyle = ctx.styles.get(&tslot.parent).unwrap_or(&ctx.default_style);
-                    let (border, padding) =
-                        resolve_box_edges(pstyle, ctx.viewport, scope.pct_base_w);
-                    let po = builder.next_paint_order();
-                    builder.record(
-                        tslot.parent,
-                        FragmentBoxGeom {
-                            bounds: run_bounds,
-                            border,
-                            padding,
-                            parent_slot: scope.my_slot,
-                            offset_parent_slot: scope.offset_parent,
-                            is_fixed: false,
-                            is_sticky: false,
-                        },
-                        (scope.layer, scope.z_index, po),
-                    );
-                }
-                text_parent_slot = Some(tslot.parent);
-            }
-            let po = builder.next_paint_order();
-            builder.record(
-                run.slot_index,
-                FragmentBoxGeom {
-                    bounds: run_bounds,
-                    border: [0.0; 4],
-                    padding: [0.0; 4],
-                    parent_slot: text_parent_slot,
-                    offset_parent_slot: scope.offset_parent,
-                    is_fixed: false,
-                    is_sticky: false,
-                },
-                (scope.layer, scope.z_index, po),
-            );
-        }
-    }
-}
+mod index;
 
 #[cfg(test)]
 mod tests {
+    use super::index::FragmentGeomIndex;
     use super::*;
     use crate::css::compute_styles;
     use crate::dom::parse_html_chunked;
@@ -1000,6 +723,78 @@ mod tests {
                 height: outer_geom.bounds.height - 24.0,
             },
         );
+    }
+    /// Compare the query of single boxes with the full layout after scrolls.
+    #[test]
+    fn matches_the_layout_inside_scrolled_elements() {
+        let html = r#"<!doctype html><body style="margin:0;font-size:12px;line-height:16px">
+            <div id="outer" style="position:relative;overflow:auto;width:300px;height:100px;border:3px solid">
+              <div id="head" style="position:sticky;top:0;height:20px">head</div>
+              <div id="inner" style="overflow:auto;width:200px;height:60px;margin-top:10px">
+                <div id="deep" style="height:300px;width:500px">text <b id="bold">bold</b></div>
+                <div id="low" style="position:sticky;bottom:0;height:10px">low</div>
+              </div>
+              <div id="abs" style="position:absolute;left:5px;top:200px;width:20px;height:20px"></div>
+              <div id="fixed" style="position:fixed;left:7px;top:9px;width:20px;height:20px">f</div>
+              <div style="height:400px"></div>
+            </div>
+            <div id="clip" style="overflow-x:auto;overflow-y:clip;width:80px;height:900px">
+              <div id="side" style="position:sticky;top:4px;left:2px;width:400px;height:20px">s</div>
+            </div>
+        </body>"#;
+        let mut dom = parse_html_chunked(html);
+        for (id, to) in [
+            ("outer", (0.0, 70.0)),
+            ("inner", (30.0, 45.0)),
+            ("clip", (25.0, 0.0)),
+        ] {
+            let slot = find_by_id(&dom, id);
+            dom.set_element_scroll(slot, to);
+        }
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 800.0,
+            height: 600.0,
+            scroll_x: 0.0,
+            scroll_y: 150.0,
+        };
+        let boxes = build_box_tree(&dom, &styles);
+        let root = layout_box_tree(&boxes, &styles, ConstraintSpace::from_viewport(vp))
+            .expect("root fragment");
+        let layout = fragment_to_layout_tree(&boxes, &root, &dom, &styles, vp);
+        let index = FragmentGeomIndex::build(&boxes, &root, &dom, &styles, vp);
+        for id in [
+            "outer", "head", "inner", "deep", "bold", "low", "abs", "fixed", "clip", "side",
+        ] {
+            let slot = find_by_id(&dom, id);
+            let expected = layout.get(slot).expect("layout box").bounds;
+            let geom = query_fragment_geometry(&boxes, &root, &dom, &styles, vp, slot)
+                .expect("queried box");
+            assert_rect_eq(id, geom.bounds, expected);
+            assert_rect_eq(id, index.get(slot).expect("indexed box").bounds, expected);
+            let offsets = layout.offset_metrics(slot).expect("offsets");
+            let origin = geom.offset_parent_slot.map_or((0.0, 0.0), |parent| {
+                let parent = query_fragment_geometry(&boxes, &root, &dom, &styles, vp, parent)
+                    .expect("offset parent");
+                (
+                    parent.bounds.x + parent.border[3],
+                    parent.bounds.y + parent.border[0],
+                )
+            });
+            let top = (geom.bounds.y - origin.1 + geom.scrolled.1).round();
+            let left = (geom.bounds.x - origin.0 + geom.scrolled.0).round();
+            assert_eq!(
+                (left, top),
+                (offsets.offset_left, offsets.offset_top),
+                "offsets of {id}"
+            );
+            let moves = ["head", "low", "fixed", "side"].contains(&id);
+            assert_eq!(geom.moves_with_page, moves, "{id}");
+        }
+        // The scroll reached the boxes, and an axis with `clip` leaves the page in charge.
+        let top = |id| layout.get(find_by_id(&dom, id)).expect("box").bounds.y;
+        assert_eq!(top("head"), 3.0);
+        assert_eq!(top("side"), 154.0);
     }
 
     #[test]

@@ -775,17 +775,7 @@ fn copy_animation_longhand(dst: &mut ComputedStyle, src: &ComputedStyle, prop: &
     let d = dst
         .animation
         .get_or_insert_with(|| Box::new(AnimationSpec::default()));
-    match prop {
-        "animation-name" => d.name = s.name.clone(),
-        "animation-duration" => d.duration_ms = s.duration_ms,
-        "animation-delay" => d.delay_ms = s.delay_ms,
-        "animation-fill-mode" => d.fill_mode = s.fill_mode,
-        "animation-timing-function" => d.timing_function = s.timing_function,
-        "animation-iteration-count" => d.iteration_count = s.iteration_count,
-        "animation-direction" => d.direction = s.direction,
-        "animation-play-state" => d.play_state = s.play_state,
-        _ => {}
-    }
+    d.copy_longhand(s, prop);
     if d.as_ref() == &def {
         dst.animation = None;
     }

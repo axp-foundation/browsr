@@ -12,6 +12,12 @@ use crate::text_shaping::TextDirection;
 
 use super::computed_style::ComputedStyleData;
 
+/// Return the computed value of the longhand property `name`.
+pub(crate) fn computed_property(style: &ComputedStyle, name: &str) -> Option<String> {
+    let property = LONGHAND_PROPERTIES.iter().find(|def| def.name == name)?;
+    Some(resolve_longhand_value(style, property, "", ""))
+}
+
 /// Serialize all supported longhands from `LONGHAND_PROPERTIES` plus custom properties.
 pub(super) fn serialize_computed_style(
     s: &ComputedStyle,

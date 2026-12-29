@@ -122,7 +122,6 @@ pub(super) fn element_get_client_rects(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    use crate::js::dom_bridge::with_bridge;
     use crate::js::ecmar_rt::{alloc_array, get_prop};
     use crate::js::element::require_live_handle;
     use crate::js::iframe_lifecycle::is_callable;
@@ -133,12 +132,18 @@ pub(super) fn element_get_client_rects(
             Vec::new(),
         )?));
     }
-    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let fragmented = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
+    let (fragmented, (sx, sy)) = crate::js::doc_layout_cache::compute_client_layout(
         vm,
-        handle.doc_id,
-        |dom, tree, styles| {
-            crate::layout::fragment_inline_rects_in_multicol(dom, styles, tree, None, handle.slot)
+        &handle,
+        |dom, tree, styles, scroll| {
+            let rects = crate::layout::fragment_inline_rects_in_multicol(
+                dom,
+                styles,
+                tree,
+                None,
+                handle.slot,
+            );
+            (rects, scroll)
         },
     )?;
     if let Some(rects) = fragmented {

@@ -156,13 +156,16 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.queued_agent_messages = commit.built.queued_agent_messages;
     frame.queued_fetches.clear();
     frame.renavigated_iframes.clear();
+    frame.subresource_scan = None;
     frame.cosmetic_selectors.clear();
     frame.font_faces = crate::font_face::FontFaceRegistry::new();
     frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
     frame.pending_font_urls.clear();
     frame.pending_stylesheet_urls.clear();
+    frame.style_waits.sheets.clear();
     frame.pending_image_urls.clear();
-    frame.font_wait_ticks = 0;
+    frame.style_waits.font_ticks = 0;
+    frame.autofocus_done = false;
     frame.url = commit.url.to_owned();
     frame.mutation_seq = 1;
     frame.cursor = frame.cursor.saturating_add(1);
@@ -172,6 +175,8 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.styles_dirty = false;
     frame.layout_dirty = false;
     frame.layout_partial = false;
+    // The counters of two documents can agree, so the old layout would match the new page.
+    frame.shared_layout = None;
     frame.iframe_sizes_seq = None;
     frame.viewport = commit.built.viewport;
     frame.ime_events.clear();
@@ -179,7 +184,9 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.ime_cancelled = false;
     frame.focused_slot = None;
     frame.hovered_slot = None;
+    frame.styled_for = crate::css::InteractionState::default();
     frame.pointer_down_slot = None;
+    frame.buttons = super::input_buttons::MouseButtons::default();
     frame.media = super::media_frames::FrameMedia::default();
     frame.canvas_frames = commit.built.canvas_frames;
     frame.first_script_error = commit.built.last_script_error.clone();
@@ -222,6 +229,7 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.replay_local_storage = commit.replay_local_storage;
     frame.replay_session_storage = commit.replay_session_storage;
     frame.session_storage = commit.session_storage;
+    super::history_steps::begin_history(frame);
 }
 
 pub(super) fn append_module_url_hints(

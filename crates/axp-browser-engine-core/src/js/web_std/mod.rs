@@ -29,7 +29,7 @@ mod webgl2_v2;
 
 pub(crate) use abort_sched::{
     cancel_doc_raf_and_microtasks, drain_animation_frames, drain_animation_frames_with_mode,
-    drain_microtasks, drain_one_raf_wave, pending_raf_count, read_abort_signal_id,
+    drain_one_raf_wave, pending_raf_count, read_abort_signal_id,
 };
 pub(crate) use cache_api::install_cache_api;
 pub(crate) use canvas::{element_get_context, evict_doc_canvas_contexts, snapshot_canvas_frames};
@@ -39,6 +39,7 @@ pub(crate) use collections::{extract_headers_entries, validate_submitter};
 pub(crate) use eme::is_media_keys_object;
 pub(crate) use helpers::{
     alloc_typed_array, collect_pairs_from_object, install_web_std_apis, is_callable,
+    object_own_keys,
 };
 pub(crate) use structured_clone::SerializedValue;
 pub(crate) use structured_clone_de::deserialize_value;

@@ -197,11 +197,14 @@ impl OopifProcessPoolBridge {
                 )
                 .await;
         }
-        host_msgs.push(WireCrossProcessMessage::FrameLoaded {
-            parent_frame_id,
-            child_frame_id: binding.child_frame_id,
-            iframe_slot,
-        });
+        // The child reports its own `load` event. A child without a process has none.
+        if !self.state.lock().await.processes.contains_key(&slot_id) {
+            host_msgs.push(WireCrossProcessMessage::FrameLoaded {
+                parent_frame_id,
+                child_frame_id: binding.child_frame_id,
+                iframe_slot,
+            });
+        }
         if !child_outbound.is_empty() {
             self.route_cross_process_messages_from_slot(
                 slot_id,
@@ -258,6 +261,7 @@ impl OopifProcessPoolBridge {
                 parent_length,
                 viewport_size,
                 &filtered_referrer,
+                self.first_child_attention(parent_frame_id).await,
                 &top_url,
                 final_url,
                 html,

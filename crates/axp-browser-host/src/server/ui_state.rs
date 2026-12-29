@@ -29,15 +29,49 @@ pub struct HostUiState {
     viewport_width: u32,
     viewport_height: u32,
     page_size: (u32, u32),
+    page_window: PageWindow,
     attached: bool,
     view_epoch: u64,
     cached_capture: Option<(u64, String, String)>,
+}
+
+/// Window that shows the pages of the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageWindow {
+    /// Window whose active tab the user sees. `None` when no window is open, so that every page
+    /// runs as if the user looks at it.
+    pub(crate) window_id: Option<u64>,
+    /// A part of the window is on the screen.
+    pub(crate) visible: bool,
+    /// Keys go to the page.
+    pub(crate) focused: bool,
+}
+
+impl Default for PageWindow {
+    fn default() -> Self {
+        Self {
+            window_id: None,
+            visible: true,
+            focused: true,
+        }
+    }
 }
 
 impl Default for HostUiState {
     fn default() -> Self {
         Self::new(DEFAULT_UI_WIDTH, DEFAULT_UI_HEIGHT)
     }
+}
+
+/// Active tab of a window, as the browser controls show it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActiveTab {
+    /// Identifier of the active tab, if any.
+    pub id: Option<u64>,
+    /// Whether the tab has an earlier page to go back to.
+    pub can_go_back: bool,
+    /// Whether the tab has a later page to go forward to.
+    pub can_go_forward: bool,
 }
 
 impl HostUiState {
@@ -49,6 +83,7 @@ impl HostUiState {
             viewport_width,
             viewport_height,
             page_size: (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT),
+            page_window: PageWindow::default(),
             attached: false,
             view_epoch: 1,
             cached_capture: None,
@@ -83,6 +118,16 @@ impl HostUiState {
     /// Store the size of the page area. Returns `false` when it stays the same.
     pub fn set_page_size(&mut self, size: (u32, u32)) -> bool {
         std::mem::replace(&mut self.page_size, size) != size
+    }
+
+    /// Return the window that shows the pages.
+    pub(crate) const fn page_window(&self) -> PageWindow {
+        self.page_window
+    }
+
+    /// Store the window that shows the pages.
+    pub(crate) const fn set_page_window(&mut self, window: PageWindow) {
+        self.page_window = window;
     }
 
     /// Current monotonic UI state revision.
@@ -141,19 +186,21 @@ impl HostUiState {
     pub fn ensure_ui_capture_artifacts(
         &mut self,
         live_tabs: &[TabSnapshot],
-        active_tab_id: Option<u64>,
+        active: ActiveTab,
         artifact_store: &axp_core::ArtifactStore,
     ) -> Option<(String, String)> {
         let cache_key = self.ui.revision.rotate_left(21)
             ^ self.view_epoch.rotate_left(7)
-            ^ (live_tabs.len() as u64);
+            ^ (live_tabs.len() as u64)
+            ^ (u64::from(active.can_go_back) << 62)
+            ^ (u64::from(active.can_go_forward) << 63);
         if let Some((key, masked_id, unmasked_id)) = &self.cached_capture
             && *key == cache_key
         {
             return Some((masked_id.clone(), unmasked_id.clone()));
         }
 
-        let input = self.layout_input_with_tabs(live_tabs, active_tab_id);
+        let input = self.layout_input_with_tabs(live_tabs, active);
         let (width, height) = self.viewport();
         let layout = compute_chrome_layout(&input, width, height);
         let controls = build_chrome_control_tree(&layout, &input);
@@ -222,7 +269,7 @@ impl HostUiState {
     pub fn layout_input_with_tabs(
         &self,
         live_tabs: &[TabSnapshot],
-        active_tab_id: Option<u64>,
+        active: ActiveTab,
     ) -> LayoutInput {
         let tabs: Vec<TabLayoutItem> = live_tabs
             .iter()
@@ -232,12 +279,13 @@ impl HostUiState {
                     tab_id: snap.tab_id,
                     title: clean_url.clone(),
                     url: clean_url,
-                    active: active_tab_id == Some(snap.tab_id),
+                    active: active.id == Some(snap.tab_id),
                     agent_active: snap.control_owner == ControlOwner::Agent,
                 }
             })
             .collect();
-        let active_url = active_tab_id
+        let active_url = active
+            .id
             .and_then(|id| live_tabs.iter().find(|s| s.tab_id == id))
             .map(|s| strip_url_credentials(&s.url));
         let omnibox_text = if self.ui.omnibox_focused && !self.ui.omnibox_text.is_empty() {
@@ -251,6 +299,8 @@ impl HostUiState {
             tabs,
             split_panes: None,
             show_home_button: true,
+            can_go_back: active.can_go_back,
+            can_go_forward: active.can_go_forward,
             omnibox_text,
             omnibox_focused: self.ui.omnibox_focused,
             active_profile_name: self.ui.active_profile_id.clone(),
@@ -272,9 +322,9 @@ impl HostUiState {
     pub fn controls_with_tabs(
         &self,
         live_tabs: &[TabSnapshot],
-        active_tab_id: Option<u64>,
+        active: ActiveTab,
     ) -> ControlRegistry {
-        let input = self.layout_input_with_tabs(live_tabs, active_tab_id);
+        let input = self.layout_input_with_tabs(live_tabs, active);
         let layout = compute_chrome_layout(&input, self.viewport_width, self.viewport_height);
         build_chrome_control_tree(&layout, &input)
     }
@@ -285,12 +335,10 @@ impl HostUiState {
     pub fn snapshot_with_artifacts(
         &self,
         live_tabs: &[TabSnapshot],
-        active_tab_id: Option<u64>,
-        can_go_back: bool,
-        can_go_forward: bool,
+        active: ActiveTab,
         artifacts: Option<(String, String)>,
     ) -> Value {
-        let input = self.layout_input_with_tabs(live_tabs, active_tab_id);
+        let input = self.layout_input_with_tabs(live_tabs, active);
         let (w, h) = self.viewport();
         let layout = compute_chrome_layout(&input, w, h);
         let controls = build_chrome_control_tree(&layout, &input);
@@ -319,9 +367,9 @@ impl HostUiState {
                 "width": w,
                 "height": h,
             },
-            "active_tab_id": active_tab_id,
-            "can_go_back": can_go_back,
-            "can_go_forward": can_go_forward,
+            "active_tab_id": active.id,
+            "can_go_back": active.can_go_back,
+            "can_go_forward": active.can_go_forward,
             "frame_id": frame_id,
             "perception": {
                 "element_count": elements.len(),
@@ -647,6 +695,13 @@ pub(crate) fn strip_url_credentials(url: &str) -> String {
 mod tests {
     use super::*;
 
+    fn active(tab_id: u64) -> ActiveTab {
+        ActiveTab {
+            id: Some(tab_id),
+            ..ActiveTab::default()
+        }
+    }
+
     #[test]
     fn strip_url_credentials_removes_userinfo_from_http_and_https() {
         assert_eq!(
@@ -695,7 +750,7 @@ mod tests {
             lifecycle_state: TabLifecycleState::Active,
             discard_blockers: DiscardBlockers::default(),
         };
-        let input = ui.layout_input_with_tabs(&[snap], Some(7));
+        let input = ui.layout_input_with_tabs(&[snap], active(7));
         assert_eq!(input.tabs.len(), 1);
         assert_eq!(input.tabs[0].title, "https://host.test/dashboard");
         assert_eq!(input.tabs[0].url, "https://host.test/dashboard");
@@ -711,7 +766,7 @@ mod tests {
         focused_ui.ui.omnibox_focused = true;
         focused_ui.ui.omnibox_text =
             "https://focused_user:focused_pass@host.test/settings".to_owned();
-        let focused_input = focused_ui.layout_input_with_tabs(&[], None);
+        let focused_input = focused_ui.layout_input_with_tabs(&[], ActiveTab::default());
         assert_eq!(focused_input.omnibox_text, "https://host.test/settings");
     }
 
@@ -768,7 +823,23 @@ mod tests {
             discard_blockers: DiscardBlockers::default(),
         };
         let live_tabs = [snap];
-        let reg = ui.controls_with_tabs(&live_tabs, Some(9));
+        let reg = ui.controls_with_tabs(&live_tabs, active(9));
+        let enabled = |tab: ActiveTab| {
+            let controls = ui.controls_with_tabs(&live_tabs, tab);
+            ["nav.back", "nav.forward", "nav.reload"].map(|command| {
+                let mut nodes = controls.nodes().iter();
+                nodes
+                    .find(|node| node.command.as_deref() == Some(command))
+                    .expect(command)
+                    .enabled
+            })
+        };
+        assert_eq!(enabled(active(9)), [false, false, true]);
+        let after_back = ActiveTab {
+            can_go_forward: true,
+            ..active(9)
+        };
+        assert_eq!(enabled(after_back), [false, true, true]);
         let expected: [(&str, UiCommand); 16] = [
             ("nav.back", UiCommand::NavBack),
             ("nav.forward", UiCommand::NavForward),

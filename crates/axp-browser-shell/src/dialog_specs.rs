@@ -87,7 +87,7 @@ const fn d(
 const N: DialogSafety = DialogSafety::Normal;
 const D: DialogSafety = DialogSafety::Destructive;
 const A: DialogSafety = DialogSafety::AgentApproval;
-/// Ordered list of all 60 dialog and editor identifiers.
+/// Ordered list of all 61 dialog and editor identifiers.
 pub const DIALOG_IDS: &[&str] = &[
     // Editors (31)
     "create-profile",
@@ -126,6 +126,7 @@ pub const DIALOG_IDS: &[&str] = &[
     "confirm",
     "prompt",
     "leave",
+    "resend-form",
     "upload",
     "download",
     "save",
@@ -462,6 +463,15 @@ const ALL_SPECS: &[DialogSpec] = &[
         "dismiss",
         N,
         F_PROMPT,
+    ),
+    d(
+        "resend-form",
+        "Send the form again?",
+        "This page answers a form that you sent. Loading it again repeats what the form did, such as a purchase.",
+        "Send again",
+        "dismiss",
+        D,
+        NONE,
     ),
     d(
         "leave",

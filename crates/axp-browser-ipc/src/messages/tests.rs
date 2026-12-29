@@ -118,6 +118,8 @@ fn navigated_with_post_fetch_subresource_hint_round_trips() {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
+                blocks_files: false,
             }],
             local_storage_writes: Vec::new(),
             outbound_cross_process_messages: Vec::new(),
@@ -157,6 +159,8 @@ fn navigated_with_fetch_credentials_and_timeout_round_trips() {
                     request_origin: None,
                     iframe_slot: None,
                     iframe_size: None,
+                    referrer: None,
+                    blocks_files: false,
                 },
                 WireSubresourceHint {
                     kind: WireSubresourceKind::Fetch,
@@ -171,6 +175,8 @@ fn navigated_with_fetch_credentials_and_timeout_round_trips() {
                     request_origin: None,
                     iframe_slot: None,
                     iframe_size: None,
+                    referrer: None,
+                    blocks_files: false,
                 },
                 WireSubresourceHint {
                     kind: WireSubresourceKind::Fetch,
@@ -185,6 +191,8 @@ fn navigated_with_fetch_credentials_and_timeout_round_trips() {
                     request_origin: None,
                     iframe_slot: None,
                     iframe_size: None,
+                    referrer: None,
+                    blocks_files: false,
                 },
             ],
             local_storage_writes: Vec::new(),
@@ -245,6 +253,7 @@ fn open_url_and_navigate_local_storage_seed_round_trip() {
                 ("token".to_owned(), "abc".to_owned()),
             ],
             idb_seed: Vec::new(),
+            source: crate::WireDocumentSource::default(),
         },
     };
     let encoded_open = open_req.encode_checked().expect("encode open_url");
@@ -260,6 +269,7 @@ fn open_url_and_navigate_local_storage_seed_round_trip() {
             html: None,
             local_storage_seed: vec![("draft".to_owned(), "hello".to_owned())],
             idb_seed: Vec::new(),
+            source: crate::WireDocumentSource::default(),
         },
     };
     let encoded_nav = nav_req.encode_checked().expect("encode navigate");
@@ -311,7 +321,6 @@ fn subresource_ack_with_local_storage_writes_round_trips() {
                 "k".to_owned(),
                 Some("v".to_owned()),
             )],
-            outbound_cross_process_messages: Vec::new(),
             idb_ops: Vec::new(),
         },
     };
@@ -466,6 +475,7 @@ fn realtime_event_and_command_round_trip() {
             pending_raf: 0,
             mutation_seq: 42,
             next_due_ms: Some(16),
+            needs_paint: true,
             last_script_error: None,
             navigation: None,
             cancelled_fetch_ids: Vec::new(),
@@ -506,6 +516,7 @@ fn idb_seed_and_ops_round_trip() {
             viewport_width: 320,
             viewport_height: 240,
             referrer: "https://example.test/".to_owned(),
+            attention: crate::WirePageAttention::FocusInFrame(7),
             url: "https://child.example.test/".to_owned(),
             html: "<p>child</p>".to_owned(),
             top_url: "https://example.test/".to_owned(),

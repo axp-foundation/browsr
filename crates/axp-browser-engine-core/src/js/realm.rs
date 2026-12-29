@@ -22,12 +22,13 @@ use crate::js::dom_constructors::advance_readiness;
 use crate::js::element::ElementHandle;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ImportMapModuleLoader, ModuleFetchResponse, ScriptItem};
+use crate::js::runtime::run_page_script;
 use crate::js::runtime::{
     collect_script_items, drain_all_microtasks_watched, execute_script_items,
 };
 use crate::js::stop_timer::with_turn_stop;
 use crate::js::web_apis::{
-    dispatch_document_load_event, fire_load_unless_iframes_load, needs_script_realm,
+    dispatch_document_load_event, fire_load_unless_delayed, needs_script_realm,
 };
 
 /// Return whether `node` is an external `<script defer>`, which runs once parsing is done.
@@ -61,6 +62,10 @@ pub struct FrameJsRealm {
     pub(super) pushed_url: Option<String>,
     /// Deferred IndexedDB seed snapshot applied before the first script runs in this epoch.
     pub(super) pending_idb_seed: Option<Vec<axp_browser_ipc::WireIdbDbSeed>>,
+    /// Time of a user activation that came before the realm had a script context.
+    pub(super) pending_activation_ms: Option<u64>,
+    /// Element that got the focus before the realm had a script context.
+    pub(super) pending_focus: Option<crate::js::element::ElementHandle>,
     /// Inbound WebSocket/realtime events queued to deliver on the next `tick_frame_with_raf`.
     pub(super) pending_realtime_events: Vec<crate::js::realtime::RealtimeEvent>,
 }
@@ -106,6 +111,8 @@ impl FrameJsRealm {
             origin_url: None,
             pushed_url: None,
             pending_idb_seed: None,
+            pending_activation_ms: None,
+            pending_focus: None,
             pending_realtime_events: Vec::new(),
         }
     }
@@ -301,7 +308,7 @@ impl FrameJsRealm {
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                 watchdog.check()?;
-                fire_load_unless_iframes_load(vm)
+                fire_load_unless_delayed(vm)
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_queues(
                     shared,
@@ -538,7 +545,10 @@ impl FrameJsRealm {
                 advance_readiness(vm, None, DocumentReadiness::Interactive)
                     .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             }
-            if drain_timers_and_raf {
+            if current_script.is_some() {
+                run_page_script(vm, script)?;
+                run_turn_no_timers(shared, vm, "", &watchdog)
+            } else if drain_timers_and_raf {
                 run_turn_with_watchdog(shared, vm, script, effective_raf_mode, &watchdog)
             } else {
                 run_turn_no_timers(shared, vm, script, &watchdog)

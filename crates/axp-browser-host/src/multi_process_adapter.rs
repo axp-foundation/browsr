@@ -55,6 +55,8 @@ pub(crate) struct MultiProcessState {
     pub(crate) frame_slots: HashMap<u64, ProcessSlotId>,
     pub(crate) frame_routes: HashMap<u64, FrameRoute>,
     next_frame_id: u64,
+    /// Opener and opener policy of each tab.
+    pub(crate) windows: crate::window_context::WindowContexts,
     pub(crate) live_control_generation: u64,
     /// Page size of every renderer process, once the host set one.
     pub(crate) page_size: Option<(u32, u32)>,
@@ -70,6 +72,7 @@ impl MultiProcessState {
             frame_slots: HashMap::new(),
             frame_routes: HashMap::new(),
             next_frame_id: 1,
+            windows: crate::window_context::WindowContexts::default(),
             live_control_generation: 0,
             page_size: None,
         }
@@ -285,7 +288,102 @@ impl EngineAdapter for MultiProcessEngine {
         profile_id: &str,
         url: &str,
     ) -> Result<NavigatedState, HostError> {
-        Box::pin(self.open_document(tab_id, profile_id, url)).await
+        let request = WireNavigation::get(url);
+        Box::pin(self.open_document(tab_id, profile_id, &request, None))
+            .await?
+            .ok_or_else(|| HostError::Server(format!("fetch of {url} was cancelled")))
+    }
+
+    async fn open_page_request(
+        &self,
+        tab_id: u64,
+        profile_id: &str,
+        request: &WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        Box::pin(self.open_document(tab_id, profile_id, request, cancel)).await
+    }
+
+    async fn deliver_window_message(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        message: axp_browser_ipc::WireCrossProcessMessage,
+    ) -> Result<(), HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::deliver_window_message(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            child_frame,
+            message,
+        )
+        .await
+    }
+
+    async fn read_page_file(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::read_page_file(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            child_frame,
+            url,
+            offset,
+        )
+        .await
+    }
+
+    async fn page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::page_history(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            document_epoch,
+            select,
+        )
+        .await
+    }
+
+    async fn set_history_context(&self, tab_id: u64, context: axp_browser_ipc::WireHistoryContext) {
+        let mut state = self.state.lock().await;
+        state.windows.set_history(tab_id, context);
+    }
+
+    async fn open_window_context(
+        &self,
+        tab_id: u64,
+        opener_tab_id: Option<u64>,
+        context: axp_browser_ipc::WireWindowContext,
+    ) {
+        let mut state = self.state.lock().await;
+        state.windows.open(tab_id, opener_tab_id, context);
+    }
+
+    async fn set_first_attention(
+        &self,
+        tab_id: u64,
+        attention: axp_browser_ipc::WirePageAttention,
+    ) {
+        let mut state = self.state.lock().await;
+        state.windows.set_attention(tab_id, attention);
+    }
+
+    async fn set_window_opener_url(&self, tab_id: u64, url: Option<String>) {
+        self.state.lock().await.windows.set_opener_url(tab_id, url);
+    }
+
+    async fn take_window_severed(&self, tab_id: u64) -> bool {
+        self.state.lock().await.windows.take_severed(tab_id)
     }
 
     async fn navigate(
@@ -508,6 +606,8 @@ impl EngineAdapter for MultiProcessEngine {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
+        attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let (_, route) = self.route_for_frame(frame_id).await?;
         let mut out = EngineAdapter::tick_frame(
@@ -515,6 +615,8 @@ impl EngineAdapter for MultiProcessEngine {
             route.child_frame_id,
             advance_ms,
             run_raf,
+            document_epoch,
+            attention,
         )
         .await?;
         out.frame_id = frame_id;
@@ -590,6 +692,7 @@ impl EngineAdapter for MultiProcessEngine {
     async fn close(&self, tab_id: u64) -> Result<(), HostError> {
         let (targets, slots) = {
             let mut state = self.state.lock().await;
+            state.windows.remove(tab_id);
             let frame_ids: Vec<u64> = state
                 .frame_routes
                 .iter()

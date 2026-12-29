@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use axp_browser_present::ViewerInputEvent;
-use axp_browser_proto::ShellControlCommand;
+use axp_browser_proto::{PageMenu, ShellControlCommand};
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -17,6 +17,7 @@ use crate::internal_pages::{
 };
 use crate::model::ShellState;
 use crate::omnibox::resolve_omnibox_url;
+use crate::page_menu::{open_command, page_input};
 use crate::shell::font_vector::{UiFont, measure_text_styled};
 use crate::shell::layout::{
     ChromeControlOutcome, PixelRect, ShellHitTarget, ShellLayout, apply_chrome_control_click,
@@ -38,13 +39,25 @@ pub(crate) fn save_page_dialog_request() -> FileDialogRequest {
     }
 }
 
+/// Return the dialog that asks where to save a file. `path` is the proposal.
+pub(crate) fn save_as_dialog_request(path: std::path::PathBuf) -> FileDialogRequest {
+    FileDialogRequest {
+        mode: FileDialogMode::SaveFile,
+        title: "Save As".to_owned(),
+        default_path: Some(path),
+        filters: Vec::new(),
+    }
+}
+
 /// Outcome of handling a pointer event against the right-click context menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ContextMenuPointerOutcome {
     Ignored,
     Redraw,
     SavePage,
     Command(ShellControlCommand),
+    /// Input for the page.
+    Page(Vec<ViewerInputEvent>),
 }
 
 const OMNIBOX_NAV_GROUP_W: u32 = 108;
@@ -175,6 +188,17 @@ fn open_context_menu_on_right_press(
         return ContextMenuPointerOutcome::Ignored;
     }
     state.popovers.dismiss_all();
+    let on_page = layout
+        .is_some_and(|l| matches!(hit_test_shell(l, x, y), ShellHitTarget::ContentPane { .. }));
+    if on_page
+        && state
+            .active_tab()
+            .is_some_and(|tab| !is_internal_url(tab.shown_url()))
+    {
+        // The page gets the press first. It can show a menu of its own.
+        state.context_menu.close();
+        return ContextMenuPointerOutcome::Ignored;
+    }
     state.context_menu.viewport = layout.map(|l| (l.window_w, l.window_h));
     if let Some(l) = layout
         && let ShellHitTarget::Tab(tab_id) = hit_test_shell(l, x, y)
@@ -199,7 +223,7 @@ fn open_context_menu_on_right_press(
         state.omnibox.focused = true;
         state.context_menu.open_omnibox_at(x, y);
     } else {
-        state.context_menu.open_at(x, y, None);
+        state.open_page_menu(&PageMenu::default(), (x, y));
     }
     ContextMenuPointerOutcome::Redraw
 }
@@ -222,15 +246,15 @@ pub(crate) fn apply_context_menu_pointer(
                 state.context_menu.close();
                 return outcome;
             }
+            if let Some(events) = page_input(&action, clipboard) {
+                state.context_menu.close();
+                return ContextMenuPointerOutcome::Page(events);
+            }
             let active_tab_id = state.active_workspace().and_then(|w| w.active_tab_id);
             let active_url = state.active_tab().map(|t| t.url.clone());
             let direct_cmd = match (&action, active_tab_id) {
-                (ContextMenuAction::Back, Some(tab_id)) => {
-                    Some(ShellControlCommand::Back { tab_id })
-                }
-                (ContextMenuAction::Forward, Some(tab_id)) => {
-                    Some(ShellControlCommand::Forward { tab_id })
-                }
+                (ContextMenuAction::Back, _) => state.back_command(),
+                (ContextMenuAction::Forward, _) => state.forward_command(),
                 (ContextMenuAction::Reload, Some(tab_id)) => {
                     Some(ShellControlCommand::Reload { tab_id })
                 }
@@ -252,20 +276,8 @@ pub(crate) fn apply_context_menu_pointer(
                     };
                     ShellControlCommand::CreateTab { url: Some(src_url) }
                 }),
-                (ContextMenuAction::OpenLinkInNewTab(url), _) => {
-                    let trimmed = url.trim();
-                    let lower = trimmed.to_ascii_lowercase();
-                    let safe = !trimmed.is_empty()
-                        && !trimmed.chars().any(char::is_control)
-                        && (lower.starts_with("http://")
-                            || lower.starts_with("https://")
-                            || lower.starts_with("axp://")
-                            || lower.starts_with("browsr://"));
-                    safe.then(|| ShellControlCommand::CreateTab {
-                        url: Some(trimmed.to_owned()),
-                    })
-                }
-                _ => None,
+                (action, Some(tab_id)) => open_command(action, tab_id),
+                (_, None) => None,
             };
             let is_save = matches!(action, ContextMenuAction::SavePage);
             if let Some(cmd) = direct_cmd {
@@ -470,29 +482,6 @@ pub(crate) fn apply_internal_editor_key(state: &mut ShellState, event: &KeyEvent
         _ => None,
     });
     handle_internal_key(state, txt, is_bs, is_en, is_esc)
-}
-
-/// Translate a non-chrome key press into sideband [`ViewerInputEvent`] messages.
-pub(crate) fn translate_page_key(event: &KeyEvent, out: &mut Vec<ViewerInputEvent>) {
-    let key_name = match &event.logical_key {
-        Key::Named(NamedKey::Enter) => "Enter".to_owned(),
-        Key::Named(NamedKey::Escape) => "Escape".to_owned(),
-        Key::Named(NamedKey::Backspace) => "Backspace".to_owned(),
-        Key::Named(NamedKey::Tab) => "Tab".to_owned(),
-        Key::Named(NamedKey::ArrowUp) => "ArrowUp".to_owned(),
-        Key::Named(NamedKey::ArrowDown) => "ArrowDown".to_owned(),
-        Key::Named(NamedKey::ArrowLeft) => "ArrowLeft".to_owned(),
-        Key::Named(NamedKey::ArrowRight) => "ArrowRight".to_owned(),
-        Key::Character(s) => s.to_string(),
-        _ => return,
-    };
-    out.push(ViewerInputEvent::KeyDown { key: key_name });
-    if let Some(text) = &event.text {
-        let s: String = text.chars().filter(|ch| !ch.is_control()).collect();
-        if !s.is_empty() {
-            out.push(ViewerInputEvent::TextInput { text: s });
-        }
-    }
 }
 
 /// Outcome of handling a left-click against browser chrome elements.
@@ -702,7 +691,9 @@ pub(crate) fn apply_chrome_wheel(
         }
         return false;
     }
-    if state.active_tab().is_some_and(|t| is_internal_url(&t.url))
+    if state
+        .active_tab()
+        .is_some_and(|t| is_internal_url(t.shown_url()))
         && layout.is_none_or(|l| l.content.contains(cx, cy))
     {
         scroll.max_offset_px = MAX_INTERNAL_SCROLL_Y;
@@ -965,6 +956,22 @@ mod tests {
     }
 
     #[test]
+    fn page_context_menu_ignores_back_and_forward_without_history() {
+        let mut state = ShellState::new("default", Some("https://example.com/"));
+        let mut clip = MemoryClipboard::new();
+        for index in [0, 1] {
+            apply_context_menu_pointer(&mut state, None, &mut clip, 300.0, 200.0, true, false);
+            let row = state.context_menu.item_rect(index).expect("row");
+            let (x, y) = ((row.x + 8) as f32, (row.y + 8) as f32);
+            assert!(!state.context_menu.is_enabled(index));
+            assert_eq!(state.context_menu.hit_test(x, y), None);
+            let outcome =
+                apply_context_menu_pointer(&mut state, None, &mut clip, x, y, false, true);
+            assert!(!matches!(outcome, ContextMenuPointerOutcome::Command(_)));
+        }
+    }
+
+    #[test]
     fn page_context_menu_dispatches_every_item_and_closes_menu() {
         let mut state = ShellState::new("default", Some("https://example.com/article"));
         state.apply_host_tab_sync(
@@ -975,6 +982,7 @@ mod tests {
             )],
             Some(42),
         );
+        state.set_active_tab_history(true, true);
         let layout = compute_shell_layout(&state, 1280, 800);
         let mut clip = MemoryClipboard::new();
         let px = (layout.content.x + 120) as f32;
@@ -982,9 +990,11 @@ mod tests {
 
         let click_action =
             |st: &mut ShellState, cl: &mut MemoryClipboard, expected: ContextMenuAction| {
-                let open = apply_context_menu_pointer(st, Some(&layout), cl, px, py, true, false);
-                assert_eq!(open, ContextMenuPointerOutcome::Redraw);
-                assert!(st.context_menu.open);
+                // The page gets the press, and then asks for the menu.
+                let press = apply_context_menu_pointer(st, Some(&layout), cl, px, py, true, false);
+                assert_eq!(press, ContextMenuPointerOutcome::Ignored);
+                assert!(!st.context_menu.open);
+                st.open_page_menu(&PageMenu::default(), (px, py));
                 // Divider separates Reload from Inspect element.
                 let inspect_idx = st
                     .context_menu

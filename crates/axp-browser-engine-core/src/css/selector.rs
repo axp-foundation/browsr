@@ -102,7 +102,7 @@ pub(crate) enum PseudoClass {
     PlaceholderShown,
     /// `:popover-open` — matches an element currently shown as a popover.
     PopoverOpen,
-    /// `:modal` — matches an element displayed as a modal dialog via `showModal()`.
+    /// `:modal` — matches a dialog that blocks the rest of the document.
     Modal,
     /// `:link` — matches an unvisited `<a>` or `<area>` element with an `href` attribute.
     Link,

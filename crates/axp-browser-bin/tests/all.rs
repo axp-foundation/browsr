@@ -2374,6 +2374,7 @@ fn assert_bundled_orlo_html_renders_glyphs(
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
     else {
         return Err(format!("expected Navigated reply for {url}").into());
@@ -5818,6 +5819,7 @@ impl axp_browser_host::EngineAdapter for RecordingViewerAdapter {
             origin_id: 1,
             document_epoch: 1,
             url: url.to_owned(),
+            posted: false,
         })
     }
 
@@ -5935,6 +5937,9 @@ impl axp_browser_host::EngineAdapter for RecordingViewerAdapter {
             navigation: None,
             mutation_seq: 1,
             cursor: 1,
+            copied_text: None,
+            follow_up: None,
+            pointer: None,
         })
     }
 

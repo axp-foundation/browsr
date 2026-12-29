@@ -14,6 +14,21 @@ use super::positioned_fc::{
 };
 use super::tree::{BoxId, BoxTree, FormattingContext};
 
+/// Threshold above which `BoxTreeTaffyAdapter` allocates a `HashMap` for child lookup.
+pub(super) const CHILD_INDEX_MAP_THRESHOLD: usize = 16;
+
+/// Map a [`BoxId`] directly to a `taffy::NodeId`.
+#[inline]
+pub(super) fn box_to_node(id: BoxId) -> taffy::NodeId {
+    taffy::NodeId::from(id.0 as usize)
+}
+
+/// Map a `taffy::NodeId` back to a [`BoxId`].
+#[inline]
+pub(super) fn node_to_box(id: taffy::NodeId) -> BoxId {
+    BoxId(usize::from(id) as u32)
+}
+
 /// Lay out deferred out-of-flow boxes when `style` establishes an absolute containing block,
 /// resolving CSS Grid §9.1 grid-area containing blocks when `grid_info` is present.
 #[allow(clippy::too_many_arguments)]
@@ -39,7 +54,9 @@ pub(super) fn flush_deferred_oof(
     let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
     let default_style = ComputedStyle::default();
     for entry in local_oof {
-        let captured = if entry.position == Position::Fixed {
+        let captured = if tree.is_on_top(entry.box_id) {
+            false
+        } else if entry.position == Position::Fixed {
             is_fixed_cb
         } else {
             is_abs_cb
@@ -578,21 +595,6 @@ pub(super) fn taffy_child_constraint_space(
         },
         viewport: base_space.viewport,
     }
-}
-
-/// Threshold above which `BoxTreeTaffyAdapter` allocates a `HashMap` for child lookup.
-pub(super) const CHILD_INDEX_MAP_THRESHOLD: usize = 16;
-
-/// Map a [`BoxId`] directly to a `taffy::NodeId`.
-#[inline]
-pub(super) fn box_to_node(id: BoxId) -> taffy::NodeId {
-    taffy::NodeId::from(id.0 as usize)
-}
-
-/// Map a `taffy::NodeId` back to a [`BoxId`].
-#[inline]
-pub(super) fn node_to_box(id: taffy::NodeId) -> BoxId {
-    BoxId(usize::from(id) as u32)
 }
 
 /// Resolve direct out-of-flow children for a flex or grid container.

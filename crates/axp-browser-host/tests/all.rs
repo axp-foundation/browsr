@@ -1476,7 +1476,7 @@ async fn socket_adapter_with_public_only_network_client_blocks_loopback_before_d
         .await
         .expect_err("PublicOnly NetworkClient must reject loopback before dialing");
     assert!(
-        matches!(err, HostError::RendererError { code: 4, ref message } if message.contains("SSRF policy rejected") && message.contains("127.0.0.1")),
+        matches!(err, HostError::PageLoad { ref message, .. } if message.contains("SSRF policy rejected") && message.contains("127.0.0.1")),
         "unexpected error: {err:?}"
     );
 
@@ -2369,7 +2369,6 @@ async fn socketpair_push_subresource_streams_headers_and_chunks() -> TestResult 
             credits: 4,
             local_storage_writes: Vec::new(),
             child_storage_writes: Vec::new(),
-            outbound_cross_process_messages: Vec::new(),
             idb_ops: Vec::new(),
         };
         while let Ok(req) = renderer_tx.recv_request().await {
@@ -2688,6 +2687,7 @@ fn build_browser_runtime_with_options_uses_supplied_ledger_and_transfer_root() -
         mcp_edge: false,
         mcp_bootstrap_token: None,
         allow_loopback_downloads: false,
+        download_dir: None,
         capture_permit_gate: None,
         chrome_frame_renderer: None,
         redact_chrome_sensitive_rects: true,
@@ -5553,6 +5553,9 @@ impl EngineAdapter for EchoInputAdapter {
             navigation: nav,
             mutation_seq: 42,
             cursor: 9,
+            copied_text: None,
+            follow_up: None,
+            pointer: None,
         })
     }
     async fn query_devtools(
@@ -6071,6 +6074,7 @@ impl EngineAdapter for RedactingCaptureAdapter {
             origin_id: 10,
             document_epoch: 1,
             url: url.to_owned(),
+            posted: false,
         })
     }
 
@@ -6675,6 +6679,7 @@ impl EngineAdapter for DialogAdapter {
             origin_id: 1,
             document_epoch: 1,
             url: url.to_owned(),
+            posted: false,
         })
     }
 
