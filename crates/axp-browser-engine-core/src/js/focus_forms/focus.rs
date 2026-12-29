@@ -523,7 +523,7 @@ mod tests {
                     !ownDesc || !!ownDesc.configurable,
                     document.activeElement === document.body
                 ].join("|"));
-            </script></body></html>"#,
+            </script></body></html>"##,
         );
         let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
             .expect("activeElement redefine");
