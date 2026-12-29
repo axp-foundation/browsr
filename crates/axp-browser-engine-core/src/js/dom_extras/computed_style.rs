@@ -11,7 +11,8 @@ use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 
 use crate::css::{ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, MediaEnv};
 use crate::dom::{NO_NODE, SlabDom};
-use crate::js::cssom_sheet::active_adopted_css_for_doc;
+use crate::js::cssom_owner_sheet::{hash_adopted_styles, live_shadow_extra_css};
+use crate::js::cssom_sheet::{active_adopted_css_for_doc, active_shadow_adopted_css_for_doc};
 use crate::js::dom_index::{FxBuildHasher, FxHashMap};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_method, define_readonly_prop,
@@ -210,7 +211,8 @@ fn parse_array_index(prop: &str) -> Option<usize> {
 fn current_snapshot_state(vm: &Vm, handle: &ElementHandle) -> Option<(StylesheetCacheKey, u64)> {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
-    let adopted_hash = hash_adopted_styles(&adopted);
+    let shadow_adopted = active_shadow_adopted_css_for_doc(vm, handle.doc_id);
+    let adopted_hash = hash_adopted_styles(&adopted, &shadow_adopted);
     with_doc_dom(vm, handle.doc_id, |state| {
         let dom = &state.dom;
         let _node = dom.get_checked(handle.slot, handle.generation)?;
@@ -534,12 +536,6 @@ fn lookup_computed_prop(vm: &mut Vm, target: JsValue, raw_name: &str) -> String 
         .unwrap_or_default()
 }
 
-fn hash_adopted_styles(adopted: &[String]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    adopted.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn hash_style_topology(dom: &SlabDom) -> u64 {
     let style_slots = dom.style_slots();
     let mut hasher = DefaultHasher::new();
@@ -634,7 +630,8 @@ fn resolve_computed_style_snapshot(
 ) {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
-    let adopted_hash = hash_adopted_styles(&adopted);
+    let shadow_adopted = active_shadow_adopted_css_for_doc(vm, handle.doc_id);
+    let adopted_hash = hash_adopted_styles(&adopted, &shadow_adopted);
     let fallback_key = StylesheetCacheKey {
         doc_id: handle.doc_id,
         viewport_w: env.viewport_width.to_bits(),
@@ -691,7 +688,8 @@ fn resolve_computed_style_snapshot(
         }
 
         let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-        let compiled = CompiledStylesheet::compile(dom, &env, &extra);
+        let shadow_extra = live_shadow_extra_css(dom, &shadow_adopted);
+        let compiled = CompiledStylesheet::compile_with_shadow(dom, &env, &extra, &shadow_extra);
         let (style, custom_props) =
             compiled.resolve_element_with_custom_props(dom, handle.slot, &state_ref)?;
         let data = serialize_for_node(&style, custom_props.as_deref());

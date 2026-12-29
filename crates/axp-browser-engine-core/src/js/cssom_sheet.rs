@@ -62,6 +62,7 @@ impl HostData for CssStyleSheetData {
 #[derive(Default)]
 pub(super) struct AdoptedSheetsGcRoot {
     sheets: HashMap<Option<u32>, Vec<Handle>>,
+    shadow_sheets: HashMap<(Option<u32>, u32, u32), Vec<Handle>>,
     pub(super) owner_sheets: HashMap<(Option<u32>, u32, u32), Handle>,
 }
 
@@ -74,6 +75,9 @@ impl HostData for AdoptedSheetsGcRoot {
     }
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
         for h in self.sheets.values().flatten() {
+            visitor(JsValue::from_handle(*h));
+        }
+        for h in self.shadow_sheets.values().flatten() {
             visitor(JsValue::from_handle(*h));
         }
         for h in self.owner_sheets.values() {
@@ -115,16 +119,31 @@ pub(crate) fn install_cssom_and_geometry_apis(
     super::cssom_fonts::install_font_apis(vm, window, doc)
 }
 
-/// Return `true` if `doc_id` has any active (non-disabled, non-empty) adopted stylesheet.
+/// Return `true` if `doc_id` has any active (non-disabled, non-empty) adopted stylesheet
+/// on the document or any shadow root belonging to it.
 #[must_use]
 pub(crate) fn has_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> bool {
-    let Some(handles) = adopted_gc_root(vm).and_then(|gc| gc.sheets.get(&doc_id)) else {
+    let Some(gc) = adopted_gc_root(vm) else {
         return false;
     };
-    handles.iter().any(|&h| {
-        vm.host_data::<CssStyleSheetData>(h)
-            .is_some_and(|s| !s.disabled && !s.rules.is_empty())
-    })
+    let doc_active = gc.sheets.get(&doc_id).is_some_and(|handles| {
+        handles.iter().any(|&h| {
+            vm.host_data::<CssStyleSheetData>(h)
+                .is_some_and(|s| !s.disabled && !s.rules.is_empty())
+        })
+    });
+    if doc_active {
+        return true;
+    }
+    gc.shadow_sheets
+        .iter()
+        .filter(|((d, _, _), _)| *d == doc_id)
+        .any(|(_, handles)| {
+            handles.iter().any(|&h| {
+                vm.host_data::<CssStyleSheetData>(h)
+                    .is_some_and(|s| !s.disabled && !s.rules.is_empty())
+            })
+        })
 }
 
 /// Return active (non-disabled) CSS rule texts from `document.adoptedStyleSheets` for `doc_id`.
@@ -139,6 +158,38 @@ pub(crate) fn active_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> Vec<St
         .filter(|s| !s.disabled && !s.rules.is_empty())
         .map(|s| s.rules.join("\n"))
         .collect()
+}
+
+/// Return active (non-disabled) CSS rule texts from `shadowRoot.adoptedStyleSheets` for
+/// `doc_id`, ordered deterministically by `(slot, generation)`.
+#[must_use]
+pub(crate) fn active_shadow_adopted_css_for_doc(
+    vm: &Vm,
+    doc_id: Option<u32>,
+) -> Vec<((u32, u32), String)> {
+    let Some(gc) = adopted_gc_root(vm) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<((u32, u32), &Vec<Handle>)> = gc
+        .shadow_sheets
+        .iter()
+        .filter_map(|(&(d, slot, generation), handles)| {
+            (d == doc_id).then_some(((slot, generation), handles))
+        })
+        .collect();
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    let mut out = Vec::new();
+    for (key, handles) in entries {
+        for &h in handles {
+            if let Some(s) = vm.host_data::<CssStyleSheetData>(h)
+                && !s.disabled
+                && !s.rules.is_empty()
+            {
+                out.push((key, s.rules.join("\n")));
+            }
+        }
+    }
+    out
 }
 
 fn adopted_gc_root(vm: &Vm) -> Option<&AdoptedSheetsGcRoot> {
@@ -165,6 +216,7 @@ pub(crate) fn cleanup_doc_cssom(vm: &mut Vm, doc_id: u32) {
         && let Some(gc) = vm.host_data_mut::<AdoptedSheetsGcRoot>(root)
     {
         gc.sheets.remove(&Some(doc_id));
+        gc.shadow_sheets.retain(|(d, _, _), _| *d != Some(doc_id));
         gc.owner_sheets.retain(|(d, _, _), _| *d != Some(doc_id));
     }
     invalidate_doc_layout_cache(vm, doc_id);
@@ -608,9 +660,7 @@ fn doc_get_adopted_sheets(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
     ))
 }
 
-fn doc_set_adopted_sheets(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let doc_id = read_doc_id(vm, this);
-    let list_val = arg(args, 0);
+fn parse_adopted_sheets_arg(vm: &mut Vm, list_val: JsValue) -> EcmaResult<Vec<Handle>> {
     let Some(list_h) = list_val.as_handle() else {
         return Err(type_error(
             "adoptedStyleSheets must be an array of CSSStyleSheet objects",
@@ -635,9 +685,53 @@ fn doc_set_adopted_sheets(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
         };
         sheets.push(h);
     }
+    Ok(sheets)
+}
+
+fn doc_set_adopted_sheets(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let doc_id = read_doc_id(vm, this);
+    let sheets = parse_adopted_sheets_arg(vm, arg(args, 0))?;
     let root = ensure_adopted_gc_root(vm)?;
     if let Some(gc) = vm.host_data_mut::<AdoptedSheetsGcRoot>(root) {
         gc.sheets.insert(doc_id, sheets);
+    }
+    Ok(js_undef())
+}
+
+pub(super) fn shadow_get_adopted_sheets(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let key = crate::js::element::read_handle_from_value(vm, this)
+        .map(|h| (h.doc_id, h.slot, h.generation));
+    let handles = key
+        .and_then(|k| adopted_gc_root(vm).and_then(|gc| gc.shadow_sheets.get(&k)))
+        .cloned()
+        .unwrap_or_default();
+    let vals = handles.into_iter().map(JsValue::from_handle).collect();
+    Ok(JsValue::from_handle(
+        crate::js::class_list::alloc_dom_collection(vm, vals)?,
+    ))
+}
+
+pub(super) fn shadow_set_adopted_sheets(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let Some(handle) = crate::js::element::read_handle_from_value(vm, this) else {
+        return Err(type_error("invalid ShadowRoot handle"));
+    };
+    let sheets = parse_adopted_sheets_arg(vm, arg(args, 0))?;
+    let root = ensure_adopted_gc_root(vm)?;
+    if let Some(gc) = vm.host_data_mut::<AdoptedSheetsGcRoot>(root) {
+        let key = (handle.doc_id, handle.slot, handle.generation);
+        if sheets.is_empty() {
+            gc.shadow_sheets.remove(&key);
+        } else {
+            gc.shadow_sheets.insert(key, sheets);
+        }
     }
     Ok(js_undef())
 }

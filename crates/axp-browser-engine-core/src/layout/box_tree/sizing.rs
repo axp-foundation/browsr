@@ -629,7 +629,7 @@ pub(super) fn resolve_inline_axis_constraints(
             .max(0.0)
     };
     let align = if is_vertical && avail_h_opt.is_none() && space.pct_base_height.is_none() {
-        crate::css::TextAlign::Start
+        crate::css::TextAlign::Left
     } else {
         container_style.text_align
     };

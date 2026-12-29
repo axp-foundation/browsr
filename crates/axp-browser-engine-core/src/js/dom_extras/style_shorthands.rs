@@ -406,6 +406,60 @@ pub(super) fn expand_text_decoration_shorthand(value: &str) -> Option<Vec<(&'sta
     ])
 }
 
+pub(super) fn get_column_rule_shorthand(css: &str) -> String {
+    let (mut width, mut style, mut color) = (None::<String>, None::<String>, None::<String>);
+    for part in css.split(';').rev() {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("column-rule") {
+            if let Some(pairs) = crate::css::expand_column_rule_shorthand(v) {
+                for (lh, lv) in pairs {
+                    if let Some(slot) = match lh {
+                        "column-rule-width" => Some(&mut width),
+                        "column-rule-style" => Some(&mut style),
+                        "column-rule-color" => Some(&mut color),
+                        _ => None,
+                    } {
+                        slot.get_or_insert(lv);
+                    }
+                }
+            }
+        } else if width.is_none() && k.eq_ignore_ascii_case("column-rule-width") {
+            width = Some(v.to_owned());
+        } else if style.is_none() && k.eq_ignore_ascii_case("column-rule-style") {
+            style = Some(v.to_owned());
+        } else if color.is_none() && k.eq_ignore_ascii_case("column-rule-color") {
+            color = Some(v.to_owned());
+        }
+        if width.is_some() && style.is_some() && color.is_some() {
+            break;
+        }
+    }
+    let (Some(w), Some(s), Some(c)) = (width, style, color) else {
+        return String::new();
+    };
+    let mut parts = Vec::with_capacity(3);
+    if !w.eq_ignore_ascii_case("medium") {
+        parts.push(w);
+    }
+    if !s.eq_ignore_ascii_case("none") {
+        parts.push(s);
+    }
+    if !c.eq_ignore_ascii_case("currentcolor") {
+        parts.push(c);
+    }
+    if parts.is_empty() {
+        "medium".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,9 @@ use super::anim_eval::{apply_active_keyframes, apply_css_transitions_with_starti
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{CascadeContext, CascadeScratch, viewport_from_env};
-use super::cascade_decl::{apply_inherited_fallbacks, partition_inline_decls};
+use super::cascade_decl::{
+    CascadeOrigins, apply_inherited_fallbacks, apply_with_vars, partition_inline_decls,
+};
 use super::cascade_pseudo::filter_reverted_rules;
 use super::container_style::{LayerKey, apply_two_pass_layered_decls};
 use super::custom_props::{CustomPropScope, collect_custom_props};
@@ -120,7 +122,6 @@ pub(super) fn compute_element_style_uncached(
         super::intern_match::partition_rule_decls(cctx.rules, scratch, false);
     let (inline_decls, has_custom_inline) = collect_inline_decls(slot, scratch);
 
-    let parent_map = parent_props.map(Arc::as_ref);
     let own_props = resolve_element_custom_props(
         parent_props,
         cctx,
@@ -129,7 +130,8 @@ pub(super) fn compute_element_style_uncached(
         has_custom_sheet,
         has_custom_inline,
     );
-    let effective_props = own_props.as_deref().or(parent_map);
+    let effective_props_arc = own_props.as_ref().or(parent_props);
+    let effective_props = effective_props_arc.map(Arc::as_ref);
 
     let (normal_inline, important_inline) = partition_inline_decls(&inline_decls);
     let ordered_decls =
@@ -186,6 +188,7 @@ pub(super) fn compute_element_style_uncached(
         &normal_inline,
         &important_inline,
         effective_props,
+        effective_props_arc,
         cctx,
         containers,
         scratch,
@@ -244,6 +247,7 @@ fn apply_starting_and_animations(
     normal_inline: &[&Declaration],
     important_inline: &[&Declaration],
     effective_props: Option<&CustomPropScope>,
+    effective_props_arc: Option<&Arc<CustomPropScope>>,
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
@@ -291,8 +295,57 @@ fn apply_starting_and_animations(
             animation_elapsed_ms(),
             viewport_from_env(cctx.env),
         );
+        resubstitute_animated_custom_props(
+            style,
+            flags,
+            parent_style,
+            ua_style,
+            ordered_decls,
+            effective_props_arc,
+        );
     }
     after_change
+}
+
+fn resubstitute_animated_custom_props(
+    style: &mut ComputedStyle,
+    mut flags: InheritedFlags,
+    parent_style: &ComputedStyle,
+    ua_style: &ComputedStyle,
+    ordered_decls: &[(LayerKey, &Declaration)],
+    base_props: Option<&Arc<CustomPropScope>>,
+) {
+    let Some(map) = style.computed_colors.as_deref() else {
+        return;
+    };
+    let mut delta = super::style_map::FxHashMap::<Arc<str>, Option<Arc<str>>>::default();
+    for (k, v) in map.range("--".to_owned()..) {
+        if !k.starts_with("--") {
+            break;
+        }
+        if base_props.and_then(|p| p.get(k)) != Some(v.as_str()) {
+            delta.insert(Arc::from(k.as_str()), Some(Arc::from(v.as_str())));
+        }
+    }
+    if delta.is_empty() {
+        return;
+    }
+    let anim_scope = CustomPropScope::new(base_props.cloned(), delta);
+    let origins = CascadeOrigins {
+        parent: parent_style,
+        ua: ua_style,
+        prev_layer: None,
+    };
+    let mut seen = super::style_map::FxHashMap::<&str, ()>::default();
+    let mut winners = Vec::new();
+    for &(_, decl) in ordered_decls.iter().rev() {
+        if seen.insert(decl.property.as_ref(), ()).is_none() && decl.has_var {
+            winners.push(decl);
+        }
+    }
+    for decl in winners.into_iter().rev() {
+        apply_with_vars(style, &mut flags, &origins, decl, Some(&anim_scope), None);
+    }
 }
 
 fn collect_ordered_decls<'a>(

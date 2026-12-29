@@ -179,8 +179,17 @@ pub(super) fn get_or_compile_ruleset(
     env: &MediaEnv,
     extra_css: &[&str],
 ) -> Arc<CompiledRuleSet> {
+    get_or_compile_ruleset_with_shadow(dom, env, extra_css, &[])
+}
+
+pub(super) fn get_or_compile_ruleset_with_shadow(
+    dom: &SlabDom,
+    env: &MediaEnv,
+    extra_css: &[&str],
+    shadow_extra_css: &[(u32, &str)],
+) -> Arc<CompiledRuleSet> {
     let env_key = media_env_key(env);
-    let extra_hash = hash_extra_css(extra_css);
+    let extra_hash = hash_extra_css(extra_css, shadow_extra_css);
     let epoch_key = RuleSetEpochKey {
         dom_id: dom.instance_id(),
         style_epoch: dom.style_epoch(),
@@ -205,7 +214,13 @@ pub(super) fn get_or_compile_ruleset(
             .collect();
     let import_store = dom.css_imports.as_deref();
     let import_rev = import_store.map_or(0, CssImportStore::revision);
-    let key = compute_ruleset_cache_key(&style_slot_texts, extra_css, env_key, import_rev);
+    let key = compute_ruleset_cache_key(
+        &style_slot_texts,
+        extra_css,
+        shadow_extra_css,
+        env_key,
+        import_rev,
+    );
     if import_rev == 0
         && let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key))
     {
@@ -216,6 +231,7 @@ pub(super) fn get_or_compile_ruleset(
     let compiled = Arc::new(compile_ruleset_from_sheets(
         &style_slot_texts,
         extra_css,
+        shadow_extra_css,
         import_store,
         env,
         env_key,
@@ -230,8 +246,8 @@ pub(super) fn get_or_compile_ruleset(
     compiled
 }
 
-fn hash_extra_css(extra_css: &[&str]) -> u64 {
-    if extra_css.is_empty() {
+fn hash_extra_css(extra_css: &[&str], shadow_extra_css: &[(u32, &str)]) -> u64 {
+    if extra_css.is_empty() && shadow_extra_css.is_empty() {
         return 0;
     }
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -242,12 +258,25 @@ fn hash_extra_css(extra_css: &[&str]) -> u64 {
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
     }
+    for &(sr_slot, css) in shadow_extra_css {
+        let ch = fnv1a_hash(css.as_bytes());
+        for b in ch
+            .to_le_bytes()
+            .into_iter()
+            .chain(css.len().to_le_bytes())
+            .chain(sr_slot.to_le_bytes())
+        {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
     h
 }
 
 fn compute_ruleset_cache_key(
     style_slot_texts: &[(u32, String, Option<u32>, Option<u32>)],
     extra_css: &[&str],
+    shadow_extra_css: &[(u32, &str)],
     media_env_key: u64,
     import_rev: u64,
 ) -> RuleSetCacheKey {
@@ -258,6 +287,11 @@ fn compute_ruleset_cache_key(
         .iter()
         .map(|(_, css, owner, sr)| (css.as_str(), *owner, *sr))
         .chain(extra_css.iter().copied().map(|css| (css, None, None)))
+        .chain(
+            shadow_extra_css
+                .iter()
+                .map(|&(sr, css)| (css, None, Some(sr))),
+        )
     {
         let h = fnv1a_hash(css.as_bytes());
         let owner_bytes = owner_parent.unwrap_or(NO_NODE).to_le_bytes();
@@ -292,6 +326,7 @@ fn compute_ruleset_cache_key(
 fn compile_ruleset_from_sheets(
     style_slot_texts: &[(u32, String, Option<u32>, Option<u32>)],
     extra_css: &[&str],
+    shadow_extra_css: &[(u32, &str)],
     import_store: Option<&CssImportStore>,
     env: &MediaEnv,
     env_key: u64,
@@ -328,6 +363,19 @@ fn compile_ruleset_from_sheets(
             None,
             None,
             None,
+            &mut rules,
+            &mut next_order,
+        );
+    }
+    for &(sr_slot, css) in shadow_extra_css {
+        let sheet = parse_stylesheet_cached(css, env, env_key);
+        merge_parsed_sheet(
+            &sheet,
+            &mut layers,
+            &mut properties,
+            None,
+            None,
+            Some(sr_slot),
             &mut rules,
             &mut next_order,
         );

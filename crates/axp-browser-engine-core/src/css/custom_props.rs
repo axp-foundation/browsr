@@ -1,11 +1,10 @@
 //! CSS custom property (`--*`) resolution and bounded `var()` expansion.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use super::property_registry::{PropertyRegistry, validate_syntax_value};
 use super::style_map::FxHashMap;
 use super::types::{Declaration, VarPart};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Maximum recursive `var()` expansion depth.
 pub(crate) const MAX_VAR_DEPTH: usize = 16;
@@ -106,6 +105,8 @@ pub(crate) enum CustomPropWideKeyword {
     Revert,
     /// Roll back to the previous cascade layer (or `unset` when none exists).
     RevertLayer,
+    /// Roll back to the previous rule's declaration for this property.
+    RevertRule,
 }
 
 /// Parse a CSS-wide keyword (ASCII case-insensitive) for custom property declarations.
@@ -122,6 +123,8 @@ pub(crate) fn parse_custom_prop_wide_keyword(value: &str) -> Option<CustomPropWi
         Some(CustomPropWideKeyword::Revert)
     } else if trimmed.eq_ignore_ascii_case("revert-layer") {
         Some(CustomPropWideKeyword::RevertLayer)
+    } else if trimmed.eq_ignore_ascii_case("revert-rule") {
+        Some(CustomPropWideKeyword::RevertRule)
     } else {
         None
     }
@@ -582,6 +585,7 @@ pub(super) fn collect_custom_props<'a>(
                     .find(|(k, lr, _)| k.as_ref() == prop_name.as_ref() && *lr != layer_rank)
                     .map(|(_, _, v)| v.clone())
                     .unwrap_or(if inherits { inherited } else { initial }),
+                CustomPropWideKeyword::RevertRule => return,
             }
         } else {
             if let Some(def) = reg
@@ -1102,5 +1106,40 @@ mod tests {
         )
         .expect("same-scope ident() resolution");
         assert_eq!(scope.get("--var-with-ident-fn"), Some("PASS"));
+    }
+
+    #[test]
+    fn revert_rule_in_var_fallback_preserves_previous_rule_value() {
+        let reg = PropertyRegistry::default();
+        let make_decl = |p: &str, v: &str| {
+            let has_var = contains_var_call(v);
+            Declaration {
+                property: Arc::from(p),
+                value: Arc::from(v),
+                normalized_value: Arc::from(v),
+                important: false,
+                has_var,
+                var_template: has_var.then(|| parse_var_template(v)),
+                wide: crate::css::types::CssWideKeyword::None,
+                flags: crate::css::types::DeclFlags::from_bits(
+                    crate::css::types::DeclFlags::IS_CUSTOM,
+                ),
+                longhand_id: crate::css::types::NO_LONGHAND,
+            }
+        };
+        let decls = [
+            make_decl("--x", "PASS"),
+            make_decl("--x", "var(--unknown, revert-rule)"),
+        ];
+        let scope = collect_custom_props(
+            None,
+            &reg,
+            decls.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .expect("revert-rule keeps prior value");
+        assert_eq!(scope.get("--x"), Some("PASS"));
     }
 }

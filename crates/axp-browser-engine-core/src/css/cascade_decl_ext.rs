@@ -7,8 +7,7 @@ use crate::text_shaping::TextDirection;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::VarResolveCache;
 use super::cascade_decl::{
-    CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_var,
-    apply_cascaded_declaration_with_origins,
+    CascadeOrigins, apply_cascaded_declaration_var, apply_cascaded_declaration_with_origins,
 };
 use super::color_value::{is_color4_property, is_inherited_color_property};
 use super::custom_props::{CustomPropScope, resolve_var_references, resolve_var_template};
@@ -344,12 +343,19 @@ pub(super) fn apply_with_vars(
         return;
     };
     if shorthand_longhands(&decl.property).is_none() {
-        apply_cascaded_declaration_var(style, flags, decl, &value, origins.parent);
+        apply_cascaded_declaration_var(style, flags, decl, &value, origins);
         return;
     }
     let value = value.trim().to_ascii_lowercase();
     for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
-        apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
+        apply_cascaded_declaration_with_origins(
+            style,
+            flags,
+            origins,
+            physical_name_for_mode(name, wm, rtl),
+            &value,
+            &value,
+        );
     }
 }
 

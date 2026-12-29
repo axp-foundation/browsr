@@ -412,18 +412,11 @@ pub(super) fn apply_cascaded_declaration_var(
     flags: &mut InheritedFlags,
     decl: &Declaration,
     value: &str,
-    parent_style: &ComputedStyle,
+    origins: &CascadeOrigins<'_>,
 ) {
     let property = decl.property.as_ref();
     let norm = value.trim().to_ascii_lowercase();
-    if apply_css_wide_keyword_with_id(
-        style,
-        flags,
-        property,
-        &norm,
-        decl.longhand_id,
-        parent_style,
-    ) {
+    if apply_css_wide_keyword_with_id(style, flags, origins, property, &norm, decl.longhand_id) {
         return;
     }
     if decl.flags.has(DeclFlags::IS_SHORTHAND)
@@ -447,7 +440,7 @@ pub(super) fn apply_cascaded_declaration_var(
         };
         set_rare_by_id(&mut style.rare, decl.longhand_id, chosen, style.color);
     }
-    let _parent_font_size = parent_style.font_size;
+    let _parent_font_size = origins.parent.font_size;
     match property {
         "display" => {
             if let Some(norm) = super::display_parse::normalize_display_value(value) {
@@ -1617,5 +1610,62 @@ mod tests {
         );
         assert!(!plain_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
         assert!(!plain_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
+    }
+
+    #[test]
+    fn revert_in_var_fallback_restores_ua_for_shorthand_and_longhand() {
+        let parent = ComputedStyle::default();
+        let ua = ComputedStyle {
+            display: Display::Block,
+            display_computed: Some("block".into()),
+            margin: crate::css::types::BoxEdges {
+                top: 8.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            },
+            ..ComputedStyle::default()
+        };
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut style = ComputedStyle {
+            display: Display::Grid,
+            display_computed: Some("grid".into()),
+            margin: crate::css::types::BoxEdges {
+                top: -1.0,
+                right: -1.0,
+                bottom: -1.0,
+                left: -1.0,
+            },
+            ..ComputedStyle::default()
+        };
+        let mut flags = InheritedFlags::default();
+
+        let margin_decl = build_declaration(
+            Arc::from("margin"),
+            Arc::from("var(--unknown, revert)"),
+            Arc::from("var(--unknown, revert)"),
+            false,
+            true,
+        );
+        apply_with_vars(&mut style, &mut flags, &origins, &margin_decl, None, None);
+        assert_eq!(style.margin.top, 8.0);
+        assert_eq!(style.margin.right, 8.0);
+        assert_eq!(style.margin.bottom, 8.0);
+        assert_eq!(style.margin.left, 8.0);
+
+        let display_decl = build_declaration(
+            Arc::from("display"),
+            Arc::from("var(--unknown, revert)"),
+            Arc::from("var(--unknown, revert)"),
+            false,
+            true,
+        );
+        apply_with_vars(&mut style, &mut flags, &origins, &display_decl, None, None);
+        assert_eq!(style.display, Display::Block);
+        assert_eq!(style.display_computed.as_deref(), Some("block"));
     }
 }

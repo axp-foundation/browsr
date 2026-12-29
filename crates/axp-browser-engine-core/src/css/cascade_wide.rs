@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::cascade_decl::CascadeOrigins;
 use super::longhands::LONGHAND_PROPERTIES;
 use super::rare_style::{remove_rare_by_index, set_rare_by_index};
 use super::types::{
@@ -59,16 +60,40 @@ pub(super) fn apply_css_wide_keyword_by_id(
 pub(super) fn apply_css_wide_keyword_with_id(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
+    origins: &CascadeOrigins<'_>,
     property: &str,
     normalized_value: &str,
     longhand_id: u16,
-    parent_style: &ComputedStyle,
 ) -> bool {
+    if matches!(normalized_value, "revert" | "revert-layer") {
+        super::cascade_decl::apply_cascaded_declaration_with_origins(
+            style,
+            flags,
+            origins,
+            property,
+            normalized_value,
+            normalized_value,
+        );
+        if longhand_id != NO_LONGHAND
+            && let Some(def) = LONGHAND_PROPERTIES.get(longhand_id as usize)
+        {
+            let src = origins.prev_layer.unwrap_or(origins.ua);
+            match src
+                .rare
+                .as_deref()
+                .and_then(|r| r.get_arc_by_index(longhand_id))
+            {
+                Some(val) => set_rare_by_index(&mut style.rare, longhand_id, Arc::clone(val), def),
+                None => remove_rare_by_index(&mut style.rare, longhand_id),
+            }
+        }
+        return true;
+    }
     let wide = CssWideKeyword::parse(normalized_value);
     if wide == CssWideKeyword::None {
         return false;
     }
-    apply_css_wide_keyword_by_id(style, flags, property, wide, longhand_id, parent_style);
+    apply_css_wide_keyword_by_id(style, flags, property, wide, longhand_id, origins.parent);
     true
 }
 
