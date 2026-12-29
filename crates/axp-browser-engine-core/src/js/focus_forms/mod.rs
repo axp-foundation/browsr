@@ -39,8 +39,9 @@ pub(crate) use dom_tools::{document_create_tree_walker, set_tree_walker_proto};
 #[cfg(test)]
 pub(crate) use focus::focus_active_iframe_count;
 pub(crate) use focus::{
-    FocusChange, blur_document, commit_user_edit, dispatch_invoker_command, evict_doc_focus,
-    evict_doc_selection, focus_element, note_user_edit, take_focus_change,
+    FocusChange, active_focused_handle_for_doc, blur_document, commit_user_edit,
+    dispatch_invoker_command, evict_doc_focus, evict_doc_selection, focus_element, note_user_edit,
+    take_focus_change,
 };
 #[cfg(test)]
 pub(crate) use forms::form_control_state_counts;

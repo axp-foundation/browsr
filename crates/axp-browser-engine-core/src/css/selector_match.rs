@@ -30,31 +30,52 @@ pub(crate) fn selector_list_matches_with_scope(
     list: &SelectorList,
     scope_slot: Option<u32>,
 ) -> bool {
-    let state = InteractionState::default();
+    selector_list_matches_with_scope_and_state(
+        dom,
+        slot_idx,
+        list,
+        scope_slot,
+        &InteractionState::default(),
+    )
+}
+
+/// Return `true` if `slot_idx` matches any selector in `list` with `:scope` and `state`.
+pub(crate) fn selector_list_matches_with_scope_and_state(
+    dom: &SlabDom,
+    slot_idx: u32,
+    list: &SelectorList,
+    scope_slot: Option<u32>,
+    state: &InteractionState,
+) -> bool {
     list.selectors.iter().any(|sel| {
         let mut remaining_steps = MAX_MATCH_STEPS;
-        selector_matches_at_depth(
-            dom,
-            slot_idx,
-            sel,
-            &state,
-            scope_slot,
-            0,
-            &mut remaining_steps,
-        )
+        selector_matches_at_depth(dom, slot_idx, sel, state, scope_slot, 0, &mut remaining_steps)
+    })
+}
+
+/// Return `true` if any selector in `list` references `:focus`, `:focus-visible`, or `:focus-within`.
+pub(crate) fn selector_list_uses_focus(list: &SelectorList) -> bool {
+    list.selectors.iter().any(selector_uses_focus)
+}
+
+fn selector_uses_focus(sel: &Selector) -> bool {
+    compound_uses_focus(&sel.subject) || sel.links.iter().any(|(_, c)| compound_uses_focus(c))
+}
+
+fn compound_uses_focus(compound: &CompoundSelector) -> bool {
+    compound.pseudos.iter().any(|p| match p {
+        PseudoClass::Focus | PseudoClass::FocusVisible | PseudoClass::FocusWithin => true,
+        PseudoClass::Is(s) | PseudoClass::Where(s) | PseudoClass::Not(s) => {
+            s.iter().any(selector_uses_focus)
+        }
+        PseudoClass::Has(rels) => rels.iter().any(|r| selector_uses_focus(&r.selector)),
+        _ => false,
     })
 }
 
 /// Parse `selector` and test whether `slot_idx` matches it.
 #[cfg(test)]
-pub(crate) fn matches_selector_str(
-    dom: &SlabDom,
-    slot_idx: u32,
-    selector: &str,
-) -> Result<bool, ()> {
-    let list = parse_selector_list_strict(selector)?;
-    Ok(selector_list_matches(dom, slot_idx, &list))
-}
+pub(crate) use tests::matches_selector_str;
 
 pub(super) fn take_step(remaining_steps: &mut usize) -> bool {
     if *remaining_steps == 0 {
@@ -779,6 +800,15 @@ mod tests {
     use super::*;
     use crate::dom::parse_html_chunked;
 
+    pub(crate) fn matches_selector_str(
+        dom: &SlabDom,
+        slot_idx: u32,
+        selector: &str,
+    ) -> Result<bool, ()> {
+        let list = parse_selector_list_strict(selector)?;
+        Ok(selector_list_matches(dom, slot_idx, &list))
+    }
+
     #[test]
     fn checked_pseudo_matches_only_checkable_inputs_and_selected_options() {
         let dom = parse_html_chunked(
@@ -990,5 +1020,84 @@ mod tests {
         assert!(check(mid, ":focus-within"));
         assert!(check(outer, ":focus-within"));
         assert!(!check(other, ":focus-within"));
+    }
+
+    #[test]
+    fn selector_list_uses_focus_detects_direct_and_nested_focus_pseudos() {
+        for sel in [
+            ":focus",
+            ":focus-visible",
+            ":focus-within",
+            "div:focus-within > span",
+            ":is(.a, :focus-within)",
+            ":where(:focus)",
+            ":not(:focus)",
+            "div:has(:focus-within)",
+        ] {
+            let list = parse_selector_list_strict(sel).expect("parse selector");
+            assert!(
+                selector_list_uses_focus(&list),
+                "expected focus detection for {sel}"
+            );
+        }
+        for sel in [".foo", "div > span:hover", ":active", ":not(.bar)"] {
+            let list = parse_selector_list_strict(sel).expect("parse selector");
+            assert!(
+                !selector_list_uses_focus(&list),
+                "unexpected focus detection for {sel}"
+            );
+        }
+    }
+
+    #[test]
+    fn selector_list_matches_with_scope_and_state_respects_focus() {
+        let dom = parse_html_chunked(
+            r#"<!doctype html><html><body>
+                <div id="outer"><input id="field"></div>
+                <div id="other"></div>
+            </body></html>"#,
+        );
+        let slot_of = |id: &str| {
+            dom.iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .expect("slot")
+                .slot_index
+        };
+        let outer = slot_of("outer");
+        let field = slot_of("field");
+        let other = slot_of("other");
+        let state = InteractionState {
+            focused_slot: Some(field),
+            ..InteractionState::default()
+        };
+        let list = parse_selector_list_strict(":scope:focus-within").expect("parse");
+        assert!(selector_list_matches_with_scope_and_state(
+            &dom,
+            outer,
+            &list,
+            Some(outer),
+            &state
+        ));
+        assert!(selector_list_matches_with_scope_and_state(
+            &dom,
+            field,
+            &list,
+            Some(field),
+            &state
+        ));
+        assert!(!selector_list_matches_with_scope_and_state(
+            &dom,
+            other,
+            &list,
+            Some(other),
+            &state
+        ));
+        assert!(!selector_list_matches_with_scope_and_state(
+            &dom,
+            outer,
+            &list,
+            Some(outer),
+            &InteractionState::default()
+        ));
     }
 }

@@ -198,7 +198,8 @@ pub use pseudo_props::{
 pub use rare_style::{format_color, format_num, format_px};
 pub(crate) use selector::{
     Selector, SelectorList, parse_selector_list_strict, selector_list_matches,
-    selector_list_matches_with_scope,
+    selector_list_matches_with_scope, selector_list_matches_with_scope_and_state,
+    selector_list_uses_focus,
 };
 pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
 pub(crate) use shorthand_expand::{
@@ -228,7 +229,8 @@ pub use transitions::{
     format_transition_shorthand, solve_cubic_bezier,
 };
 pub use types::{
-    AlignKeyword, Alignment, AspectRatio, BaselineSource, BoxEdges, Color, ComputedStyle, Display,
+    AlignKeyword, Alignment, AspectRatio, BaselineSource, BoxEdges, Color, ComputedStyle,
+    ContainIntrinsicAxis, Display,
     FlexDirection, FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine,
     GridPlacement, GridTrack, GridTrackBound, GridTracks, InteractionState, Length, LinearGradient,
     MAX_GRID_TRACKS, Overflow, Position, Transform2D, Visibility,
