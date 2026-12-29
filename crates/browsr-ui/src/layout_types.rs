@@ -144,6 +144,15 @@ pub struct ProfileRowInput {
     pub name: String,
 }
 
+/// Minimal workspace/space descriptor for chrome layout snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceLayoutItem {
+    /// Stable workspace identifier.
+    pub id: String,
+    /// User-facing workspace display name.
+    pub name: String,
+}
+
 /// Window-independent input snapshot used to compute [`ChromeLayout`] and build controls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayoutInput {
@@ -153,8 +162,23 @@ pub struct LayoutInput {
     pub sidebar_mode: SidebarMode,
     /// Ordered tabs visible in the active workspace.
     pub tabs: Vec<TabLayoutItem>,
+    /// Optional canonical split-pane layout tree (takes precedence over `split_panes`).
+    #[serde(default)]
+    pub split_tree: Option<crate::split_layout::SplitNode>,
     /// Optional explicit split-pane rectangles as `(tab_id, rect)`.
     pub split_panes: Option<Vec<(u64, PixelRect)>>,
+    /// Workspaces/spaces belonging to the active profile.
+    #[serde(default)]
+    pub spaces: Vec<SpaceLayoutItem>,
+    /// Active workspace identifier.
+    #[serde(default)]
+    pub active_workspace_id: String,
+    /// Whether the Command Palette overlay is currently open.
+    #[serde(default)]
+    pub command_palette_open: bool,
+    /// Total result entries displayed in the Command Palette overlay.
+    #[serde(default)]
+    pub command_palette_entries: usize,
     /// Whether the optional Home button is displayed in the toolbar.
     pub show_home_button: bool,
     /// Whether the active tab has an earlier page to go back to.
@@ -175,6 +199,9 @@ pub struct LayoutInput {
     pub profile_scroll_offset: usize,
     /// Whether the DevTools dock is currently open.
     pub devtools_open: bool,
+    /// Docking mode of the DevTools panel (`Bottom`, `Right`, or `Detached`).
+    #[serde(default)]
+    pub devtools_dock: crate::layout_chrome_ext::DevToolsDock,
     /// Currently selected tab inside the DevTools dock.
     pub devtools_active_tab: DevToolsTab,
     /// Whether dark theme is currently active.
@@ -189,7 +216,12 @@ impl Default for LayoutInput {
             window_id: 1,
             sidebar_mode: SidebarMode::VerticalExpanded,
             tabs: Vec::new(),
+            split_tree: None,
             split_panes: None,
+            spaces: Vec::new(),
+            active_workspace_id: "main".to_owned(),
+            command_palette_open: false,
+            command_palette_entries: 0,
             show_home_button: false,
             can_go_back: false,
             can_go_forward: false,
@@ -200,6 +232,7 @@ impl Default for LayoutInput {
             profile_rows: Vec::new(),
             profile_scroll_offset: 0,
             devtools_open: false,
+            devtools_dock: crate::layout_chrome_ext::DevToolsDock::Bottom,
             devtools_active_tab: DevToolsTab::Dom,
             theme_dark: false,
             revision: 0,

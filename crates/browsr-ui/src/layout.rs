@@ -184,7 +184,7 @@ pub fn compute_chrome_layout(input: &LayoutInput, width: u32, height: u32) -> Ch
     let SidebarLayout {
         sidebar,
         top_tab_strip,
-        tab_rects,
+        mut tab_rects,
         new_tab_button,
         profile_button: sidebar_profile_button,
         col_x,
@@ -192,6 +192,11 @@ pub fn compute_chrome_layout(input: &LayoutInput, width: u32, height: u32) -> Ch
         col_w,
         col_h,
     } = layout_sidebar_and_tabs(input.sidebar_mode, &input.tabs, rail_w, width, height);
+    if input.sidebar_mode == SidebarMode::TopTabStrip
+        && let Some(strip) = top_tab_strip
+    {
+        crate::layout_chrome_ext::clamp_top_tab_strip_rects(strip, &mut tab_rects);
+    }
 
     let omnibox_h = TOOLBAR_HEIGHT_PX.min(col_h);
     let omnibox = PixelRect {
@@ -222,17 +227,13 @@ pub fn compute_chrome_layout(input: &LayoutInput, width: u32, height: u32) -> Ch
         width: col_w.saturating_sub(CANVAS_INSET_PX.saturating_mul(2)),
         height: rem_h.saturating_sub(CANVAS_INSET_PX),
     };
-    let (devtools_dock, devtools_tab_rects) = layout_devtools_dock(input.devtools_open, content);
-    let pane_content = if let Some(dock) = devtools_dock {
-        PixelRect {
-            x: content.x,
-            y: content.y,
-            width: content.width,
-            height: content.height.saturating_sub(dock.height),
-        }
-    } else {
-        content
-    };
+    let (devtools_dock, devtools_tab_rects, pane_content) =
+        crate::layout_chrome_ext::layout_devtools_dock_for_mode(
+            input.devtools_open,
+            input.devtools_dock,
+            input.devtools_active_tab,
+            content,
+        );
     let panes = layout_content_panes(input, pane_content);
 
     ChromeLayout {
@@ -281,44 +282,6 @@ fn layout_takeover_banner(
         y.saturating_add(banner_h),
         rem_h.saturating_sub(banner_h),
     )
-}
-
-fn layout_devtools_dock(
-    open: bool,
-    content: PixelRect,
-) -> (Option<PixelRect>, Vec<(DevToolsTab, PixelRect)>) {
-    if !open || content.width == 0 || content.height == 0 {
-        return (None, Vec::new());
-    }
-    let h = 204u32.min(content.height / 2).max(28.min(content.height));
-    let dock = PixelRect {
-        x: content.x,
-        y: content.y.saturating_add(content.height).saturating_sub(h),
-        width: content.width,
-        height: h,
-    };
-    let tab_bar_h = 30u32.min(dock.height);
-    let tab_w = 56u32;
-    let mut tx = dock.x.saturating_add(6);
-    let max_x = dock.x.saturating_add(dock.width);
-    let mut tabs = Vec::with_capacity(DevToolsTab::ALL.len());
-    for tab in DevToolsTab::ALL {
-        if tx >= max_x {
-            break;
-        }
-        let w = tab_w.min(max_x.saturating_sub(tx));
-        tabs.push((
-            tab,
-            PixelRect {
-                x: tx,
-                y: dock.y,
-                width: w,
-                height: tab_bar_h,
-            },
-        ));
-        tx = tx.saturating_add(w).saturating_add(4);
-    }
-    (Some(dock), tabs)
 }
 
 fn layout_toolbar_buttons(
@@ -462,6 +425,9 @@ fn layout_profile_switcher(
 fn layout_content_panes(input: &LayoutInput, content: PixelRect) -> Vec<(u64, PixelRect)> {
     if content.width == 0 || content.height == 0 {
         return Vec::new();
+    }
+    if let Some(tree) = input.split_tree.as_ref() {
+        return tree.layout_pixel_rects(content);
     }
     if let Some(split) = input.split_panes.as_ref() {
         let max_x = content.x.saturating_add(content.width);
