@@ -16,6 +16,8 @@ type FxHashSet<T> = HashSet<T, FxBuildHasher>;
 pub(crate) struct ElementWrapperData {
     pub(crate) handle: ElementHandle,
     pub(crate) tree_group: Option<Handle>,
+    /// Number and callback of each event listener of the node.
+    pub(crate) listeners: Vec<(u64, JsValue)>,
 }
 
 impl ElementWrapperData {
@@ -24,6 +26,7 @@ impl ElementWrapperData {
         Self {
             handle,
             tree_group: None,
+            listeners: Vec::new(),
         }
     }
 }
@@ -40,6 +43,9 @@ impl HostData for ElementWrapperData {
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
         if let Some(group) = self.tree_group {
             visitor(JsValue::from_handle(group));
+        }
+        for &(_, callback) in &self.listeners {
+            visitor(callback);
         }
     }
 }

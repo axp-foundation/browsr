@@ -370,7 +370,26 @@ pub(super) fn element_set_attribute(
     if is_set && name.len() >= 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"on") {
         crate::js::inline_handlers::attribute_changed(vm, this, &name);
     }
+    if is_set && name.eq_ignore_ascii_case("src") {
+        image_attribute_set(vm, this)?;
+    }
     Ok(JsValue::undefined())
+}
+
+/// Start the image load of `this` when it is an `<img>` with a new `src` attribute.
+fn image_attribute_set(vm: &mut Vm, this: JsValue) -> EcmaResult<()> {
+    let handle = require_live_handle(vm, this)?;
+    let url = read_doc_dom(vm, handle.doc_id, |state| {
+        let node = state.dom.get_checked(handle.slot, handle.generation)?;
+        let is_image = node
+            .tag()
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("img"));
+        node.attr("src").filter(|_| is_image).map(str::to_owned)
+    })?;
+    match url {
+        Some(url) => crate::js::focus_forms::image_src_set(vm, this, &handle, &url),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn set_presence_attr(node: &mut NodeSlot, attr: &str, on: bool) -> bool {

@@ -702,7 +702,7 @@ fn set_by_spec(
             .flatten()
             .is_some_and(|t| t.eq_ignore_ascii_case("img"))
     {
-        super::image_data::schedule_image_data_url_load(vm, this, handle, url)?;
+        super::image_data::image_src_set(vm, this, handle, url)?;
     }
     Ok(js_undef())
 }

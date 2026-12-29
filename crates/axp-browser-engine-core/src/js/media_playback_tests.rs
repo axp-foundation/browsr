@@ -13,6 +13,7 @@ use ecmar::Realm;
 use crate::dom::parse_html_chunked;
 use crate::js::dom_bridge::{DomBridgeState, install_dom_globals};
 use crate::js::ecmar_rt::make_vm_config;
+use crate::js::element::ElementHandle;
 use crate::js::media_playback::{deliver_media_event, run_media_turn, take_media_output};
 use crate::js::media_state::MediaTurnOutput;
 use crate::js::media_types::can_play_mime;
@@ -68,8 +69,42 @@ impl Page {
         self.realm.format_value(value)
     }
 
+    pub(crate) fn vm(&self) -> &ecmar::Vm {
+        self.realm.vm()
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.state.borrow().dom.len()
+    }
+
+    pub(crate) fn last_node(&self, tag: &str) -> Option<ElementHandle> {
+        let state = self.state.borrow();
+        let node = state
+            .dom
+            .iter_slots()
+            .filter(|n| n.tag() == Some(tag))
+            .last()?;
+        Some(ElementHandle {
+            slot: node.slot_index,
+            generation: node.generation,
+            doc_id: None,
+        })
+    }
+
+    /// Send an event as the engine does.
+    pub(crate) fn send_event(&mut self, target: &ElementHandle, event_type: &str) {
+        let event = crate::js::activation::UserEvent::Event {
+            event_type: event_type.to_owned(),
+            bubbles: false,
+            cancelable: false,
+            key: None,
+        };
+        crate::js::activation::deliver(self.realm.vm_mut(), target.clone(), &event).unwrap();
+        self.realm.drain_microtasks().unwrap();
+    }
+
     /// Drop every element that nothing refers to.
-    fn collect_garbage(&mut self) {
+    pub(crate) fn collect_garbage(&mut self) {
         let _ = self.realm.collect_garbage();
         crate::js::dom_node_budget::reclaim_dead_detached_dom_nodes(self.realm.vm_mut());
     }
@@ -547,7 +582,7 @@ fn a_new_audio_plays_to_its_end_without_a_reference() {
         a = null;
         (() => {
             const sound = new Audio('ping.mp3');
-            sound.addEventListener('ended', e => log.push('end of ' + e.target.src));
+            sound.addEventListener('ended', () => log.push('end of ' + sound.src));
             sound.muted = true;
             sound.play();
         })();

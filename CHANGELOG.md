@@ -52,6 +52,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Custom elements:** A page component hears when it leaves the page, when it moves, and when an observed attribute changes. It hears of this before the method that made the change returns.
 - **Order of callbacks:** `queueMicrotask` callbacks and promises run in the order in which the page queued them, without a limit on their number. An `onclick` style handler runs at the place where the page set it, between the other listeners.
 - **Listeners on other objects:** `addEventListener` works on page databases, `FileReader`, `AudioContext`, `document.fonts`, and `screen.orientation`. Before, a listener on a page database or a drawing canvas without an element made that object fail. `FileReader` sends all its progress events, and an audio context tells when its state changes.
+- **Memory of long sessions:** An element that a page removed is freed, also when a listener of the element refers to it. Before, such elements stayed forever, and a page that ran for long stopped with the error "maximum total event listeners exceeded".
+- **Images without a reference:** An image that a script loads in the background always gets its `load` or `error` event. `setAttribute("src", …)` with an embedded image also sends it.
 - **Page databases:** A transaction completes after the results of all its requests. Before, it completed too early.
 - **Load event:** The `load` event waits for images, style sheets, scripts, and embedded frames, also when a script adds them, and also inside frames of other sites.
 - **Lost messages between frames:** A message that a page sends to a frame of another site while an image, a style sheet, or a script arrives is no longer lost.

@@ -57,7 +57,7 @@ pub(crate) use html_forms::{
     collect_form_named_elements, collect_listed_form_controls, find_form_owner_slot,
     install_document_named_access, is_form_named_element,
 };
-pub(crate) use image_data::lookup_image_rgba_for_element;
+pub(crate) use image_data::{image_src_set, lookup_image_rgba_for_element, release_image};
 pub(crate) use input_selection::{
     get_input_selection, is_text_control_slot, node_value_string, set_input_selection, utf16_len,
     utf16_to_byte,

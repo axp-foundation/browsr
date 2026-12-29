@@ -57,6 +57,7 @@ pub(crate) fn adopt_node_into_doc(
             target,
             Box::new(crate::js::element::ElementWrapperData::new(adopted.clone())),
         )?;
+        crate::js::listener_store::move_listeners(vm, &child, &adopted, target);
         cache_element_wrapper(vm, adopted.doc_id, adopted.slot, adopted.generation, obj)?;
     }
     Ok(adopted)

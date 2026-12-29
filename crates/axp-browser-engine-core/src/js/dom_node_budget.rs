@@ -116,6 +116,7 @@ pub(crate) fn reclaim_dead_detached_dom_nodes(vm: &mut Vm) -> usize {
             }
         }
     });
+    crate::js::listener_store::drop_dead_listeners(vm);
     if !reclaimed_keys.is_empty() {
         crate::js::focus_forms::evict_template_fragment_keys(vm, &reclaimed_keys);
     }

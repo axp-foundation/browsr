@@ -186,14 +186,19 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
             key,
         } => {
             note_user_edit(vm, &target, event_type);
-            dispatch_user_event(
+            let loaded = matches!(event_type.as_str(), "load" | "error").then(|| target.clone());
+            let sent = dispatch_user_event(
                 vm,
                 target,
                 event_type,
                 *bubbles,
                 *cancelable,
                 key.as_deref(),
-            )
+            );
+            if let Some(image) = loaded {
+                crate::js::focus_forms::release_image(vm, &image);
+            }
+            sent
         }
         UserEvent::PointerMove { mouse, from } => {
             let to = nearest_element(vm, target)?;
