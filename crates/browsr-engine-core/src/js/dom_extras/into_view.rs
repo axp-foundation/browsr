@@ -6,7 +6,6 @@ use crate::js::doc_layout_cache::compute_doc_layout;
 use crate::js::ecmar_rt::{get_prop, make_resolved_promise};
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
-use crate::layout::Align;
 
 use super::media_query::viewport_size_of;
 use super::scroll::{
@@ -61,7 +60,18 @@ fn align_axis(
         ScrollLogicalPosition::IfHidden => {
             let [start, size, view_start, view_size] =
                 [elem_start, elem_size, scroll_pos, vp_size].map(|v| v as f32);
-            scroll_pos + f64::from(Align::IfHidden.distance(start, size, view_start, view_size))
+            let to_center = (start + size * 0.5) - (view_start + view_size * 0.5);
+            let (before, after) = (start - view_start, start + size - view_start - view_size);
+            let delta = if (before >= 0.0 && after <= 0.0) || (before <= 0.0 && after >= 0.0) {
+                0.0
+            } else if start + size <= view_start || start >= view_start + view_size {
+                if size > view_size { before } else { to_center }
+            } else if (before < 0.0) == (size <= view_size) {
+                before
+            } else {
+                after
+            };
+            scroll_pos + f64::from(delta)
         }
     }
 }

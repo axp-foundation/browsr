@@ -9,7 +9,6 @@ pub(crate) use super::element_proto::{
     install_specific_element_proto_members,
 };
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
-use crate::inner_text::SlabDomInnerTextExt;
 use crate::js::backend::JsLimits;
 use crate::js::dom_bridge::{
     DomBridgeState, cache_detached_element_wrapper, check_string_limit, get_cached_element_wrapper,
@@ -23,6 +22,7 @@ use crate::js::ecmar_rt::{
 use crate::js::iframe::{
     edit_target_dom, read_doc_dom, with_doc_dom, with_target_dom, with_target_dom_mut,
 };
+use crate::js::layout_bridge::inner_text;
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 pub(super) const MAX_PARENT_HOPS: usize = 512;
@@ -434,7 +434,7 @@ pub(super) fn element_get_inner_text(
     this: JsValue,
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let text = with_live_node(vm, this, |dom, h, _| dom.inner_text(h.slot))?;
+    let text = with_live_node(vm, this, |dom, h, _| inner_text(dom, h.slot))?;
     js_str(vm, &text)
 }
 

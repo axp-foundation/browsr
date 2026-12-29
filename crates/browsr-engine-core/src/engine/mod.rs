@@ -64,6 +64,7 @@ mod intersection_tests;
 #[cfg(test)]
 mod invalidation_tests;
 mod ipc_loop;
+mod layout_bridge_impl;
 mod load_event;
 #[cfg(test)]
 mod load_event_tests;
@@ -142,6 +143,7 @@ pub(crate) use frame_font::{
     resolve_system_fallback_for_char, resolve_system_fallback_with_id_for_char,
 };
 pub use ime::ImeTraceEvent;
+pub use layout_bridge_impl::CoordinatorLayoutQueries;
 #[allow(unused_imports)]
 pub(crate) use port_table::{MessagePortTable, PortEntry, PortOwner};
 pub use renderer::CoreRenderer;

@@ -3,12 +3,12 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
-use crate::inner_text::SlabDomInnerTextExt;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{arg, arg_str, dom_exception, js_null, js_str, js_undef, to_dom_string};
 use crate::js::element::{ElementHandle, reclaim_unwrapped_subtrees, require_live_handle};
 use crate::js::iframe::{change_doc_dom, read_doc_dom, with_doc_dom};
+use crate::js::layout_bridge::inner_text;
 
 pub(super) fn element_get_outer_html(
     vm: &mut Vm,
@@ -121,7 +121,9 @@ pub(super) fn element_get_outer_text(
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let text = with_doc_dom(vm, handle.doc_id, |state| state.dom.inner_text(handle.slot))?;
+    let text = with_doc_dom(vm, handle.doc_id, |state| {
+        inner_text(&state.dom, handle.slot)
+    })?;
     js_str(vm, &text)
 }
 

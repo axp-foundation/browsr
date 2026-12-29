@@ -790,8 +790,8 @@ use super::node_position::element_get_client_rects;
 #[cfg(test)]
 mod tests {
     use crate::dom::parse_html_chunked;
-    use crate::inner_text::SlabDomInnerTextExt;
     use crate::js::backend::JsLimits;
+    use crate::js::layout_bridge::inner_text;
     use crate::js::realm::FrameJsRealm;
 
     #[test]
@@ -1256,7 +1256,7 @@ mod tests {
             .iter_slots()
             .find(|s| s.attr("id") == Some("dst"))
             .expect("dst div");
-        assert_eq!(dom.inner_text(dst_slot.slot_index), "Title\n\none\ntwo");
+        assert_eq!(inner_text(&dom, dst_slot.slot_index), "Title\n\none\ntwo");
         let br_count = dst_slot
             .children
             .iter()

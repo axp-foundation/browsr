@@ -72,6 +72,7 @@ pub use dom::{
     HTML_CHUNK_BYTES, NO_NODE, NodeKind, NodeSlot, ShadowMode, ShadowRootMeta, SlabDom,
     parse_html_chunked, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
+pub use engine::CoordinatorLayoutQueries;
 pub use engine::{
     ConsoleEvalResult, CoreRenderer, EngineFrameTree, FindInPageResult, FrameTreeNode,
     FrameTreeSnapshot, ImeTraceEvent, MAX_REPL_EXPR_BYTES, MAX_REPL_RESULT_BYTES,
@@ -125,7 +126,7 @@ pub use js::{
     execute_document_scripts_with_modules, execute_dom_script_with_ecmar,
     execute_isolated_content_scripts, has_transient_user_activation, same_origin_or_cors,
 };
-pub use js::{ComputedStyleSummary, CoordinatorLayoutQueries, HostLayoutQueries, WebApiError};
+pub use js::{ComputedStyleSummary, HostLayoutQueries, WebApiError};
 pub use layout::{
     AvailableSize, BoxId, BoxKind, BoxPaintEffects, BoxTree, CachedBoxTree, CachedFragment,
     ClientMetrics, ConstraintSpace, FloatRect, FloatSide, FloatSpace, FontContext,

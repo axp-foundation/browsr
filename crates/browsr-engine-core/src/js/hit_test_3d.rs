@@ -154,7 +154,8 @@ fn accumulated_matrix(
         let (tx, ty) = style
             .filter(|s| !s.transform_ops.is_empty())
             .map_or((0.0, 0.0), |s| {
-                let (tx, ty) = crate::layout::resolve_transform_translation(s, w as f32, h as f32);
+                let (tx, ty) =
+                    crate::js::layout_bridge::resolve_transform_translation(s, w as f32, h as f32);
                 (f64::from(tx), f64::from(ty))
             });
         anc_tx += tx;

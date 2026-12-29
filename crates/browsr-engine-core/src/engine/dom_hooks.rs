@@ -45,6 +45,14 @@ pub(crate) fn ensure_dom_hooks() {
         crate::js::canvas_bridge::register_canvas2d_factory(
             super::paint_bridge_impl::create_canvas2d_backend,
         );
+        crate::js::layout_bridge::register_inner_text_hook(|dom, slot| {
+            use crate::inner_text::SlabDomInnerTextExt;
+            dom.inner_text(slot)
+        });
+        crate::js::layout_bridge::register_not_rendered_hook(crate::layout::is_not_rendered);
+        crate::js::layout_bridge::register_transform_translation_hook(
+            crate::layout::resolve_transform_translation,
+        );
         #[cfg(feature = "bench-cpu-clock")]
         crate::js::register_cpu_clock_hook(browsr_ipc::current_thread_cpu_time_ns);
     });

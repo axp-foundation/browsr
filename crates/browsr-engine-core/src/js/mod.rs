@@ -109,6 +109,7 @@ mod indexed_db;
 mod inline_handlers;
 mod internal_roots;
 mod isolated_world;
+pub(crate) mod layout_bridge;
 mod live_collections;
 pub(crate) mod location;
 mod media_api;
@@ -201,7 +202,10 @@ pub use ecmar_dom::{
     EcmarDomOutcome, MAX_DOM_MUTATIONS, MAX_TEXT_BYTES, execute_dom_script_with_ecmar,
 };
 pub use error::WebApiError;
-pub use host_layout_queries::{ComputedStyleSummary, CoordinatorLayoutQueries, HostLayoutQueries};
+pub use host_layout_queries::{
+    ClientMetricsDto, ComputedStyleSummary, HostLayoutQueries, LayoutRect, OffsetMetricsDto,
+    ScrollMetricsDto,
+};
 pub use http_cache::FetchCacheMode;
 pub(crate) use iframe::{ChildFrameDoc, parse_iframe_sandbox_flags, sandbox_blocks_files};
 pub(crate) use inline_handlers::has_inline_handler;

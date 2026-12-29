@@ -4,7 +4,7 @@ use super::focusable::{is_focusable, is_tab_stop, tab_index};
 use crate::css::{StyleMap, Visibility};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::focus_forms::radio_group;
-use crate::layout::is_not_rendered;
+use crate::js::layout_bridge::is_not_rendered;
 
 /// Shadow trees inside shadow trees that the walk enters.
 const MAX_SHADOW_DEPTH: usize = 32;
