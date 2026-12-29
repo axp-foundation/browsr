@@ -1,14 +1,5 @@
 //! Positioned formatting context: `position: absolute`, `fixed`, `relative`, `sticky`, and `transform`.
 
-use crate::css::compose_affine;
-use std::sync::Arc;
-use crate::css::{
-    AlignKeyword, Alignment, ComputedStyle, FlexDirection, Length, Position, StyleMap,
-};
-#[cfg(test)]
-use crate::layout::tree::Rect;
-use crate::layout::tree::Viewport;
-use crate::text_shaping::TextDirection;
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
 use super::fc::{
     AvailableSize, ConstraintSpace, FloatSide, FloatSpace, Fragment, PlacedChild, SizingMode,
@@ -16,6 +7,15 @@ use super::fc::{
 use super::grid_abspos::{PhysicalAlign, resolve_axis_align};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
+use crate::css::compose_affine;
+use crate::css::{
+    AlignKeyword, Alignment, ComputedStyle, FlexDirection, Length, Position, StyleMap,
+};
+#[cfg(test)]
+use crate::layout::tree::Rect;
+use crate::layout::tree::Viewport;
+use crate::text_shaping::TextDirection;
+use std::sync::Arc;
 
 /// Deferred out-of-flow box awaiting layout against its containing block.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,7 +1,7 @@
 //! Script-slot tracking and OOPIF attachment helpers for [`super::subresource_ingest`].
 
-use url::Url;
 use super::frame_state::{FrameState, normalized_origin};
+use url::Url;
 
 /// Resolve `raw` against `base_url` if possible, falling back to `raw`.
 pub(super) fn resolve_url_against_base(base_url: &str, raw: &str) -> String {
