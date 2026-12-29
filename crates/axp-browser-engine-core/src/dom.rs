@@ -101,6 +101,8 @@ pub struct NodeSlot {
     pub natural_size: Option<(u32, u32)>,
     /// HTML `<script>` "already started" flag (copied by `cloneNode`, set by fragment parsing).
     pub script_already_started: bool,
+    /// Index of the last attribute that was set to the value it had, for `MutationObserver`.
+    pub(crate) same_attr: Option<u16>,
 }
 
 impl NodeSlot {
@@ -140,11 +142,15 @@ impl NodeSlot {
         if name.eq_ignore_ascii_case("value") && self.value.is_none() {
             self.value = Some(value.clone());
         }
-        if let Some((_, existing)) = self
+        if let Some((index, (_, existing))) = self
             .attrs
             .iter_mut()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .enumerate()
+            .find(|(_, (k, _))| k.eq_ignore_ascii_case(name))
         {
+            if *existing == value {
+                self.same_attr = u16::try_from(index).ok();
+            }
             *existing = value;
         } else {
             let key = if name.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -388,6 +394,7 @@ impl SlabDom {
             shadow_host: None,
             natural_size: None,
             script_already_started: false,
+            same_attr: None,
         });
         self.live_count = self.live_count.saturating_add(1);
         if is_style {

@@ -616,6 +616,42 @@ mod tests {
     }
 
     #[test]
+    fn a_style_is_reported_when_its_text_changes_or_is_set_again() {
+        let log = run(
+            "<div id=a style='color: red;'></div>",
+            "new MutationObserver(report).observe($('a'), {attributeFilter: ['style']});
+             $('a').style.color = 'blue'; $('a').style.color = 'blue';
+             $('a').setAttribute('data-x', '1');",
+        );
+        assert_eq!(log, "attributes a style null");
+        let log = run(
+            "<div id=a style='color: red;'></div>",
+            "new MutationObserver(report).observe($('a'), {attributeFilter: ['style']});
+             $('a').style.cssText = 'color: red;'",
+        );
+        assert_eq!(log, "attributes a style null");
+    }
+
+    #[test]
+    fn an_attribute_that_keeps_its_value_is_reported() {
+        let log = run(
+            "<div id=a title=t class=c></div>",
+            "new MutationObserver(report).observe($('a'), {attributeOldValue: true});
+             const a = $('a');
+             a.setAttribute('title', 't'); a.title = 't'; a.className = 'c'; a.id = 'a';
+             a.getAttribute('title'); a.removeAttribute('lang');
+             a.classList.add('c'); a.classList.remove('x'); a.classList.toggle('c', true);
+             a.classList.remove('c'); out.push(a.outerHTML)",
+        );
+        assert_eq!(
+            log,
+            "<div id=\"a\" title=\"t\" class=\"\"></div>; attributes a title t; \
+             attributes a title t; attributes a class c; attributes a id a; \
+             attributes a class c; attributes a class c; attributes a class c"
+        );
+    }
+
+    #[test]
     fn an_observer_watches_many_nodes_and_starts_again() {
         let log = run(
             "<div id=a></div><div id=b></div><div id=c></div>",

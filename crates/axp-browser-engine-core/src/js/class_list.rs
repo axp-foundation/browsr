@@ -409,12 +409,10 @@ fn check_and_set_token_attr(
     let old_val = is_tracked
         .then(|| node.attr(attr).map(str::to_owned))
         .flatten();
-    if joined.is_empty() {
-        let _ = node.remove_attr(attr);
-        if is_tracked {
-            dom.note_index_attr_change(slot, attr, old_val, None);
-        }
-    } else if is_tracked {
+    if joined.is_empty() && node.attr(attr).is_none() {
+        return Ok(());
+    }
+    if is_tracked {
         node.set_attr(attr, joined.clone());
         dom.note_index_attr_change(slot, attr, old_val, Some(joined));
     } else {
@@ -501,6 +499,7 @@ fn class_list_add(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
                     .any(|existing| existing == token)
         });
         if !has_new {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let mut out = String::with_capacity(raw.len() + total_bytes);
@@ -559,6 +558,7 @@ fn class_list_remove(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
             .split_ascii_whitespace()
             .any(|existing| removals.iter().any(|r| r == existing))
         {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let mut out = String::with_capacity(raw.len());

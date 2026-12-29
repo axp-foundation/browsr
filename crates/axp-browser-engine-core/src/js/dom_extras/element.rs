@@ -310,6 +310,7 @@ fn element_set_class_name(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
             return Err(type_error("stale or removed DOM element handle"));
         }
         if node.attr("class") == Some(value_cow.as_ref()) {
+            dom.note_same_attr(handle.slot, "class");
             return Ok(());
         }
         if track_index {

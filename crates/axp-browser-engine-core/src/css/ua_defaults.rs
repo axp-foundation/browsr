@@ -607,6 +607,7 @@ mod tests {
             shadow_host: None,
             natural_size: None,
             script_already_started: false,
+            same_attr: None,
         }
     }
 

@@ -573,6 +573,14 @@ pub(super) fn is_grid_custom_ident(tok: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
+    if first == '-' {
+        let Some(second) = chars.clone().next() else {
+            return false;
+        };
+        if second.is_ascii_digit() {
+            return false;
+        }
+    }
     let first_ok = first.is_ascii_alphabetic() || first == '_' || first == '-';
     first_ok
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii())

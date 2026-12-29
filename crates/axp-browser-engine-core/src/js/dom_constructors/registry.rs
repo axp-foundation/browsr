@@ -362,7 +362,7 @@ pub(crate) fn notify_custom_element_attribute_changed(
     old_val: Option<&str>,
     new_val: Option<&str>,
 ) -> EcmaResult<()> {
-    if old_val == new_val {
+    if old_val.is_none() && new_val.is_none() {
         return Ok(());
     }
     let key = (handle.doc_id, handle.slot, handle.generation);

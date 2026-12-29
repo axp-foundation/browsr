@@ -39,6 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - **Menus over embedded frames:** A menu, dialog, or scroll bar of a page lies over an embedded frame and takes the clicks there, also when the frame comes from another site. Before, the frame covered it. Frames without a background show the page behind them, frames follow round corners and scrollable areas, and frames inside frames of other sites appear.
+- **Attributes set again:** Mutation observers and custom elements hear about an attribute that a script sets to the value it already has. Removing the last class of an element leaves an empty `class` attribute.
 - **Edges of the window:** Images, videos, gradients, borders, and round corners keep their shape when they are partly scrolled out of the window. Before, they were squeezed into the visible part.
 - **Scrolling in text areas:** The wheel scrolls a long text, the view follows the caret while you type, and Page Up and Page Down move through it. Pages can read the full height of the text, so message boxes grow while you type.
 - **Text in form fields:** Text areas wrap between words, also the text that a page puts there first, and the arrow, Home, and End keys follow the lines that you see. Fields use the line height, alignment, letter spacing, and repeated spaces of their text, so the caret and clicks match it and tall letters are no longer cut off. Scripts can read the first text of a text area.

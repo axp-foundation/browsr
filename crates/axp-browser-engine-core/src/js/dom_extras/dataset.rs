@@ -122,6 +122,8 @@ impl HostCollection for DatasetHostCollection {
             if diff && let Some(n) = st.dom.get_mut(self.element.slot) {
                 n.set_attr(&attr, val);
                 st.dom_mutated = true;
+            } else {
+                st.dom.note_same_attr(self.element.slot, &attr);
             }
         })?;
         Ok(Some(true))

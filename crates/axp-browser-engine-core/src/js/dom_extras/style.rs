@@ -1,11 +1,5 @@
 //! Live `CSSStyleDeclaration` proxy backed by an element's inline `style` attribute.
 
-use std::any::Any;
-use std::borrow::Cow;
-
-use ecmar::heap::{HeapObject, JsProxy};
-use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
-
 use crate::css::{is_supported_property, is_valid_custom_property_name, validate_property_value};
 use crate::js::ecmar_rt::{
     EcmarWrapperCache, MAX_ELEMENT_WRAPPERS, WrapperCacheKey, alloc_object, arg, arg_str,
@@ -14,6 +8,10 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, read_handle_from_value, require_live_handle};
 use crate::js::iframe::with_doc_dom;
+use ecmar::heap::{HeapObject, JsProxy};
+use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
+use std::any::Any;
+use std::borrow::Cow;
 
 use super::style_canon::{
     canonicalize_inline_value, expand_four_sides_inline, expand_grid_placement_inline,
@@ -316,7 +314,8 @@ fn style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     } else {
         camel_to_kebab(&prop_str)
     };
-    set_style_prop(vm, &handle, &kebab, &val_str);
+    let (val, imp) = split_important(&val_str);
+    set_style_prop_with_priority(vm, &handle, &kebab, val, imp);
     Ok(js_bool(true))
 }
 
@@ -380,7 +379,7 @@ fn style_remove_property(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
     };
     let name = arg_str(vm, args, 0);
     let old = get_style_prop(vm, &handle, &name);
-    set_style_prop(vm, &handle, &name, "");
+    set_style_prop_with_priority(vm, &handle, &name, "", false);
     js_str(vm, &old)
 }
 
@@ -714,6 +713,9 @@ fn set_style_prop_with_priority(
             }
             let css = node.attr("style").unwrap_or("");
             let next = replace_inline_decls(css, &expanded, false);
+            if next == css {
+                return;
+            }
             node.set_attr("style", next);
             state.dom_mutated = true;
         });
@@ -771,23 +773,12 @@ fn set_style_prop_with_priority(
         let css = node.attr("style").unwrap_or("");
         let pair = [(key, finish_val(stored_val))];
         let next = replace_inline_decls(css, &pair, is_custom);
+        if next == css {
+            return;
+        }
         node.set_attr("style", next);
         state.dom_mutated = true;
     });
 }
 
-pub(crate) fn camel_to_kebab(name: &str) -> Cow<'_, str> {
-    if !name.bytes().any(|b| b.is_ascii_uppercase()) {
-        return Cow::Borrowed(name);
-    }
-    let mut out = String::with_capacity(name.len() + 4);
-    for ch in name.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push('-');
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    Cow::Owned(out)
-}
+pub(crate) use super::style_shorthands::camel_to_kebab;

@@ -18,7 +18,7 @@ use crate::layout::layout_arena::CalcTable;
 use crate::layout::taffy_tracks::{
     adjust_grid_child_style, available_to_taffy, collect_flex_grid_children,
     fragment_to_layout_output, mirror_rtl_grid_child_pos, resolve_box_grid_container_and_children,
-    resolve_grid_first_baseline, taffy_to_available, translate_box_style,
+    resolve_grid_first_baseline, translate_box_style,
 };
 
 use super::block_fc::{
@@ -26,25 +26,17 @@ use super::block_fc::{
 };
 use super::cache::FragmentCache;
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
-use super::grid_abspos::apply_flex_oof_static_positions;
+use super::grid_abspos::{
+    CHILD_INDEX_MAP_THRESHOLD, apply_flex_oof_static_positions, box_to_node, node_to_box,
+    resolve_grid_direct_oof, taffy_child_constraint_space,
+};
+use super::grid_baseline::{
+    GridBaselineContext, apply_grid_baseline_alignment, restore_align_self,
+    suppress_orthogonal_row_baselines,
+};
 use super::memo::LayoutMemo;
-use super::positioned_fc::{OutOfFlowEntry, resolve_flex_grid_oof_static_pos, shift_oof_entries};
+use super::positioned_fc::{OutOfFlowEntry, shift_oof_entries};
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
-
-/// Threshold above which `BoxTreeTaffyAdapter` allocates a `HashMap` for child lookup.
-const CHILD_INDEX_MAP_THRESHOLD: usize = 16;
-
-/// Map a [`BoxId`] directly to a `taffy::NodeId`.
-#[inline]
-fn box_to_node(id: BoxId) -> NodeId {
-    NodeId::from(id.0 as usize)
-}
-
-/// Map a `taffy::NodeId` back to a [`BoxId`].
-#[inline]
-fn node_to_box(id: NodeId) -> BoxId {
-    BoxId(usize::from(id) as u32)
-}
 
 /// Thin adapter exposing a single flex/grid [`BoxTree`] container and its direct in-flow
 /// children directly to `taffy`'s low-level flexbox and grid algorithms.
@@ -69,6 +61,8 @@ struct BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
     is_grid: bool,
     is_vertical_grid: bool,
     is_rtl_grid: bool,
+    root_writing_mode: crate::css::WritingMode,
+    saved_baselines: Vec<(usize, Option<taffy::style::AlignSelf>)>,
     detailed_grid_info: Option<DetailedGridInfo>,
     calc: CalcTable,
 }
@@ -141,6 +135,13 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             );
         }
 
+        let saved_baselines = suppress_orthogonal_row_baselines(
+            is_grid,
+            is_vertical_grid,
+            &root_style,
+            &child_cstyles,
+            &mut child_styles,
+        );
         Self {
             tree,
             styles,
@@ -162,6 +163,8 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             is_grid,
             is_vertical_grid,
             is_rtl_grid,
+            root_writing_mode: container_style.writing_mode,
+            saved_baselines,
             detailed_grid_info: None,
             calc,
         }
@@ -187,53 +190,12 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
     }
 
     fn child_constraint_space(&self, inputs: LayoutInput) -> ConstraintSpace {
-        let is_flex_measure = !self.is_grid && inputs.run_mode == RunMode::ComputeSize;
-        let is_row_flex = is_flex_measure
-            && matches!(
-                self.root_style.flex_direction,
-                taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
-            );
-        let is_col_flex = is_flex_measure
-            && matches!(
-                self.root_style.flex_direction,
-                taffy::FlexDirection::Column | taffy::FlexDirection::ColumnReverse
-            );
-        let definite_known_w = inputs
-            .known_dimensions
-            .width
-            .filter(|_| inputs.known_dimensions_are_definite.width);
-        let definite_known_h = inputs
-            .known_dimensions
-            .height
-            .filter(|_| inputs.known_dimensions_are_definite.height);
-        let pct_base_width = inputs
-            .parent_size
-            .width
-            .or_else(|| is_col_flex.then_some(definite_known_w).flatten())
-            .or(match inputs.available_space.width {
-                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
-                AvailableSpace::Definite(w) if is_col_flex => Some(w),
-                AvailableSpace::Definite(_) => self.base_space.pct_base_width,
-            });
-        let pct_base_height = inputs.parent_size.height.or(definite_known_h).or(
-            match inputs.available_space.height {
-                AvailableSpace::Definite(h) if is_row_flex => Some(h),
-                _ => None,
-            },
-        );
-        ConstraintSpace {
-            available_width: taffy_to_available(inputs.available_space.width),
-            available_height: taffy_to_available(inputs.available_space.height),
-            pct_base_width,
-            pct_base_height,
-            sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
-                (Some(_), _) => SizingMode::Normal,
-                (None, AvailableSpace::MinContent) => SizingMode::MinContent,
-                (None, AvailableSpace::MaxContent) => SizingMode::MaxContent,
-                (None, AvailableSpace::Definite(_)) => SizingMode::FitContent,
-            },
-            viewport: self.base_space.viewport,
-        }
+        taffy_child_constraint_space(
+            self.is_grid,
+            self.root_style.flex_direction,
+            self.base_space,
+            inputs,
+        )
     }
 
     fn layout_child_node(
@@ -389,12 +351,83 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
         (Arc::new(f), oof)
     }
 
+    fn resolve_direct_oof(
+        &mut self,
+        edges: BoxEdgesResolved,
+        parent_oof: &mut Vec<OutOfFlowEntry>,
+    ) {
+        let (root_id, rw, rh) = (
+            node_to_box(self.root_id),
+            self.root_layout.size.width,
+            self.root_layout.size.height,
+        );
+        if self.is_grid {
+            resolve_grid_direct_oof(
+                self.tree,
+                root_id,
+                self.styles,
+                rw,
+                rh,
+                edges,
+                &mut self.direct_oof,
+                parent_oof,
+            );
+        } else {
+            apply_flex_oof_static_positions(
+                self.tree,
+                root_id,
+                self.styles,
+                self.container_edges,
+                rw,
+                rh,
+                self.base_space.viewport,
+                self.fonts,
+                self.memo,
+                &mut self.direct_oof,
+            );
+            parent_oof.append(&mut self.direct_oof);
+        }
+    }
+
+    /// Align the grid items of `children` by baseline. Return the new overflow size.
+    fn align_grid_baselines(
+        &mut self,
+        children: &mut [PlacedChild],
+        is_auto_w: bool,
+        overflow: (f32, f32),
+    ) -> (f32, f32) {
+        let default_style = ComputedStyle::default();
+        let root = node_to_box(self.root_id);
+        let context = GridBaselineContext {
+            tree: self.tree,
+            styles: self.styles,
+            container_style: self.tree.box_style_of(root, self.styles, &default_style),
+            root_style: &self.root_style,
+            root_writing_mode: self.root_writing_mode,
+            container_edges: self.container_edges,
+            space: self.base_space,
+            is_auto_w,
+            is_vertical_grid: self.is_vertical_grid,
+        };
+        apply_grid_baseline_alignment(
+            &context,
+            self.fonts,
+            self.memo,
+            children,
+            self.detailed_grid_info.as_ref(),
+            &self.child_styles,
+            &mut self.root_layout.size,
+            overflow.0,
+            overflow.1,
+        )
+    }
+
     fn finish(
         mut self,
         output: LayoutOutput,
         run_mode: RunMode,
         edges: BoxEdgesResolved,
-        is_grid: bool,
+        is_auto_w: bool,
         parent_oof: &mut Vec<OutOfFlowEntry>,
     ) -> (Fragment, Option<DetailedGridInfo>) {
         if run_mode == RunMode::ComputeSize {
@@ -410,12 +443,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 None,
             );
         }
-        if is_grid {
-            self.resolve_direct_oof(edges, true, parent_oof);
-        } else {
-            self.apply_flex_oof_static_pos();
-            parent_oof.append(&mut self.direct_oof);
-        }
+        self.resolve_direct_oof(edges, parent_oof);
         let len = self.ordered_children.len();
         let mut children = Vec::with_capacity(len);
         let mut overflow_w = self.root_layout.size.width;
@@ -450,6 +478,12 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             });
         }
 
+        if self.is_grid {
+            let overflow = (overflow_w, overflow_h);
+            (overflow_w, overflow_h) =
+                self.align_grid_baselines(&mut children, is_auto_w, overflow);
+        }
+
         let baseline = if self.is_grid {
             resolve_grid_first_baseline(
                 &children,
@@ -481,49 +515,6 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             },
             self.detailed_grid_info,
         )
-    }
-
-    fn apply_flex_oof_static_pos(&mut self) {
-        apply_flex_oof_static_positions(
-            self.tree,
-            node_to_box(self.root_id),
-            self.styles,
-            self.container_edges,
-            self.root_layout.size.width,
-            self.root_layout.size.height,
-            self.base_space.viewport,
-            self.fonts,
-            self.memo,
-            &mut self.direct_oof,
-        );
-    }
-
-    fn resolve_direct_oof(
-        &mut self,
-        edges: BoxEdgesResolved,
-        is_grid: bool,
-        parent_oof: &mut Vec<OutOfFlowEntry>,
-    ) {
-        let default_style = ComputedStyle::default();
-        let container_style =
-            self.tree
-                .box_style_of(node_to_box(self.root_id), self.styles, &default_style);
-        for entry in &mut self.direct_oof {
-            let child_style = self
-                .tree
-                .box_style_of(entry.box_id, self.styles, &default_style);
-            let (sx, sy) = resolve_flex_grid_oof_static_pos(
-                container_style,
-                child_style,
-                is_grid,
-                self.root_layout.size.width,
-                self.root_layout.size.height,
-                edges,
-            );
-            entry.static_x = sx;
-            entry.static_y = sy;
-        }
-        parent_oof.append(&mut self.direct_oof);
     }
 }
 
@@ -795,7 +786,14 @@ pub(super) fn layout_flex_grid_box(
     };
     let output = run(&mut adapter, root_id, inputs);
     adapter.root_layout.size = output.size;
-    adapter.finish(output, run_mode, container.edges, is_grid, parent_oof)
+    restore_align_self(&mut adapter.child_styles, &adapter.saved_baselines);
+    adapter.finish(
+        output,
+        run_mode,
+        container.edges,
+        container.is_auto_w,
+        parent_oof,
+    )
 }
 
 #[cfg(test)]

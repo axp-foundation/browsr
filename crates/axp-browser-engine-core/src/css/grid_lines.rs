@@ -458,7 +458,8 @@ fn resolve_named_line_index(
             }
         }
     }
-    1
+    let extra = target.saturating_sub(found);
+    -i16::try_from(lines.saturating_add(extra)).unwrap_or(i16::MAX)
 }
 
 fn normalize_definite_line(line: i16, explicit_lines: usize) -> Option<usize> {

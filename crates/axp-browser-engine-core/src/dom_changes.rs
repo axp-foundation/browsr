@@ -162,6 +162,10 @@ impl SlabDom {
         self.settle_changes();
         let is_recording = self.changes.recording.is_some();
         let attributes = is_recording || !self.watchers(slot, |watch| watch.attributes).is_empty();
+        let Some(node) = self.slots.get_mut(slot as usize).and_then(Option::as_mut) else {
+            return;
+        };
+        node.same_attr = None;
         let Some(node) = self.get(slot) else {
             return;
         };
@@ -180,6 +184,28 @@ impl SlabDom {
         }
     }
 
+    /// Record that a script set the attribute `name` of `slot` to the value it has.
+    pub(crate) fn note_same_attr(&mut self, slot: u32, name: &str) {
+        if !self.is_watched() {
+            return;
+        }
+        self.settle_changes();
+        let Some(node) = self.get(slot) else {
+            return;
+        };
+        let mut attrs = node.attrs.iter();
+        let Some((name, value)) = attrs.find(|(known, _)| known.eq_ignore_ascii_case(name)) else {
+            return;
+        };
+        let kind = ChangeKind::Attribute {
+            name: name.clone(),
+            old: Some(value.clone()),
+        };
+        let target = (slot, node.generation);
+        let seen_by = self.watchers(slot, |watch| watch.attributes);
+        self.push_change(target, kind, seen_by);
+    }
+
     /// Record what the last caller of `get_mut` changed.
     fn settle_changes(&mut self) {
         let Some(before) = self.changes.snapshot.take() else {
@@ -190,8 +216,10 @@ impl SlabDom {
         };
         let mut kinds = Vec::new();
         if let Some(old) = before.attributes {
+            let same = node.same_attr.and_then(|i| node.attrs.get(usize::from(i)));
             for (name, value) in &old {
-                if node.attr(name) != Some(value) {
+                let is_set_again = same.is_some_and(|(set, _)| set == name);
+                if is_set_again || node.attr(name) != Some(value) {
                     kinds.push(ChangeKind::Attribute {
                         name: name.clone(),
                         old: Some(value.clone()),

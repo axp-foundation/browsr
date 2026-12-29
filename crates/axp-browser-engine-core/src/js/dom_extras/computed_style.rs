@@ -22,12 +22,11 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
 
-use super::computed_style_ext::{format_length, serialize_computed_style};
 use super::computed_style_layout::resolve_layout_values;
 use super::computed_style_pseudo::{
     PseudoEltKind, apply_highlight_pseudo_rules, parse_pseudo_elt_arg,
 };
-use super::computed_style_serialize::layout_style_if_needed;
+use super::computed_style_serialize::{layout_style_if_needed, serialize_for_node};
 use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
@@ -167,6 +166,12 @@ pub(super) fn window_get_computed_style(
         obj,
         "getPropertyValue",
         Box::new(computed_get_property_value),
+    )?;
+    define_method(
+        vm,
+        obj,
+        "getPropertyPriority",
+        Box::new(|vm, _, _| js_str(vm, "")),
     )?;
     define_method(vm, obj, "item", Box::new(computed_item))?;
     define_method(vm, obj, "setProperty", Box::new(|_, _, _| Ok(js_undef())))?;
@@ -359,7 +364,7 @@ fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
     }
     if matches!(
         prop_str.as_str(),
-        "getPropertyValue" | "item" | "setProperty" | "removeProperty"
+        "getPropertyValue" | "getPropertyPriority" | "item" | "setProperty" | "removeProperty"
     ) {
         return get_prop(vm, target_obj, &prop_str);
     }
@@ -383,7 +388,13 @@ fn computed_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
     let prop_str = arg_str(vm, args, 1);
     if matches!(
         prop_str.as_str(),
-        "getPropertyValue" | "item" | "length" | "setProperty" | "removeProperty" | "cssFloat"
+        "getPropertyValue"
+            | "getPropertyPriority"
+            | "item"
+            | "length"
+            | "setProperty"
+            | "removeProperty"
+            | "cssFloat"
     ) {
         return Ok(js_bool(true));
     }
@@ -772,26 +783,6 @@ fn apply_cache_update(vm: &mut Vm, update: CacheUpdate) {
         }
         CacheUpdate::ReplaceCache(cache) => set_vm_data(vm, cache),
     }
-}
-
-fn serialize_for_node(
-    style: &ComputedStyle,
-    custom_props: Option<&CustomPropScope>,
-) -> ComputedStyleData {
-    let mut data = serialize_computed_style(
-        style,
-        format_length(style.width),
-        format_length(style.height),
-        custom_props,
-    );
-    if let Some(mc) = style.multicol.as_deref() {
-        let span = mc.column_span.as_str().to_owned();
-        if !data.props.contains_key("column-span") {
-            data.ordered_keys.push("column-span".to_owned());
-        }
-        data.props.insert("column-span".to_owned(), span);
-    }
-    data
 }
 
 #[cfg(test)]

@@ -718,6 +718,9 @@ pub(super) fn is_valid_image_value(part: &str) -> bool {
     ) {
         return super::gradient_canon::canonicalize_gradient(trimmed).is_some();
     }
+    if matches!(fn_name.as_str(), "cross-fade" | "-webkit-cross-fade") {
+        return super::filter_canon::is_valid_cross_fade(inner, is_valid_image_value);
+    }
     !inner.is_empty() && IMAGE_FNS.contains(&fn_name.as_str())
 }
 
@@ -784,4 +787,29 @@ fn is_balanced_math_list(lower: &str) -> bool {
                 || p.starts_with("clamp(")
                 || parse_number(p).is_some()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_fade_rejects_invalid_filter_arguments() {
+        assert!(!is_valid_image_value(
+            "cross-fade(filter(url(\"a.png\")), url(\"b.png\"))"
+        ));
+        assert!(!is_valid_image_value(
+            "cross-fade(filter(none, blur(3px)), url(\"b.png\"))"
+        ));
+        assert!(!is_valid_image_value("cross-fade(none, url(\"b.png\"))"));
+        assert!(is_valid_image_value(
+            "cross-fade(url(\"a.png\"), url(\"b.png\"))"
+        ));
+        assert!(is_valid_image_value(
+            "cross-fade(url(\"a.png\") 30%, url(\"b.png\"))"
+        ));
+        assert!(is_valid_image_value(
+            "cross-fade(url(\"a.png\"), url(\"b.png\"), 50%)"
+        ));
+    }
 }

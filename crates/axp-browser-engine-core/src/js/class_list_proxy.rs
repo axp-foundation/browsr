@@ -147,6 +147,7 @@ pub(super) fn class_list_add_single(
         };
         let raw = node.attr(attr).unwrap_or("");
         if raw.split_ascii_whitespace().any(|t| t == token_str) {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let out = append_token_fast(raw, token_str);
@@ -196,6 +197,7 @@ pub(super) fn class_list_remove_single(
         };
         let raw = node.attr(attr).unwrap_or("");
         if !raw.split_ascii_whitespace().any(|t| t == token_str) {
+            state.dom.note_same_attr(handle.slot, attr);
             return Ok(false);
         }
         let mut out = String::with_capacity(raw.len());

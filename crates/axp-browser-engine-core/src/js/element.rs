@@ -352,7 +352,10 @@ pub(super) fn element_set_attribute(
         };
         let existing = node.attr(&name);
         if existing == Some(value.as_str()) {
-            return EcmaResult::Ok(None);
+            dom.note_same_attr(handle.slot, &name);
+            let old_val = has_custom.then(|| value.clone());
+            new_val_for_custom.clone_from(&old_val);
+            return EcmaResult::Ok(Some((handle, old_val)));
         }
         let old_val = (is_tracked || has_custom)
             .then(|| existing.map(str::to_owned))

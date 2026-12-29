@@ -123,13 +123,17 @@ pub(super) fn resolve_font_length(tok: &str, ctx: &LengthContext) -> Option<f32>
 }
 
 pub(super) fn format_rgba(c: Color) -> String {
-    format!(
-        "rgba({}, {}, {}, {})",
-        c.r,
-        c.g,
-        c.b,
-        format_num(f32::from(c.a) / 255.0)
-    )
+    if c.a == 255 {
+        format!("rgb({}, {}, {})", c.r, c.g, c.b)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {})",
+            c.r,
+            c.g,
+            c.b,
+            format_num(f32::from(c.a) / 255.0)
+        )
+    }
 }
 
 pub(super) fn format_num(v: f32) -> String {
@@ -932,6 +936,17 @@ mod tests {
         assert_eq!(
             TextShadow::parse_list("1px 2px 3px 4px red", &ctx(), None),
             None
+        );
+        let opaque = TextShadow::parse_list("1px 1px 1px green", &ctx(), None).expect("valid");
+        assert_eq!(
+            TextShadow::format_list(&opaque),
+            "rgb(0, 128, 0) 1px 1px 1px"
+        );
+        let alpha = TextShadow::parse_list("1px 1px 1px rgba(0, 128, 0, 0.5)", &ctx(), None)
+            .expect("valid");
+        assert_eq!(
+            TextShadow::format_list(&alpha),
+            "rgba(0, 128, 0, 0.5) 1px 1px 1px"
         );
     }
 

@@ -18,6 +18,7 @@ mod flex_grid_tests;
 mod float_place;
 mod fragment_geom;
 mod grid_abspos;
+mod grid_baseline;
 mod inline_boxes;
 mod inline_fc;
 mod inline_metrics;

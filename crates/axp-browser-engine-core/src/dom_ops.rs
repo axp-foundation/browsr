@@ -177,11 +177,15 @@ impl NodeSlot {
         if name.eq_ignore_ascii_case("value") && self.value.is_none() {
             self.value = Some(value.to_owned());
         }
-        if let Some((_, existing)) = self
+        if let Some((index, (_, existing))) = self
             .attrs
             .iter_mut()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .enumerate()
+            .find(|(_, (k, _))| k.eq_ignore_ascii_case(name))
         {
+            if existing == value {
+                self.same_attr = u16::try_from(index).ok();
+            }
             existing.clear();
             existing.push_str(value);
         } else {
