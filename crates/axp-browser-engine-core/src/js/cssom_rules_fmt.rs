@@ -324,7 +324,14 @@ pub(super) fn format_nested_item_ctx(
         raw_sel.to_owned()
     };
     let (decls, nested) = split_body_parts(body);
-    format_rule_css_text(&sel, &decls, &nested)
+    let formatted_decls: Vec<String> = decls
+        .iter()
+        .map(|d| {
+            let f = format_decl_list(d);
+            if f.is_empty() { d.clone() } else { f }
+        })
+        .collect();
+    format_rule_css_text(&sel, &formatted_decls, &nested)
 }
 
 pub(super) fn strip_nested_blocks(input: &str) -> String {
@@ -847,6 +854,10 @@ mod tests {
         assert_eq!(
             format_decl_list("color:blue;margin:0"),
             "color: blue; margin: 0;"
+        );
+        assert_eq!(
+            format_nested_item_ctx("& { --x:1; }", true, false),
+            "& { --x: 1; }"
         );
     }
 
