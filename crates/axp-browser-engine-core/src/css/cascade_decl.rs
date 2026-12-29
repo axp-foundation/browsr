@@ -487,6 +487,14 @@ pub(super) fn apply_cascaded_declaration_var(
                 flags.direction_set = true;
             }
         }
+        "perspective-origin" => {
+            if super::validate_property_value(property, &norm) {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), norm);
+            }
+        }
         "font" => apply_font_shorthand(style, flags, value),
         p if apply_wave1_declaration(style, flags, p, value, &norm) => {}
         p if apply_animation_declaration(style, p, value) => {}
