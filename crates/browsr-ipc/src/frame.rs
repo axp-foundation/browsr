@@ -125,6 +125,34 @@ impl FrameHeader {
     }
 }
 
+/// Child-attested post-apply OS sandbox report exchanged inside [`Handshake`].
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct SandboxAttestation {
+    /// OS sandbox backend identifier (`"linux"`, `"macos"`, `"windows"`, or `"unsupported"`).
+    pub backend: String,
+    /// `true` only after the child process successfully applied OS isolation.
+    pub enforced: bool,
+    /// `true` when isolation proceeded in degraded or weaker mode.
+    pub degraded: bool,
+    /// Optional human-readable reason when `degraded` is `true` or `enforced` is `false`.
+    pub degraded_reason: Option<String>,
+    /// Whether JIT compilation is enabled inside this child process.
+    pub allow_jit: bool,
+    /// Ordered sandbox stage labels executed inside the child process.
+    pub stages_applied: Vec<String>,
+    /// Number of compiled `seccomp-bpf` instructions installed (Linux).
+    pub seccomp_instructions: u64,
+    /// Landlock ABI version enforced, when available (Linux).
+    pub landlock_abi: Option<u8>,
+    /// Whether macOS Seatbelt enforcement is active.
+    pub seatbelt_enforced: bool,
+    /// Whether Windows AppContainer token isolation is active.
+    pub appcontainer_enforced: bool,
+}
+
 /// Session handshake exchanged immediately after spawning a renderer `socketpair`.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
 // all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
@@ -139,6 +167,8 @@ pub struct Handshake {
     pub build_id: String,
     /// Role capability label (`"renderer"` or `"host"`).
     pub role_cap: String,
+    /// Optional post-apply OS sandbox attestation sent by the renderer child.
+    pub sandbox_attestation: Option<SandboxAttestation>,
 }
 
 impl Handshake {
@@ -150,7 +180,15 @@ impl Handshake {
             protocol_version: IPC_PROTOCOL_VERSION,
             build_id: build_id.into(),
             role_cap: role_cap.into(),
+            sandbox_attestation: None,
         }
+    }
+
+    /// Attach a child-attested [`SandboxAttestation`] to this handshake message.
+    #[must_use]
+    pub fn with_sandbox_attestation(mut self, attestation: Option<SandboxAttestation>) -> Self {
+        self.sandbox_attestation = attestation;
+        self
     }
 
     /// Serialize this handshake using `rkyv` and enforce `MAX_FRAME_BYTES`.
@@ -219,10 +257,27 @@ mod tests {
 
     #[test]
     fn handshake_rkyv_round_trip_and_check() -> Result<(), IpcError> {
-        let hello = Handshake::new("build-abc", "renderer");
+        let attestation = SandboxAttestation {
+            backend: "linux".to_owned(),
+            enforced: true,
+            degraded: false,
+            degraded_reason: None,
+            allow_jit: false,
+            stages_applied: vec![
+                "unshare_namespaces".to_owned(),
+                "install_seccomp".to_owned(),
+            ],
+            seccomp_instructions: 54,
+            landlock_abi: Some(5),
+            seatbelt_enforced: false,
+            appcontainer_enforced: false,
+        };
+        let hello = Handshake::new("build-abc", "renderer")
+            .with_sandbox_attestation(Some(attestation.clone()));
         let bytes = hello.encode()?;
         let decoded = Handshake::decode_checked(&bytes)?;
         assert_eq!(decoded, hello);
+        assert_eq!(decoded.sandbox_attestation, Some(attestation));
         decoded.check_against("build-abc", "renderer")?;
         assert!(decoded.check_against("build-other", "renderer").is_err());
         assert_eq!(

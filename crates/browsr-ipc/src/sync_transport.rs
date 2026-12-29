@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 
 use crate::error::IpcError;
-use crate::frame::{FrameHeader, Handshake, MessageTag};
+use crate::frame::{FrameHeader, Handshake, MessageTag, SandboxAttestation};
 use crate::limits::FRAME_HEADER_BYTES;
 use crate::messages::{WireRequest, WireResponse};
 use crate::pixels::{CarriesPixels as _, attach_pixels};
@@ -60,11 +60,20 @@ impl SyncFramedTransport {
 
     /// Perform the renderer side of the bidirectional session handshake.
     pub fn handshake_renderer(&mut self, build_id: &str) -> Result<(), IpcError> {
+        self.handshake_renderer_with_attestation(build_id, None)
+    }
+
+    /// Perform the renderer handshake and attach a post-apply [`SandboxAttestation`].
+    pub fn handshake_renderer_with_attestation(
+        &mut self,
+        build_id: &str,
+        attestation: Option<SandboxAttestation>,
+    ) -> Result<(), IpcError> {
         let (header, incoming_bytes) = self.recv_frame()?;
         expect_tag(MessageTag::Handshake, header.tag)?;
         let incoming = Handshake::decode_checked(&incoming_bytes)?;
         incoming.check_against(build_id, "host")?;
-        let reply = Handshake::new(build_id, "renderer");
+        let reply = Handshake::new(build_id, "renderer").with_sandbox_attestation(attestation);
         let payload = reply.encode()?;
         self.send_frame(MessageTag::Handshake, &payload)
     }

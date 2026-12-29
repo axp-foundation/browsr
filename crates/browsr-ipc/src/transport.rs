@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::error::IpcError;
-use crate::frame::{FrameHeader, Handshake, MessageTag};
+use crate::frame::{FrameHeader, Handshake, MessageTag, SandboxAttestation};
 use crate::ipc_stream::{IpcReadHalf, IpcStream, IpcWriteHalf};
 use crate::limits::FRAME_HEADER_BYTES;
 use crate::messages::{WireRequest, WireResponse};
@@ -68,22 +68,42 @@ impl FramedTransport {
 
     /// Perform the host side of the bidirectional session handshake.
     pub async fn handshake_host(&mut self, build_id: &str) -> Result<(), IpcError> {
+        let _ = self.handshake_host_attested(build_id).await?;
+        Ok(())
+    }
+
+    /// Perform the host handshake and return any child-attested [`SandboxAttestation`].
+    pub async fn handshake_host_attested(
+        &mut self,
+        build_id: &str,
+    ) -> Result<Option<SandboxAttestation>, IpcError> {
         let hello = Handshake::new(build_id, "host");
         let payload = hello.encode()?;
         self.send_frame(MessageTag::Handshake, &payload).await?;
         let (header, reply_bytes) = self.recv_frame().await?;
         expect_tag(MessageTag::Handshake, header.tag)?;
         let reply = Handshake::decode_checked(&reply_bytes)?;
-        reply.check_against(build_id, "renderer")
+        reply.check_against(build_id, "renderer")?;
+        Ok(reply.sandbox_attestation)
     }
 
     /// Perform the renderer side of the bidirectional session handshake.
     pub async fn handshake_renderer(&mut self, build_id: &str) -> Result<(), IpcError> {
+        self.handshake_renderer_with_attestation(build_id, None)
+            .await
+    }
+
+    /// Perform the renderer handshake and attach a post-apply [`SandboxAttestation`].
+    pub async fn handshake_renderer_with_attestation(
+        &mut self,
+        build_id: &str,
+        attestation: Option<SandboxAttestation>,
+    ) -> Result<(), IpcError> {
         let (header, incoming_bytes) = self.recv_frame().await?;
         expect_tag(MessageTag::Handshake, header.tag)?;
         let incoming = Handshake::decode_checked(&incoming_bytes)?;
         incoming.check_against(build_id, "host")?;
-        let reply = Handshake::new(build_id, "renderer");
+        let reply = Handshake::new(build_id, "renderer").with_sandbox_attestation(attestation);
         let payload = reply.encode()?;
         self.send_frame(MessageTag::Handshake, &payload).await
     }

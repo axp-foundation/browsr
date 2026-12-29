@@ -61,7 +61,10 @@ pub use font_slab::{
     MAX_FONT_SLAB_BYTES, MAX_FONT_SLAB_ENTRIES, SharedFontEntry, SharedFontSlab,
     SharedFontSlabBuilder,
 };
-pub use frame::{ArchivedHandshake, FrameHeader, Handshake, HandshakeResolver, MessageTag};
+pub use frame::{
+    ArchivedHandshake, ArchivedSandboxAttestation, FrameHeader, Handshake, HandshakeResolver,
+    MessageTag, SandboxAttestation,
+};
 pub use history_wire::{WireHistoryContext, WireHistoryEntry, WireHistoryStep};
 #[cfg(unix)]
 pub use inherit::{
