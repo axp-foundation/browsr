@@ -298,6 +298,7 @@ fn install_extended_web_apis(vm: &mut Vm, win: Handle, doc: Handle) -> EcmaResul
     }
     crate::js::streams::install_streams_apis(vm, win)?;
     crate::js::css_api::install_css_api(vm, win)?;
+    crate::js::cssom_pseudo::install_cssom_pseudo_apis(vm, win)?;
     crate::js::web_modern::install_modern_web_apis(vm, win, doc_target)?;
     crate::js::webaudio::install_webaudio_apis(vm, win)?;
     if let Some(p) = crate::js::element::dom_prototypes(vm).map(|p| p.html_element_proto) {

@@ -26,6 +26,7 @@ mod cssom_keyframes;
 mod cssom_media_list;
 mod cssom_nested_helpers;
 mod cssom_owner_sheet;
+mod cssom_pseudo;
 mod cssom_rule_style;
 mod cssom_rule_types;
 mod cssom_rules;
