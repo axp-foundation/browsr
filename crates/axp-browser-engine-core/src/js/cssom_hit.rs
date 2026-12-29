@@ -35,7 +35,7 @@ pub(super) fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsVa
                 } else {
                     (g.bounds.x, g.bounds.y)
                 };
-                if kind == 0 { top } else { left }
+                if kind == 0 { top.round() } else { left.round() }
             })?
         }
         2..=7 => compute_doc_fragment_geom_with_scroll(
