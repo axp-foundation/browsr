@@ -861,9 +861,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "browsr-app"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "browsr-proto",
+ "browsr-ui",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "browsr-bin"
 version = "0.0.0-alpha.1"
 dependencies = [
+ "browsr-app",
  "browsr-compositor",
  "browsr-engine-core",
  "browsr-host",
@@ -957,6 +969,7 @@ dependencies = [
  "axp-proto",
  "axp-transport",
  "browsr-ai",
+ "browsr-app",
  "browsr-compositor",
  "browsr-ext",
  "browsr-ipc",
