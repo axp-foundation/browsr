@@ -24,6 +24,8 @@ pub enum PseudoElementKind {
     FirstLine,
     /// `::selection` highlighted text range.
     Selection,
+    /// `::column` multicol fragment column pseudo-element.
+    Column,
 }
 
 impl PseudoElementKind {
@@ -37,6 +39,7 @@ impl PseudoElementKind {
             "placeholder" => Some(Self::Placeholder),
             "first-line" => Some(Self::FirstLine),
             "selection" => Some(Self::Selection),
+            "column" => Some(Self::Column),
             _ => None,
         }
     }
@@ -57,6 +60,7 @@ impl PseudoElementKind {
             Self::Placeholder => "::placeholder",
             Self::FirstLine => "::first-line",
             Self::Selection => "::selection",
+            Self::Column => "::column",
         }
     }
 
@@ -773,6 +777,7 @@ mod tests {
                 "::selection",
                 false,
             ),
+            ("column", PseudoElementKind::Column, "::column", false),
         ];
         for (raw, kind, css, accepts_content) in cases {
             assert_eq!(PseudoElementKind::parse(raw), Some(kind));

@@ -127,6 +127,7 @@ fn pseudo_element_name(pseudo: Option<PseudoElementKind>) -> Option<&'static str
         PseudoElementKind::Placeholder => "::placeholder",
         PseudoElementKind::FirstLine => "::first-line",
         PseudoElementKind::Selection => "::selection",
+        PseudoElementKind::Column => "::column",
     })
 }
 

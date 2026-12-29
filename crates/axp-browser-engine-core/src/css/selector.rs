@@ -715,7 +715,6 @@ fn is_known_pseudo_element(name: &str) -> bool {
             | "view-transition-new"
             | "scroll-marker"
             | "scroll-marker-group"
-            | "column"
     )
 }
 
