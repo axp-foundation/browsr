@@ -10,7 +10,8 @@ use super::child_frames::{
 };
 use super::frame_state::FrameState;
 use super::input::element_of;
-use super::input_context::{InputContext, bump_version};
+use super::input_context::{ElementRef, InputContext, bump_version};
+use super::reveal::path_to;
 
 /// How far one step scrolls.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,13 +62,34 @@ impl InputContext<'_> {
     /// Scroll what is around the focused element, else what is under the pointer.
     pub(super) fn scroll_by_key(&mut self, step: ScrollStep) -> WireInputOutcome {
         self.frame.ensure_layout_fresh();
-        let page_target = self.focused().filter(|target| target.child.is_none());
-        let Some(target) = page_target else {
+        let Some(target) = self.focused() else {
             return self.scroll_at_pointer(step);
         };
-        let scrollers: Vec<_> = element_scrollers(&self.frame.layout, None, target.slot).collect();
-        let is_moved = scroll_chain(self.frame, &scrollers, step);
+        let Some((scrollers, has_page)) = self.scrollers_around(&target) else {
+            return self.outcome(false);
+        };
+        let is_moved = scroll_chain(self.frame, &scrollers, step, has_page);
         self.outcome(is_moved)
+    }
+
+    /// Return what scrolls `target`, from outer to inner, and whether the page is around it.
+    fn scrollers_around(&self, target: &ElementRef) -> Option<(Vec<Scroller>, bool)> {
+        let path = path_to(self.frame, target.child.as_ref())?;
+        let has_page = path.first().is_none_or(|inner| inner.iframe.is_some());
+        let mut scrollers = Vec::new();
+        let mut around = has_page.then_some((&self.frame.layout, None));
+        for inner in &path {
+            if let (Some((layout, child)), Some(iframe)) = (around, inner.iframe) {
+                scrollers.extend(element_scrollers(layout, child, iframe));
+            }
+            let (width, height) = (inner.content.width, inner.content.height);
+            let limit = user_scroll_limit(&inner.layout, width, height);
+            scrollers.push(Scroller::Document(inner.child.clone(), limit));
+            around = Some((&inner.layout, Some(&inner.child)));
+        }
+        let (layout, child) = around?;
+        scrollers.extend(element_scrollers(layout, child, target.slot));
+        Some((scrollers, has_page))
     }
 
     fn scroll_at_pointer(&mut self, step: ScrollStep) -> WireInputOutcome {
@@ -77,18 +99,22 @@ impl InputContext<'_> {
             .and_then(|(x, y)| locate(self.frame, x, y))
             .map(|Target { scrollers, .. }| scrollers)
             .unwrap_or_default();
-        let is_moved = scroll_chain(self.frame, &scrollers, step);
+        let has_page = self.frame.child_input.entry.is_none();
+        let is_moved = scroll_chain(self.frame, &scrollers, step, has_page);
         self.outcome(is_moved)
     }
 }
 
 /// Scroll the innermost of `scrollers` that can still move, else the page. Return whether one moved.
 ///
+/// Without `has_page`, the page of this process is not around them.
+///
 /// `scrollers` go from outer to inner.
 pub(super) fn scroll_chain(
     frame: &mut FrameState,
     scrollers: &[Scroller],
     step: ScrollStep,
+    has_page: bool,
 ) -> bool {
     for scroller in scrollers.iter().rev() {
         match scroll_one(frame, scroller, step) {
@@ -97,7 +123,7 @@ pub(super) fn scroll_chain(
             Moved::No => {}
         }
     }
-    scroll_page(frame, step)
+    has_page && scroll_page(frame, step)
 }
 
 /// Scroll the element or the document of an iframe within its limits.

@@ -5,7 +5,7 @@ use axp_browser_ipc::WireInputOutcome;
 use crate::layout::{LayoutTree, Rect};
 
 use super::child_frames::{
-    ChildRef, Scroller, child_by_frame, element_scrollers, user_scroll_limit,
+    ChildRef, Scroller, child_by_frame, element_scrollers, entry_size, user_scroll_limit,
 };
 use super::input_context::InputContext;
 use super::input_scroll::{Moved, ScrollStep, scroll_one, scroll_page};
@@ -83,9 +83,12 @@ impl InputContext<'_> {
                 Moved::No => {}
             }
         }
+        let entry = self.frame.child_input.entry;
         let viewport = &self.frame.viewport;
-        let (width, height) = (viewport.width, viewport.height);
-        if !is_moved {
+        let (width, height) = entry.map_or((viewport.width, viewport.height), |entry| {
+            entry_size(self.frame, entry)
+        });
+        if !is_moved && entry.is_none() {
             // The pointer cannot leave a window that fills the screen, so its last pixels count.
             let page = Rect {
                 x: 1.0,
@@ -146,7 +149,10 @@ impl InputContext<'_> {
                 height,
             };
             ports.push((Scroller::Document(inner.child.clone(), limit), rect));
-            slot = inner.iframe;
+            let Some(iframe) = inner.iframe else {
+                return Some(ports);
+            };
+            slot = iframe;
         }
         add_elements(&frame.layout, None, slot, offsets[0], &mut ports);
         Some(ports)

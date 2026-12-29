@@ -70,12 +70,13 @@ pub(super) struct FrameMeta {
     pub(super) committed_origins: std::collections::HashSet<String>,
     /// URL of the top-level page for a child frame in its own process.
     pub(super) top_url: Option<String>,
-    pub(super) child_input: super::input::ChildInput,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct AdapterState {
     pub(super) frames: HashMap<u64, FrameMeta>,
+    /// Iframes of other processes that take part in the input of a document.
+    pub(super) child_inputs: HashMap<u64, super::input::ChildInput>,
     validity: NodeValidityTable,
     pub(super) cache: ObservationCache,
 }
@@ -402,7 +403,6 @@ impl SocketPairAdapter {
                 origin: None,
                 committed_origins: HashSet::new(),
                 top_url: None,
-                child_input: super::input::ChildInput::default(),
             },
         );
     }
@@ -601,6 +601,7 @@ impl SocketPairAdapter {
         self.cancel_all_fetches_sync(frame_id);
         let mut state = self.state.lock().await;
         state.frames.remove(&frame_id);
+        state.child_inputs.remove(&frame_id);
         state.validity.remove_frame(frame_id);
     }
 
@@ -616,6 +617,7 @@ impl SocketPairAdapter {
         for &fid in &removed {
             self.cancel_all_fetches_sync(fid);
             state.frames.remove(&fid);
+            state.child_inputs.remove(&fid);
             state.validity.remove_frame(fid);
         }
         removed
@@ -629,6 +631,7 @@ impl SocketPairAdapter {
             committed_origins.insert(super::net_bridge::format_origin(o));
         }
         let mut state = self.state.lock().await;
+        state.child_inputs.remove(&nav.frame_id);
         state.frames.insert(
             nav.frame_id,
             FrameMeta {
@@ -639,7 +642,6 @@ impl SocketPairAdapter {
                 origin,
                 committed_origins,
                 top_url: None,
-                child_input: super::input::ChildInput::default(),
             },
         );
         state.cache.invalidate_frame(nav.frame_id);

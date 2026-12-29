@@ -2,7 +2,7 @@
 
 use axp_browser_ipc::{
     HostToRenderer, RendererToHost, WireInputEvent, WireInputFollowUp, WireMenuTarget,
-    WireOopifRect,
+    WireModifiers, WireOopifRect,
 };
 use axp_browser_proto::DevToolsSnapshot;
 
@@ -13,15 +13,34 @@ use crate::error::HostError;
 use crate::oopif_bridge::OopifProcessPoolBridge;
 
 /// Iframes of other processes that take part in the input of one page.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct ChildInput {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ChildInput {
     /// Iframe that receives keys and text. `None` is the page.
-    pub(super) focused: Option<u64>,
+    pub(crate) focused: Option<u64>,
     /// Iframe under the pointer.
     under_pointer: Option<u64>,
     /// Buttons that are down, one bit for each. The frame under the first press gets the pointer
     /// until the last release.
     held: u32,
+    /// Keys such as Shift that are down. An iframe learns them when the input enters it.
+    modifiers: WireModifiers,
+}
+
+impl ChildInput {
+    fn is_idle(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Document of one process that gets input, with the iframes of other processes in it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InputFrame {
+    /// Name of the document in its process.
+    pub(crate) id: u64,
+    /// Name of the document in the browser.
+    pub(crate) global_id: u64,
+    /// The document is in an iframe of another process.
+    pub(crate) is_inner: bool,
 }
 
 impl SocketPairAdapter {
@@ -34,10 +53,36 @@ impl SocketPairAdapter {
         let Some(bridge) = self.oopif_bridge.clone() else {
             return self.send_input_single_process(frame_id, event).await;
         };
+        let page = InputFrame {
+            id: frame_id,
+            global_id: frame_id,
+            is_inner: false,
+        };
+        self.route_input(&bridge, page, event).await
+    }
+
+    /// Send `event` to the document `frame`, or to the iframe in another process that it is for.
+    pub(crate) async fn route_input(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame: InputFrame,
+        event: WireInputEvent,
+    ) -> Result<InputResult, HostError> {
+        let frame_id = frame.id;
         let input = self.child_input(frame_id).await;
         if let Some((x, y)) = pointer_coords(&event) {
             let hit = if input.held == 0 {
-                self.oopif_at(frame_id, x, y).await
+                match self.oopif_at(frame_id, x, y).await {
+                    // A page can only pass the input on to its own iframes.
+                    Some(rect)
+                        if bridge
+                            .is_child_of(rect.child_frame_id, frame.global_id)
+                            .await =>
+                    {
+                        Some(rect)
+                    }
+                    _ => None,
+                }
             } else {
                 let rects = self.query_oopif_rects(frame_id).await.unwrap_or_default();
                 find_child(rects, input.under_pointer)
@@ -55,14 +100,15 @@ impl SocketPairAdapter {
                     focused,
                     under_pointer,
                     held: held_after(input.held, &event),
+                    ..input
                 },
             )
             .await;
             if focused != input.focused {
-                self.blur_frame(&bridge, frame_id, input.focused).await;
+                self.blur_frame(bridge, frame_id, input.focused).await;
             }
             if under_pointer != input.under_pointer {
-                self.cross_frame_edge(&bridge, frame_id, input.under_pointer, hit.as_ref(), &event)
+                self.cross_frame_edge(bridge, frame_id, input.under_pointer, hit.as_ref(), &event)
                     .await;
             }
             if let Some(rect) = hit {
@@ -85,29 +131,38 @@ impl SocketPairAdapter {
             WireInputEvent::PointerLeave | WireInputEvent::Modifiers(_)
         ) {
             return self
-                .send_to_all_targets(&bridge, frame_id, event, input)
+                .send_to_all_targets(bridge, frame_id, event, input)
                 .await;
         }
         if matches!(event, WireInputEvent::DragStep { .. }) {
-            return self.drag_step(&bridge, frame_id, event, input).await;
+            return self.drag_step(bridge, frame_id, event, input).await;
         }
-        self.send_to_target(&bridge, frame_id, event, input).await
+        self.send_to_target(bridge, frame, event, input).await
     }
 
     /// Send the wheel to the frame under the pointer, and keys to the frame that has the focus.
     async fn send_to_target(
         &self,
         bridge: &OopifProcessPoolBridge,
-        frame_id: u64,
+        frame: InputFrame,
         event: WireInputEvent,
         input: ChildInput,
     ) -> Result<InputResult, HostError> {
+        let frame_id = frame.id;
         let is_wheel = matches!(event, WireInputEvent::Wheel { .. });
-        let target = if is_wheel {
-            input.under_pointer
-        } else {
-            input.focused
+        let target = match event {
+            WireInputEvent::Wheel { .. } => input.under_pointer,
+            // The key comes from the document around this one.
+            WireInputEvent::Tab { .. } => None,
+            _ => input.focused,
         };
+        if matches!(event, WireInputEvent::Blur) {
+            let input = ChildInput {
+                focused: None,
+                ..input
+            };
+            self.set_child_input(frame_id, input).await;
+        }
         if let Some(child) = target
             && let Some(mut outcome) = bridge.send_input_to_child(child, event.clone()).await?
             // The page scrolls when the iframe is at its end.
@@ -119,10 +174,10 @@ impl SocketPairAdapter {
                     move_menu(&mut outcome, &rect);
                 }
             }
-            return self.follow_tab(bridge, frame_id, target, outcome).await;
+            return self.follow_tab(bridge, frame, target, outcome).await;
         }
         let outcome = self.send_input_single_process(frame_id, event).await?;
-        self.follow_tab(bridge, frame_id, None, outcome).await
+        self.follow_tab(bridge, frame, None, outcome).await
     }
 
     /// Send a step of a drag to the frame where the drag started.
@@ -185,6 +240,10 @@ impl SocketPairAdapter {
                 .send_input_to_child(old, WireInputEvent::PointerLeave)
                 .await;
         }
+        if let Some(rect) = hit {
+            self.send_modifiers(bridge, frame_id, rect.child_frame_id)
+                .await;
+        }
         // The pointer is over the iframe element of the page now.
         if hit.is_some()
             && let Some((x, y)) = pointer_coords(event)
@@ -193,6 +252,20 @@ impl SocketPairAdapter {
                 .send_input_single_process(frame_id, WireInputEvent::PointerMove { x, y })
                 .await;
         }
+    }
+
+    /// Tell the iframe `child`, where the input enters, which modifier keys are down.
+    pub(super) async fn send_modifiers(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        child: u64,
+    ) {
+        let modifiers = self.child_input(frame_id).await.modifiers;
+        // A frame that is gone needs no event.
+        let _ = bridge
+            .send_input_to_child(child, WireInputEvent::Modifiers(modifiers))
+            .await;
     }
 
     /// Send `event` to the page and to each iframe that takes part in the input.
@@ -211,13 +284,14 @@ impl SocketPairAdapter {
             // A frame that is gone needs no event.
             let _ = bridge.send_input_to_child(child, event.clone()).await;
         }
-        if is_leave {
-            let input = ChildInput {
+        let input = match event {
+            WireInputEvent::Modifiers(modifiers) => ChildInput { modifiers, ..input },
+            _ => ChildInput {
                 under_pointer: None,
                 ..input
-            };
-            self.set_child_input(frame_id, input).await;
-        }
+            },
+        };
+        self.set_child_input(frame_id, input).await;
         self.send_input_single_process(frame_id, event).await
     }
 
@@ -230,23 +304,21 @@ impl SocketPairAdapter {
         }
     }
 
-    pub(super) async fn child_input(&self, frame_id: u64) -> ChildInput {
+    pub(crate) async fn child_input(&self, frame_id: u64) -> ChildInput {
         let state = self.state.lock().await;
         state
-            .frames
+            .child_inputs
             .get(&frame_id)
-            .map(|meta| meta.child_input)
+            .copied()
             .unwrap_or_default()
     }
 
-    /// Return the iframe of another process that receives the keys of the page.
-    pub(super) async fn focused_child(&self, frame_id: u64) -> Option<u64> {
-        self.child_input(frame_id).await.focused
-    }
-
     pub(super) async fn set_child_input(&self, frame_id: u64, input: ChildInput) {
-        if let Some(meta) = self.state.lock().await.frames.get_mut(&frame_id) {
-            meta.child_input = input;
+        let mut state = self.state.lock().await;
+        if input.is_idle() {
+            state.child_inputs.remove(&frame_id);
+        } else {
+            state.child_inputs.insert(frame_id, input);
         }
     }
 

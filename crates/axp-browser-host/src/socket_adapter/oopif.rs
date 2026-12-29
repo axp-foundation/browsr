@@ -65,9 +65,13 @@ impl SocketPairAdapter {
         let navigated = expect_navigated(reply)?;
         self.persist_child_frame_local_storage_writes(top_url, url, navigated.local_storage_writes);
         self.persist_child_idb_ops(top_url, url, &navigated.idb_ops);
-        self.record_frame_nav(&navigated.state).await;
-        self.record_frame_top_url(navigated.state.frame_id, top_url)
-            .await;
+        // The page keeps its record and its fetches when it takes a document of its origin in.
+        let is_in_page = navigated.state.frame_id == top_frame_id && child_frame_id != top_frame_id;
+        if !is_in_page {
+            self.record_frame_nav(&navigated.state).await;
+            self.record_frame_top_url(navigated.state.frame_id, top_url)
+                .await;
+        }
         Ok((navigated.state, outbound))
     }
 

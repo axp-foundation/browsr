@@ -1,7 +1,7 @@
 //! Lookup of `<iframe>` documents that this process renders, and hit tests through them.
 
 use crate::css::StyleMap;
-use crate::dom::SlabDom;
+use crate::dom::{NO_NODE, SlabDom};
 use crate::layout::{HitTestOutcome, LayoutTree, ScrollArea, Viewport, compute_layout};
 
 use super::agent_pool::AgentKey;
@@ -45,6 +45,8 @@ pub(super) struct ChildInput {
     pub(super) hovered: Option<ChildElement>,
     /// Element of the page or of a child document from which the Tab key starts.
     pub(super) tab_start: Option<ChildElement>,
+    /// Document that the pointer is in, when its iframe is in a page of another process.
+    pub(super) entry: Option<u64>,
 }
 
 /// Return the child document with `frame_id`.
@@ -259,6 +261,9 @@ pub(super) fn page_slot_at(frame: &mut FrameState, x: u32, y: u32) -> Option<u32
 
 /// Find the element at `(x, y)` in the viewport of the page, inside iframes too.
 pub(super) fn locate(frame: &mut FrameState, x: u32, y: u32) -> Option<Target> {
+    if let Some(entry) = frame.child_input.entry {
+        return locate_in_entry(frame, entry, (x as f32, y as f32));
+    }
     let slot_index = page_slot_at(frame, x, y)?;
     let frame = &*frame;
     let at = (x as f32, y as f32);
@@ -281,6 +286,35 @@ pub(super) fn locate(frame: &mut FrameState, x: u32, y: u32) -> Option<Target> {
         next = enter_iframe(frame, &mut target, &layout, &styles, point);
     }
     Some(target)
+}
+
+/// Find the element at `at` in the viewport of the document `entry`.
+fn locate_in_entry(frame: &mut FrameState, entry: u64, at: (f32, f32)) -> Option<Target> {
+    frame.ensure_layout_fresh();
+    let frame = &*frame;
+    let child = child_by_frame(frame, entry)?;
+    let mut target = Target {
+        child: None,
+        slot: NO_NODE,
+        generation: 0,
+        at,
+        scrollers: Vec::new(),
+    };
+    let size = entry_size(frame, entry);
+    let mut next = Some(enter_document(frame, &mut target, child, size, at)?);
+    for _ in 1..MAX_HIT_DEPTH {
+        let Some((layout, styles, point)) = next else {
+            break;
+        };
+        next = enter_iframe(frame, &mut target, &layout, &styles, point);
+    }
+    Some(target)
+}
+
+/// Return the size of the viewport of the document `entry`.
+pub(super) fn entry_size(frame: &FrameState, entry: u64) -> (f32, f32) {
+    let (width, height) = frame.frame_tree.viewport_size(entry);
+    (width as f32, height as f32)
 }
 
 /// Move `target` to the element inside when it is an `<iframe>` with a document.
@@ -306,16 +340,29 @@ fn enter_iframe(
         return None;
     }
     let child = child_at(frame, target.child.as_ref(), target.slot, target.generation)?;
+    let at = (point.0 - content.x, point.1 - content.y);
+    enter_document(frame, target, child, (content.width, content.height), at)
+}
+
+/// Move `target` to the element at `at` in the viewport of `child`, which has the size `size`.
+///
+/// Return the layout, the styles, and the point of that document.
+fn enter_document(
+    frame: &FrameState,
+    target: &mut Target,
+    child: ChildRef,
+    size: (f32, f32),
+    at: (f32, f32),
+) -> Option<(LayoutTree, StyleMap, (f32, f32))> {
     let (dom, scroll) = child_view(frame, &child)?;
     let viewport = Viewport {
-        width: content.width.max(1.0),
-        height: content.height.max(1.0),
+        width: size.0.max(1.0),
+        height: size.1.max(1.0),
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
     let styles = super::viewport::styles_in_viewport(dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
-    let at = (point.0 - content.x, point.1 - content.y);
     let inner = (at.0 + scroll.0, at.1 + scroll.1);
     let slot = match layout.hit_test_point(inner.0, inner.1) {
         HitTestOutcome::Hit { slot_index } => slot_index,

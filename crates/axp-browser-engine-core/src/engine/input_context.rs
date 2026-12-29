@@ -32,6 +32,9 @@ pub(super) struct InputContext<'a> {
     pub(super) fetch_cache: &'a Arc<FetchCacheMap>,
     pub(super) storage: &'a mut StorageStore,
     pub(super) fetch_meta: &'a mut PendingFetchMetaMap,
+    /// Document that the event is for, when its iframe is in a page of another process. `None` is
+    /// the page.
+    pub(super) entry: Option<u64>,
 }
 
 /// Element of the page (`child` is `None`) or of an iframe.
@@ -45,6 +48,11 @@ pub(super) struct ElementRef {
 impl InputContext<'_> {
     pub(super) fn dom(&self, child: Option<&ChildRef>) -> Option<&SlabDom> {
         document_dom(self.frame, child)
+    }
+
+    /// Return the document that the event is for. `None` is the page.
+    pub(super) fn entry_document(&self) -> Option<ChildRef> {
+        child_by_frame(self.frame, self.entry?)
     }
 
     /// Return the element with the focus.
@@ -71,11 +79,13 @@ impl InputContext<'_> {
     /// Return the element that receives key events: the focused one, else the `<body>`.
     pub(super) fn key_target(&self) -> Option<ElementRef> {
         self.focused().or_else(|| {
-            let slot = body_slot(&self.frame.dom)?;
+            let child = self.entry_document();
+            let dom = self.dom(child.as_ref())?;
+            let slot = body_slot(dom)?;
             Some(ElementRef {
-                child: None,
+                generation: dom.get(slot)?.generation,
+                child,
                 slot,
-                generation: self.frame.dom.get(slot)?.generation,
             })
         })
     }

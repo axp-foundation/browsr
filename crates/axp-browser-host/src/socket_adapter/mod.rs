@@ -22,5 +22,6 @@ pub use bench::{
     ClickSelectorOutcome, MAX_SUBRESOURCE_ROUNDS, QuerySelectorTextOutcome, TickFrameOutcome,
 };
 pub(crate) use document::FetchedDocument;
+pub(crate) use input::InputFrame;
 pub(crate) use net_bridge::host_key_for_url;
 pub(crate) use url_util::{FetchedSubresource, TabFetchLimiter, acquire_fetch_permits};

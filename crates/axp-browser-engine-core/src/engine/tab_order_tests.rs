@@ -136,6 +136,21 @@ fn the_tab_key_starts_where_the_user_clicked() {
 }
 
 #[test]
+fn the_tab_key_starts_where_the_user_clicked_in_an_iframe() {
+    let mut page = Page::open(
+        "<iframe style='border:0;display:block' srcdoc=\"<style>body{margin:0}
+         button,p{display:block;height:20px;margin:0}</style><button id=a>a</button><p>text</p>
+         <button id=b>b</button>\"></iframe><button id=c>c</button>",
+    );
+    // The iframe starts at 20, and the text in it at 20.
+    page.click(5, 50);
+    assert_eq!(page.tab(2), "b c");
+    page.click(5, 50);
+    page.shift(true);
+    assert_eq!(page.tab(1), "a");
+}
+
+#[test]
 fn a_group_of_radio_buttons_is_one_stop_and_has_arrow_keys() {
     let mut page = Page::open(
         "<button id=a>a</button><form><input type=radio name=r id=r1><input type=radio name=r id=r2>

@@ -174,7 +174,7 @@ impl OopifProcessPoolBridge {
         })
     }
 
-    async fn binding_of(&self, frame_id: u64) -> Option<OopifFrameBinding> {
+    pub(super) async fn binding_of(&self, frame_id: u64) -> Option<OopifFrameBinding> {
         self.state.lock().await.bindings.get(&frame_id).cloned()
     }
 

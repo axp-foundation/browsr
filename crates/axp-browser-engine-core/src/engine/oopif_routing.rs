@@ -256,8 +256,12 @@ impl CoreRenderer {
             fetch_cache: &self.fetch_cache,
             storage: &mut self.local_storage_by_origin,
             fetch_meta: &mut self.pending_fetch_meta,
+            entry: None,
         };
+        // The last pointer event can have been in a document that this page does not show.
+        let entry = input.frame.child_input.entry.take();
         let slot = input.uncovered_slot_at(x, y);
+        input.frame.child_input.entry = entry;
         let frame = &*input.frame;
         let tree = &frame.frame_tree;
         let on_top: Vec<u64> = tree

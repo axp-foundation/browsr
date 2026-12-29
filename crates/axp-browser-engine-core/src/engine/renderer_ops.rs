@@ -327,7 +327,7 @@ impl CoreRenderer {
     }
 
     /// Return the page that has the document `frame_id`: its own, or that of an iframe.
-    fn page_with_document(&self, frame_id: u64) -> u64 {
+    pub(super) fn page_with_document(&self, frame_id: u64) -> u64 {
         if self.frames.contains_key(&frame_id) {
             return frame_id;
         }

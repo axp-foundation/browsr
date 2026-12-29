@@ -77,11 +77,13 @@ impl InputContext<'_> {
     /// Return the element at `(x, y)`, or the `<body>` where the page is empty.
     fn element_at(&mut self, x: u32, y: u32) -> Option<Target> {
         locate(self.frame, x, y).or_else(|| {
-            let slot = body_slot(&self.frame.dom)?;
+            let child = self.entry_document();
+            let dom = self.dom(child.as_ref())?;
+            let slot = body_slot(dom)?;
             Some(Target {
-                child: None,
+                generation: dom.get(slot)?.generation,
+                child,
                 slot,
-                generation: self.frame.dom.get(slot)?.generation,
                 at: (x as f32, y as f32),
                 scrollers: Vec::new(),
             })

@@ -49,7 +49,16 @@ impl EngineFrameTree {
 
     /// Return the frame whose window has the focus. `None` when no window of this process has it.
     pub(crate) fn focused_window(&self) -> Option<u64> {
-        (self.page_focus.attention == WirePageAttention::Focused).then(|| self.focus_holder())
+        let has_focus = match self.page_focus.attention {
+            WirePageAttention::Focused => true,
+            // The page of this process can also hold a document of an iframe in another process.
+            WirePageAttention::FocusInFrame(id) => self
+                .nodes
+                .get(&id)
+                .is_some_and(|node| !node.remote_process && self.entry_of(id).is_some()),
+            _ => false,
+        };
+        has_focus.then(|| self.focus_holder())
     }
 
     /// Return whether the document `doc_id`, or a frame inside it, has the focus.

@@ -3,6 +3,7 @@
 use axp_browser_ipc::{WireInputEvent, WireInputFollowUp};
 
 use super::adapter::SocketPairAdapter;
+use super::input::InputFrame;
 use crate::adapter::InputResult;
 use crate::error::HostError;
 use crate::oopif_bridge::OopifProcessPoolBridge;
@@ -16,10 +17,11 @@ impl SocketPairAdapter {
     pub(super) async fn follow_tab(
         &self,
         bridge: &OopifProcessPoolBridge,
-        frame_id: u64,
+        frame: InputFrame,
         from: Option<u64>,
         mut outcome: InputResult,
     ) -> Result<InputResult, HostError> {
+        let frame_id = frame.id;
         let mut at = from;
         for _ in 0..MAX_STEPS {
             match (at, &outcome.follow_up) {
@@ -35,7 +37,8 @@ impl SocketPairAdapter {
                         from: None,
                         backward,
                     };
-                    let sent = if bridge.is_child_of(child, frame_id).await {
+                    let sent = if bridge.is_child_of(child, frame.global_id).await {
+                        self.send_modifiers(bridge, frame_id, child).await;
                         bridge.send_input_to_child(child, event).await?
                     } else {
                         None
@@ -56,10 +59,13 @@ impl SocketPairAdapter {
                 _ => break,
             }
         }
-        if matches!(
-            outcome.follow_up,
-            Some(WireInputFollowUp::TabInto { .. } | WireInputFollowUp::TabOut { .. })
-        ) {
+        let is_done = match outcome.follow_up {
+            Some(WireInputFollowUp::TabInto { .. }) => true,
+            // The document around this one goes on.
+            Some(WireInputFollowUp::TabOut { .. }) => !frame.is_inner,
+            _ => false,
+        };
+        if is_done {
             outcome.follow_up = None;
         }
         if at != from {

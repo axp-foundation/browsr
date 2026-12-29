@@ -412,7 +412,7 @@ impl CoreRenderer {
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         frame.ensure_layout_fresh();
         let scrollers: Vec<_> = element_scrollers(&frame.layout, None, slot_index).collect();
-        let is_moved = scroll_chain(frame, &scrollers, ScrollStep::Pixels(dx, dy));
+        let is_moved = scroll_chain(frame, &scrollers, ScrollStep::Pixels(dx, dy), true);
         Ok(RendererToHost::ActionOutcome {
             applied: true,
             mutation_seq: frame.mutation_seq,

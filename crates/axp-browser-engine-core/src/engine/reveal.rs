@@ -6,8 +6,8 @@ use crate::layout::{Align, LayoutTree, Rect, Viewport, compute_layout};
 
 use super::actions::check_activation_hit_test;
 use super::child_frames::{
-    ChildRef, child_at, child_by_frame, child_view, document_dom, document_dom_mut, max_scroll,
-    set_child_scroll,
+    ChildRef, child_at, child_by_frame, child_view, document_dom, document_dom_mut, entry_size,
+    max_scroll, set_child_scroll,
 };
 use super::frame_state::FrameState;
 use super::iframe_paint::iframe_content_box;
@@ -18,8 +18,8 @@ const MAX_DEPTH: usize = 8;
 /// Document of an iframe on the way to an element, with its place in the document around it.
 pub(super) struct Inner {
     pub(super) child: ChildRef,
-    /// The `<iframe>` in the document around it.
-    pub(super) iframe: u32,
+    /// The `<iframe>` in the document around it. `None` is in a page of another process.
+    pub(super) iframe: Option<u32>,
     /// Content box of the `<iframe>`, in coordinates of the document around it.
     pub(super) content: Rect,
     pub(super) scroll: (f32, f32),
@@ -87,7 +87,14 @@ fn reveal_part(
             ..shown.part
         };
         part = visible_part(in_content, inner.content);
-        slot = inner.iframe;
+        let Some(iframe) = inner.iframe else {
+            if is_moved {
+                frame.layout_dirty = true;
+                bump_version(frame);
+            }
+            return is_moved;
+        };
+        slot = iframe;
     }
     let shown = frame.layout.reveal(slot, part, align);
     let is_fixed = frame.layout.is_fixed_to_window(slot);
@@ -176,10 +183,15 @@ fn center_of(frame: &FrameState, slot: u32) -> Option<Rect> {
 /// Return the documents from the page to `child`, from outer to inner.
 pub(super) fn path_to(frame: &FrameState, child: Option<&ChildRef>) -> Option<Vec<Inner>> {
     let mut iframes = Vec::new();
+    let mut path: Vec<Inner> = Vec::new();
     let mut next = child.cloned();
     while let Some(child) = next {
         if iframes.len() == MAX_DEPTH {
             return None;
+        }
+        if frame.frame_tree.entry_of(child.frame_id) == Some(child.frame_id) {
+            path.push(open_entry(frame, child)?);
+            break;
         }
         let node = frame.frame_tree.node(child.frame_id)?;
         iframes.push(node.iframe_slot?);
@@ -190,7 +202,6 @@ pub(super) fn path_to(frame: &FrameState, child: Option<&ChildRef>) -> Option<Ve
             .transpose()
             .ok()?;
     }
-    let mut path: Vec<Inner> = Vec::with_capacity(iframes.len());
     for iframe in iframes.into_iter().rev() {
         let inner = open_iframe(frame, path.last(), iframe)?;
         path.push(inner);
@@ -211,6 +222,29 @@ fn open_iframe(frame: &FrameState, outer: Option<&Inner>, slot: u32) -> Option<I
         slot,
         box_.slot_generation,
     )?;
+    open_document(frame, child, Some(slot), content)
+}
+
+/// Lay out `child`, whose iframe is in a page of another process.
+///
+/// Its viewport takes the place of the viewport of the page, because its input is relative to it.
+fn open_entry(frame: &FrameState, child: ChildRef) -> Option<Inner> {
+    let (width, height) = entry_size(frame, child.frame_id);
+    let content = Rect {
+        x: frame.viewport.scroll_x,
+        y: frame.viewport.scroll_y,
+        width,
+        height,
+    };
+    open_document(frame, child, None, content)
+}
+
+fn open_document(
+    frame: &FrameState,
+    child: ChildRef,
+    iframe: Option<u32>,
+    content: Rect,
+) -> Option<Inner> {
     let (dom, scroll) = child_view(frame, &child)?;
     let viewport = Viewport {
         width: content.width.max(1.0),
@@ -222,7 +256,7 @@ fn open_iframe(frame: &FrameState, outer: Option<&Inner>, slot: u32) -> Option<I
     let layout = compute_layout(dom, &styles, viewport);
     Some(Inner {
         child,
-        iframe: slot,
+        iframe,
         content,
         scroll,
         layout,

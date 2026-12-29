@@ -22,9 +22,16 @@ enum From {
 impl InputContext<'_> {
     /// Move the focus to the next element, or to the one before it.
     pub(super) fn tab(&mut self, backward: bool) -> WireInputOutcome {
-        let (child, from) = match self.focused().or_else(|| self.last_place()) {
+        let last = self.last_place();
+        // The body holds the focus after a click on text, and the key goes on from the click.
+        let is_waiting = |at: &ElementRef| {
+            let body = self.body_of(at.child.clone());
+            body.as_ref() == Some(at) && last.as_ref().is_some_and(|last| last.child == at.child)
+        };
+        let focused = self.focused().filter(|at| !is_waiting(at));
+        let (child, from) = match focused.or(last) {
             Some(element) => (element.child, From::Node(element.slot)),
-            None => (None, From::End),
+            None => (self.entry_document(), From::End),
         };
         self.tab_from(child, from, backward)
     }
@@ -41,7 +48,7 @@ impl InputContext<'_> {
                 iframe.map_or(From::End, |(_, slot)| From::Node(slot))
             }
         };
-        self.tab_from(None, from, backward)
+        self.tab_from(self.entry_document(), from, backward)
     }
 
     /// Remember `element` as the place from which the next Tab key starts.
@@ -109,6 +116,11 @@ impl InputContext<'_> {
                     (child, from) = (None, From::End);
                     continue;
                 };
+                if self.frame.frame_tree.entry_of(inner.frame_id) == Some(inner.frame_id) {
+                    let mut outcome = self.outcome(false);
+                    outcome.follow_up = Some(WireInputFollowUp::TabOut { backward });
+                    return outcome;
+                }
                 let Some(outer) = self.iframe_of(&inner) else {
                     break;
                 };
@@ -192,7 +204,7 @@ impl InputContext<'_> {
     /// Return the `<iframe>` element that shows the document `child`.
     fn iframe_of(&self, child: &ChildRef) -> Option<ElementRef> {
         let mut path = path_to(self.frame, Some(child))?;
-        let slot = path.pop()?.iframe;
+        let slot = path.pop()?.iframe?;
         let outer = path.pop().map(|outer| outer.child);
         let generation = self.dom(outer.as_ref())?.get(slot)?.generation;
         Some(ElementRef {

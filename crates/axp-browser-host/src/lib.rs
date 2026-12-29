@@ -36,6 +36,7 @@ mod oopif;
 mod oopif_bridge;
 mod oopif_bridge_attention;
 mod oopif_bridge_commit;
+mod oopif_bridge_input;
 mod oopif_bridge_navigate;
 mod oopif_bridge_release;
 mod oopif_bridge_resize;

@@ -111,6 +111,9 @@ impl InputContext<'_> {
                 return Some(hit);
             }
         }
+        if self.frame.child_input.entry.is_some() {
+            return None;
+        }
         let view = &self.frame.viewport;
         let rect = crate::layout::Rect {
             x: 0.0,

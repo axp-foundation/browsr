@@ -251,3 +251,110 @@ async fn a_menu_lies_over_an_iframe_of_another_site_and_takes_the_click() {
     }
     browser.stop().await;
 }
+
+/// Fields around an iframe of the first site. The iframe has fields too.
+const NESTED: &str = r"
+    var tell = function (text) { top.postMessage(text, '*'); };
+    addEventListener('focusin', function (e) { tell('focus ' + e.target.id); });
+    if (location.pathname === '/frame') {
+      document.body.style.margin = '0';
+      document.body.innerHTML = '<button id=i1>1</button><iframe src=http://127.0.0.1:' +
+        location.port + '/inner style=position:absolute;border:0;left:100px;top:50px;width:150px;' +
+        'height:80px></iframe><button id=i2>2</button><p style=height:900px>';
+      addEventListener('mousedown', function () { tell('outer press'); });
+      addEventListener('keydown', function (e) { tell('outer ' + e.key); });
+    } else {
+      document.body.style.margin = '0';
+      document.body.innerHTML = '<input id=x1 style=display:block;width:90px;height:30px;' +
+        'box-sizing:border-box><button id=x2 style=height:30px>x</button><p style=height:300px>';
+      addEventListener('mousedown', function (e) { tell('press ' + e.clientX + ' ' + e.clientY); });
+      addEventListener('mouseout', function (e) { if (!e.relatedTarget) tell('left'); });
+      addEventListener('keydown', function (e) { tell('key ' + e.key + document.hasFocus()); });
+      addEventListener('input', function (e) { tell('value ' + e.target.value); });
+      addEventListener('scroll', function () { tell('scroll ' + scrollY); });
+      requestAnimationFrame(function () { tell('up'); });
+    }";
+
+const AROUND_NESTED: &str = r"
+    document.body.style.margin = '0';
+    document.getElementById('press').style.display = 'none';
+    var last = '', count = 0;
+    window.addEventListener('message', function (e) {
+      if (e.data === 'up') return put('ready', 'yes');
+      last += e.data + ';';
+      put('log', last);
+      if (/^focus/.test(e.data)) put('trail', ++count + ' ' + e.data);
+    });
+    addEventListener('mousedown', function () { postMessage('page press', '*'); });
+    var frame = document.createElement('iframe');
+    frame.src = OTHER + '/frame';
+    frame.style.cssText = 'position:absolute;border:0;left:0;top:100px;width:400px;height:200px';
+    document.body.insertAdjacentHTML('beforeend', '<button id=a>a</button>');
+    document.body.appendChild(frame);
+    document.body.insertAdjacentHTML('beforeend', '<button id=b>b</button>');
+    addEventListener('focusin', function (e) { postMessage('focus ' + e.target.id, '*'); });";
+
+/// Send `events` and wait for what the frames report about them.
+async fn expect_log(browser: &Browser, log: &mut String, events: Vec<WireInputEvent>, more: &str) {
+    for event in events {
+        send(browser, event).await;
+    }
+    log.push_str(more);
+    browser.expect_text(browser.first_tab, "log", log).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_iframe_in_an_iframe_of_another_site_gets_the_mouse_and_the_keys() {
+    let browser = Browser::start(AROUND_NESTED, NESTED).await;
+    browser.expect_text(browser.first_tab, "ready", "yes").await;
+    let button = 0;
+    let click = |x, y| {
+        vec![
+            WireInputEvent::PointerMove { x, y },
+            WireInputEvent::PointerDown { x, y, button },
+            WireInputEvent::PointerUp { x, y, button },
+        ]
+    };
+    let mut log = String::new();
+    // The inner iframe starts at (100, 150) in the page.
+    let pressed = "press 10 15;focus x1;";
+    expect_log(&browser, &mut log, click(110, 165), pressed).await;
+    let key = || WireInputEvent::KeyDown { key: "k".into() };
+    let text = "k".to_owned();
+    let typed = vec![key(), WireInputEvent::TextInput { text }];
+    expect_log(&browser, &mut log, typed, "key ktrue;value k;").await;
+    let wheel = vec![WireInputEvent::Wheel { dx: 0.0, dy: 40.0 }];
+    expect_log(&browser, &mut log, wheel, "scroll 40;").await;
+    // The iframe around it takes the pointer and the keys back, then the page.
+    let outer = click(300, 250);
+    expect_log(&browser, &mut log, outer, "left;outer press;").await;
+    expect_log(&browser, &mut log, vec![key()], "outer k;").await;
+    expect_log(&browser, &mut log, click(600, 400), "page press;").await;
+    browser.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tab_key_goes_through_iframes_inside_each_other() {
+    let browser = Browser::start(AROUND_NESTED, NESTED).await;
+    browser.expect_text(browser.first_tab, "ready", "yes").await;
+    let mut count = 0;
+    for (shift, ids) in [
+        (false, ["a", "i1", "x1", "x2", "i2", "b"]),
+        (true, ["i2", "x2", "x1", "i1", "a", "b"]),
+    ] {
+        let keys = WireModifiers {
+            shift,
+            ..WireModifiers::default()
+        };
+        send(&browser, WireInputEvent::Modifiers(keys)).await;
+        for id in ids {
+            let key = "Tab".to_owned();
+            let sent = send(&browser, WireInputEvent::KeyDown { key }).await;
+            assert!(sent.applied, "{id}");
+            count += 1;
+            let text = format!("{count} focus {id}");
+            browser.expect_text(browser.first_tab, "trail", &text).await;
+        }
+    }
+    browser.stop().await;
+}

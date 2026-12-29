@@ -220,7 +220,10 @@ impl SocketPairAdapter {
         attention: Option<WirePageAttention>,
     ) -> Result<TickFrameOutcome, HostError> {
         self.reap_crashed_oopif_children(frame_id).await;
-        let focused_child = self.focused_child(frame_id).await;
+        let focused_child = match self.oopif_bridge.as_ref() {
+            Some(bridge) => bridge.focused_frame(self, frame_id).await,
+            None => None,
+        };
         let page_attention = match (attention, focused_child) {
             (Some(WirePageAttention::Focused), Some(child)) => {
                 Some(WirePageAttention::FocusInFrame(child))

@@ -58,6 +58,7 @@ impl CoreRenderer {
             fetch_cache: &self.fetch_cache,
             storage: &mut self.local_storage_by_origin,
             fetch_meta: &mut self.pending_fetch_meta,
+            entry: None,
         };
         if !input.send(&target, UserEvent::Focus).focus_moved {
             input.set_focus(Some(&target));

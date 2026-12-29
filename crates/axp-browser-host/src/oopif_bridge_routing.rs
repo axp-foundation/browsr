@@ -4,11 +4,10 @@
 use std::collections::VecDeque;
 
 use axp_browser_ipc::{
-    WireCrossProcessMessage, WireInputEvent, WirePageAttention, WireSubresourceHint,
-    WireSubresourceKind,
+    WireCrossProcessMessage, WirePageAttention, WireSubresourceHint, WireSubresourceKind,
 };
 
-use crate::adapter::{CaptureResult, InputResult};
+use crate::adapter::CaptureResult;
 use crate::error::HostError;
 use crate::process_pool::{ProcessSlotId, SiteInstanceKey, origin_from_url, schemeful_site};
 use crate::socket_adapter::SocketPairAdapter;
@@ -698,62 +697,12 @@ impl OopifProcessPoolBridge {
         redact: bool,
         depth: usize,
     ) -> Result<Option<CaptureResult>, HostError> {
-        let target = {
-            let state = self.state.lock().await;
-            let binding = state.bindings.get(&child_frame_id);
-            let is_shared = binding.is_some_and(|b| b.shared_host_frame_id.is_some());
-            let target = binding.and_then(|_| state.adapter_for_frame(child_frame_id));
-            let Some((adapter, frame_id)) = target else {
-                return Ok(None);
-            };
-            // The process of the page keeps a document of its own site under the id of the iframe.
-            (adapter, if is_shared { child_frame_id } else { frame_id })
+        let Some((adapter, frame_id)) = self.document_of(child_frame_id).await else {
+            return Ok(None);
         };
-        target
-            .0
-            .capture_with_frames(self, target.1, size, redact, depth)
+        adapter
+            .capture_with_frames(self, frame_id, size, redact, depth)
             .await
             .map(Some)
-    }
-
-    /// Return whether the iframe `child_frame_id` is in the document `parent_frame_id`.
-    pub(crate) async fn is_child_of(&self, child_frame_id: u64, parent_frame_id: u64) -> bool {
-        let state = self.state.lock().await;
-        let binding = state.bindings.get(&child_frame_id);
-        binding.is_some_and(|binding| binding.parent_frame_id == parent_frame_id)
-    }
-
-    /// Forward an input event to an OOPIF child frame's dedicated site process.
-    pub async fn send_input_to_child(
-        &self,
-        child_frame_id: u64,
-        event: WireInputEvent,
-    ) -> Result<Option<InputResult>, HostError> {
-        let target = {
-            let state = self.state.lock().await;
-            let Some(binding) = state.bindings.get(&child_frame_id).filter(|b| !b.crashed) else {
-                return Ok(None);
-            };
-            let Some(proc) = state.processes.get(&binding.slot_id) else {
-                return Ok(None);
-            };
-            let fid = if binding.remote_frame_id != 0 {
-                binding.remote_frame_id
-            } else {
-                binding.child_frame_id
-            };
-            (proc.adapter().clone(), fid)
-        };
-        let mut outcome = target.0.send_input_single_process(target.1, event).await?;
-        // The link belongs to the iframe, so the page around it stays.
-        if let Some(request) = outcome.navigation.take() {
-            Box::pin(self.navigate_child(ChildNavigation {
-                child_frame_id,
-                source_frame_id: child_frame_id,
-                request,
-            }))
-            .await;
-        }
-        Ok(Some(outcome))
     }
 }

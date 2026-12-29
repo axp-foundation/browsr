@@ -7,7 +7,9 @@ use axp_browser_ipc::{
 use crate::error::CoreEngineError;
 use crate::js::activation::{Mouse, UserEvent};
 
-use super::child_frames::{ChildElement, ChildStore, Target, child_by_frame, locate, page_slot_at};
+use super::child_frames::{
+    ChildElement, ChildRef, ChildStore, Target, child_by_frame, locate, page_slot_at,
+};
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::renderer::CoreRenderer;
 
@@ -18,6 +20,10 @@ impl CoreRenderer {
         frame_id: u64,
         event: WireInputEvent,
     ) -> Result<RendererToHost, CoreEngineError> {
+        // The page also holds documents of its site whose iframes are in other processes.
+        let page_id = self.page_with_document(frame_id);
+        let entry = (page_id != frame_id).then_some(frame_id);
+        let frame_id = page_id;
         if matches!(
             event,
             WireInputEvent::PointerMove { .. }
@@ -36,6 +42,7 @@ impl CoreRenderer {
         | WireInputEvent::PointerUp { x, y, .. } = event
         {
             frame.last_pointer_xy = Some((x, y));
+            frame.child_input.entry = entry;
         }
         let follows_pointer = matches!(
             event,
@@ -63,6 +70,7 @@ impl CoreRenderer {
             fetch_cache: &self.fetch_cache,
             storage: &mut self.local_storage_by_origin,
             fetch_meta: &mut self.pending_fetch_meta,
+            entry,
         };
         let before = input.frame.mutation_seq;
         input.frame.note_input_device(&event);
@@ -142,9 +150,19 @@ impl InputContext<'_> {
         if let Some(outcome) = self.drag_scroll_bar((x as f32, y as f32)) {
             return outcome;
         }
-        let over_page = page_slot_at(self.frame, x, y)
-            .and_then(|slot| Some((slot, self.frame.dom.get(slot)?.generation)));
-        let inside = over_page.and_then(|_| locate(self.frame, x, y));
+        // The page of this process learns nothing from a pointer in another page.
+        let has_page = self.entry.is_none();
+        let over_page = if has_page {
+            page_slot_at(self.frame, x, y)
+                .and_then(|slot| Some((slot, self.frame.dom.get(slot)?.generation)))
+        } else {
+            self.frame.hovered_slot
+        };
+        let inside = if has_page && over_page.is_none() {
+            None
+        } else {
+            locate(self.frame, x, y)
+        };
         self.show_cursor(inside.as_ref());
         let inside = inside.filter(|target| target.child.is_some());
         let at = (x as f32, y as f32);
@@ -156,7 +174,7 @@ impl InputContext<'_> {
         }
         if let Some((slot, generation)) = over_page {
             // Inside an iframe, only the document of the iframe gets the moves.
-            if changed || inside.is_none() {
+            if has_page && (changed || inside.is_none()) {
                 let event = UserEvent::PointerMove {
                     mouse: self.mouse(at),
                     from: old,
@@ -211,6 +229,9 @@ impl InputContext<'_> {
         let at = (x as f32, y as f32);
         self.leave_scroll_bar();
         self.leave_child(None, at);
+        if self.entry.is_some() {
+            return self.outcome(false);
+        }
         let Some((slot, generation)) = self.frame.hovered_slot.take() else {
             return self.outcome(false);
         };
@@ -370,7 +391,10 @@ impl InputContext<'_> {
     fn blur(&mut self) -> WireInputOutcome {
         // The next press here is no second click.
         self.frame.selecting.forget_press();
-        let Some(old) = self.focused() else {
+        // The focus can already be in another document of this process.
+        let entry_of = |child: &ChildRef| self.frame.frame_tree.entry_of(child.frame_id);
+        let is_here = |old: &ElementRef| old.child.as_ref().and_then(entry_of) == self.entry;
+        let Some(old) = self.focused().filter(is_here) else {
             return self.outcome(false);
         };
         self.send(&old, UserEvent::Blur);

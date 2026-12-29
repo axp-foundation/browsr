@@ -196,6 +196,30 @@ impl EngineFrameTree {
         self.nodes.get(&frame_id).is_some_and(|n| n.remote_process)
     }
 
+    /// Return the document around `frame_id`, or itself, whose iframe is in a page of another
+    /// process. `None` is a document inside the page of this process.
+    pub(super) fn entry_of(&self, frame_id: u64) -> Option<u64> {
+        let page = self.current_doc_frame_id();
+        let mut at = frame_id;
+        // A broken tree with a loop still ends.
+        for _ in 0..=self.nodes.len() {
+            if at == page {
+                return None;
+            }
+            let parent = self.nodes.get(&at)?.parent?;
+            if parent != page
+                && self
+                    .nodes
+                    .get(&parent)
+                    .is_none_or(|node| node.remote_process)
+            {
+                return Some(at);
+            }
+            at = parent;
+        }
+        None
+    }
+
     /// Return whether the document of this process is in an iframe of another process.
     #[must_use]
     pub fn is_embedded(&self) -> bool {
