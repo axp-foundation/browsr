@@ -420,6 +420,7 @@ pub struct LayoutTree {
     child_index: std::sync::OnceLock<ChildIndex>,
     calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
     scroll_end_margins: crate::opentype_cache::FxHashMap<u32, f32>,
+    scroll_overflow_heights: crate::opentype_cache::FxHashMap<u32, f32>,
 }
 
 impl LayoutTree {
@@ -449,7 +450,23 @@ impl LayoutTree {
             child_index: std::sync::OnceLock::new(),
             calc_size_resolved: std::collections::HashMap::new(),
             scroll_end_margins: crate::opentype_cache::FxHashMap::default(),
+            scroll_overflow_heights: crate::opentype_cache::FxHashMap::default(),
         }
+    }
+
+    pub(super) fn with_scroll_overflow_heights(
+        mut self,
+        heights: crate::opentype_cache::FxHashMap<u32, f32>,
+    ) -> Self {
+        self.scroll_overflow_heights = heights;
+        self
+    }
+
+    pub(super) fn scroll_overflow_height(&self, slot: u32) -> f32 {
+        self.scroll_overflow_heights
+            .get(&slot)
+            .copied()
+            .unwrap_or(0.0)
     }
 
     pub(super) fn set_scroll_end_margins(

@@ -380,23 +380,9 @@ pub fn fragment_to_layout_tree(
         pos_children: Vec::new(),
     }];
     let mut tree_inline_frags = std::collections::HashMap::new();
+    let mut scroll_oh = crate::opentype_cache::FxHashMap::default();
     let mut paint_order = 0u32;
-    let mut stack = vec![WalkFrame {
-        placed: root,
-        parent_x: 0.0,
-        parent_y: 0.0,
-        parent_h: viewport.height,
-        parent_slot: None,
-        offset_parent: None,
-        clip: None,
-        layer: HitLayer::Normal,
-        z_index: 0,
-        inert: false,
-        sensitive: false,
-        hidden_by_details: false,
-        sc_id: 0,
-        is_root: true,
-    }];
+    let mut stack = vec![WalkFrame { placed: root, parent_x: 0.0, parent_y: 0.0, parent_h: viewport.height, parent_slot: None, offset_parent: None, clip: None, layer: HitLayer::Normal, z_index: 0, inert: false, sensitive: false, hidden_by_details: false, sc_id: 0, is_root: true }];
     while let Some(frame) = stack.pop() {
         process_walk_frame(
             frame,
@@ -410,12 +396,14 @@ pub fn fragment_to_layout_tree(
             &mut metas,
             &mut contexts,
             &mut tree_inline_frags,
+            &mut scroll_oh,
             &mut stack,
         );
     }
     super::stacking::sort_boxes_by_stacking_order(&mut boxes, &metas, contexts);
     LayoutTree::new(viewport, boxes, dom.slot_capacity())
         .with_inline_fragments(tree_inline_frags)
+        .with_scroll_overflow_heights(scroll_oh)
         .with_used_end_margins(styles)
 }
 
@@ -491,12 +479,18 @@ fn process_walk_frame<'a>(
     metas: &mut Vec<super::stacking::BoxPaintMeta>,
     contexts: &mut Vec<super::stacking::StackingContext>,
     tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
+    scroll_oh: &mut crate::opentype_cache::FxHashMap<u32, f32>,
     stack: &mut Vec<WalkFrame<'a>>,
 ) {
     let placed = frame.placed;
     let Some(node) = tree.get(placed.box_id) else {
         return;
     };
+    if let Some(s) = node.dom_slot
+        && placed.fragment.overflow_height > placed.fragment.height
+    {
+        scroll_oh.insert(s, placed.fragment.overflow_height);
+    }
     let default_style = ComputedStyle::default();
     let node_style = tree.node_style(node, styles, &default_style);
     let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) =

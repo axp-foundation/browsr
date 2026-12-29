@@ -1,10 +1,8 @@
 //! Box-edge resolution, content-size calculation, and margin/float helpers for [`BoxTree`].
 
 use skrifa::FontRef;
-
 use crate::css::{ComputedStyle, Float, Length, Position, StyleMap, eval_calc, eval_calc_size};
 use crate::fonts::FontId;
-
 use super::fc::{ConstraintSpace, FloatSide, Fragment, SizingMode};
 use super::intrinsic_sizing::measure_intrinsic_width;
 use super::memo::LayoutMemo;
@@ -767,7 +765,10 @@ pub(super) fn advance_block_y(
     let (y_pos, top_collapse) = if collapse_first_top && !did_clear {
         pending_margin.push(eff_top);
         if is_empty {
-            pending_margin.push(eff_bottom);
+            pending_margin.push(cedges.margin[0]);
+            pending_margin.push(frag.margin_collapsed_top);
+            pending_margin.push(cedges.margin[2]);
+            pending_margin.push(frag.margin_collapsed_bottom);
         }
         (cleared_y, Some(pending_margin.resolve()))
     } else if did_clear {
@@ -779,8 +780,10 @@ pub(super) fn advance_block_y(
     };
     let closes_top = did_clear || !is_empty;
     if is_empty {
-        pending_margin.push(eff_top);
-        pending_margin.push(eff_bottom);
+        pending_margin.push(cedges.margin[0]);
+        pending_margin.push(frag.margin_collapsed_top);
+        pending_margin.push(cedges.margin[2]);
+        pending_margin.push(frag.margin_collapsed_bottom);
         let next_flow = if did_clear { cleared_y } else { flow_y };
         (y_pos, next_flow, *pending_margin, top_collapse, closes_top)
     } else {
