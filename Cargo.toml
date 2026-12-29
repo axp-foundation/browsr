@@ -91,6 +91,7 @@ zeroize = "1"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 # Workspace crates
+ecmar-wasm = { path = "crates/ecmar-wasm", version = "0.0.0-alpha.1" }
 shapr = { path = "crates/shapr", version = "0.0.0-alpha.1" }
 browsr-app = { path = "crates/browsr-app", version = "0.0.0-alpha.1" }
 browsr-proto = { path = "crates/browsr-proto", version = "0.0.0-alpha.1" }

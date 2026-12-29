@@ -12,11 +12,14 @@ use wasmtime::{
     StoreContextMut, StoreLimits, StoreLimitsBuilder, Val, ValType,
 };
 
-use crate::js::ecmar_rt::{
-    alloc_object, alloc_object_with_proto, arg, define_accessor, define_method,
-    define_stateless_method, dom_exception, get_this_data, js_null, js_num, js_undef,
-    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, range_error, set_prop,
-    throw_dom_exception, type_error,
+use crate::host::{
+    WasmRuntimeHandle, alloc_array_buffer, dom_exception, install_host, make_dom_exception_obj,
+    pin_gc_root, runtime_state, set_runtime_state, throw_dom_exception,
+};
+use crate::rt::{
+    alloc_array, alloc_object, alloc_object_with_proto, arg, define_accessor, define_method,
+    define_stateless_method, define_to_string_tag, get_this_data, js_null, js_num, js_undef,
+    make_rejected_promise, make_resolved_promise, range_error, set_prop, type_error,
 };
 
 use super::errors::install_wasm_error_ctors;
@@ -122,8 +125,9 @@ pub(super) struct WasmStoreState {
     pub(super) host: Option<HostChannel>,
 }
 
+/// Opaque per-realm WebAssembly runtime state managed by [`crate::WasmHost`].
 #[derive(Clone)]
-pub(super) struct WasmRuntimeData {
+pub struct WasmRuntimeData {
     pub(super) allow_jit: bool,
     pub(super) engine: Rc<RefCell<Option<Engine>>>,
     pub(super) store: Rc<RefCell<Option<Store<WasmStoreState>>>>,
@@ -214,7 +218,13 @@ pub(super) fn create_configured_store(engine: &Engine) -> Store<WasmStoreState> 
 ///
 /// Defers `wasmtime::Engine` creation until first `WebAssembly` use so interpreter-only
 /// sandboxed realms (`allow_jit == false`) initialize without allocating executable memory.
-pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> EcmaResult<()> {
+pub fn install_wasm_api(
+    vm: &mut Vm,
+    window: Handle,
+    allow_jit: bool,
+    host: WasmRuntimeHandle,
+) -> EcmaResult<()> {
+    install_host(vm, host);
     let (mem_ctor, memory_proto) = vm.create_constructor(Box::new(wasm_memory_ctor))?;
     let (tbl_ctor, table_proto) = vm.create_constructor(Box::new(wasm_table_ctor))?;
     let (mod_ctor, module_proto) = vm.create_constructor(Box::new(wasm_module_ctor))?;
@@ -227,7 +237,7 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
         (instance_proto, "WebAssembly.Instance"),
         (global_proto, "WebAssembly.Global"),
     ] {
-        crate::js::ecmar_rt::define_to_string_tag(vm, proto, tag)?;
+        define_to_string_tag(vm, proto, tag)?;
     }
 
     for proto in [
@@ -237,7 +247,7 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
         module_proto,
         instance_proto,
     ] {
-        crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+        pin_gc_root(vm, proto);
     }
     let wasm_trampoline = vm.alloc_stateless_method(wasm_func_trampoline)?;
     let fn_ctor = vm
@@ -246,12 +256,12 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
     let fn_proto = vm.get_property(fn_ctor, "prototype")?;
     let pristine_bind = vm.get_property(fn_proto, "bind")?;
     if let Some(h) = wasm_trampoline.as_handle() {
-        crate::js::internal_roots::pin_realm_gc_root(vm, h);
+        pin_gc_root(vm, h);
     }
     if let Some(h) = pristine_bind.as_handle() {
-        crate::js::internal_roots::pin_realm_gc_root(vm, h);
+        pin_gc_root(vm, h);
     }
-    crate::js::internal_roots::set_realm_state(
+    set_runtime_state(
         vm,
         WasmRuntimeData {
             allow_jit,
@@ -284,18 +294,11 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
     set_prop(vm, window, "WebAssembly", wasm_val)?;
 
     install_wasm_error_ctors(vm)?;
-    let _ = vm.eval_source(
-        "WebAssembly.instantiateStreaming = function(source, imports) {\
-            return Promise.resolve(source)\
-                .then(function(r) { return r.arrayBuffer(); })\
-                .then(function(b) { return WebAssembly.instantiate(b, imports); });\
-        };",
-    );
     Ok(())
 }
 
 fn wasm_allowed(vm: &Vm) -> bool {
-    crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).is_some_and(|rt| rt.allow_jit)
+    runtime_state(vm).is_some_and(|rt| rt.allow_jit)
 }
 
 fn reject_wasm_disabled(vm: &mut Vm) -> EcmaResult<JsValue> {
@@ -307,7 +310,7 @@ fn reject_wasm_disabled(vm: &mut Vm) -> EcmaResult<JsValue> {
 ///
 /// Throws a `SecurityError` `DOMException` when `allow_jit` is `false`.
 pub(super) fn ensure_wasm_ready(vm: &mut Vm) -> EcmaResult<Engine> {
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     if !rt.allow_jit {
@@ -341,7 +344,7 @@ pub(super) fn with_store<R>(
     f: impl FnOnce(&mut Store<WasmStoreState>) -> EcmaResult<R>,
 ) -> EcmaResult<R> {
     let _ = ensure_wasm_ready(vm)?;
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let mut slot = rt
@@ -355,7 +358,7 @@ pub(super) fn with_store<R>(
 }
 
 pub(super) fn has_active_host(vm: &Vm) -> bool {
-    crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    runtime_state(vm)
         .and_then(|rt| rt.active_host.try_borrow().ok().map(|g| g.is_some()))
         .unwrap_or(false)
 }
@@ -398,7 +401,7 @@ pub(super) fn with_store_ctx<R: Send + 'static>(
     vm: &Vm,
     f: impl FnOnce(StoreContextMut<'_, WasmStoreState>) -> R + Send + 'static,
 ) -> EcmaResult<R> {
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     with_runtime_store_ctx(&rt, f)
@@ -492,8 +495,7 @@ fn wasm_global_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
 }
 
 pub(super) fn build_global_object(vm: &mut Vm, global: Global) -> EcmaResult<Handle> {
-    let proto =
-        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.global_proto);
+    let proto = runtime_state(vm).map(|r| r.global_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(obj, Box::new(WasmGlobalData { global }))?;
     define_accessor(
@@ -532,8 +534,8 @@ fn wasm_global_set_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
 
 fn compile_module_from_bytes(vm: &mut Vm, bytes: &[u8]) -> EcmaResult<WasmModuleData> {
     let engine = ensure_wasm_ready(vm)?;
-    let module =
-        Module::new(&engine, bytes).map_err(|e| dom_exception("CompileError", &e.to_string()))?;
+    let module = Module::new(&engine, bytes)
+        .map_err(|e| dom_exception(vm, "CompileError", &e.to_string()))?;
     Ok(WasmModuleData {
         module,
         func_export_indices: parse_func_export_indices(bytes),
@@ -542,8 +544,7 @@ fn compile_module_from_bytes(vm: &mut Vm, bytes: &[u8]) -> EcmaResult<WasmModule
 }
 
 fn build_module_object(vm: &mut Vm, data: WasmModuleData) -> EcmaResult<Handle> {
-    let proto =
-        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.module_proto);
+    let proto = runtime_state(vm).map(|r| r.module_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(obj, Box::new(data))?;
     Ok(obj)
@@ -569,10 +570,10 @@ fn wasm_module_custom_sections(
         .collect();
     let mut buffers = Vec::with_capacity(matching.len());
     for data in matching {
-        let buf = crate::js::fetch_response::alloc_array_buffer(vm, data)?;
+        let buf = alloc_array_buffer(vm, data)?;
         buffers.push(JsValue::from_handle(buf));
     }
-    let arr = crate::js::ecmar_rt::alloc_array(vm, buffers)?;
+    let arr = alloc_array(vm, buffers)?;
     Ok(JsValue::from_handle(arr))
 }
 

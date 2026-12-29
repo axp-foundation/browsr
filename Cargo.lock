@@ -927,6 +927,7 @@ dependencies = [
  "browsr-proto",
  "cssparser",
  "ecmar",
+ "ecmar-wasm",
  "encoding_rs",
  "flate2",
  "getrandom 0.3.4",
@@ -945,7 +946,6 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "vello_cpu",
- "wasmtime",
 ]
 
 [[package]]
@@ -2080,6 +2080,14 @@ dependencies = [
  "libc",
  "regexr 0.6.2 (git+https://github.com/ml-rust/regexr?rev=af8e0b1b99042cc07cdfa4b5324ff9ee7eec9b68)",
  "target-lexicon",
+]
+
+[[package]]
+name = "ecmar-wasm"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "ecmar",
+ "wasmtime",
 ]
 
 [[package]]

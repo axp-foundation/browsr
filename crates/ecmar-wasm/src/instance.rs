@@ -12,9 +12,10 @@ use wasmtime::{
     Ref, Table, Val, ValType,
 };
 
-use crate::js::ecmar_rt::{
-    alloc_object, alloc_object_with_proto, arg, dom_exception, js_null, js_num, js_str, js_undef,
-    set_prop, type_error,
+use crate::host::{dom_exception, pin_gc_root, runtime_state};
+use crate::rt::{
+    alloc_object, alloc_object_with_proto, arg, js_null, js_num, js_str, js_undef, set_prop,
+    type_error,
 };
 
 use super::install::{
@@ -81,7 +82,11 @@ fn resolve_import_extern(
                 Extern::Memory(mem)
             } else {
                 let mem = with_store(vm, |s| {
-                    Memory::new(s, mt).map_err(|e| dom_exception("LinkError", &e.to_string()))
+                    Memory::new(s, mt).map_err(|e| type_error(&e.to_string()))
+                })
+                .map_err(|e| match e {
+                    ecmar::EcmaError::TypeError(msg) => dom_exception(vm, "LinkError", &msg),
+                    other => other,
                 })?;
                 Extern::Memory(mem)
             }
@@ -98,7 +103,11 @@ fn resolve_import_extern(
                     } else {
                         Ref::Extern(None)
                     };
-                    Table::new(s, tt, init).map_err(|e| dom_exception("LinkError", &e.to_string()))
+                    Table::new(s, tt, init).map_err(|e| type_error(&e.to_string()))
+                })
+                .map_err(|e| match e {
+                    ecmar::EcmaError::TypeError(msg) => dom_exception(vm, "LinkError", &msg),
+                    other => other,
                 })?;
                 Extern::Table(tbl)
             }
@@ -111,7 +120,11 @@ fn resolve_import_extern(
             } else {
                 let wv = js_to_wasm_val(vm, val, gt.content());
                 let g = with_store(vm, |s| {
-                    Global::new(s, gt, wv).map_err(|e| dom_exception("LinkError", &e.to_string()))
+                    Global::new(s, gt, wv).map_err(|e| type_error(&e.to_string()))
+                })
+                .map_err(|e| match e {
+                    ecmar::EcmaError::TypeError(msg) => dom_exception(vm, "LinkError", &msg),
+                    other => other,
                 })?;
                 Extern::Global(g)
             }
@@ -121,6 +134,7 @@ fn resolve_import_extern(
         }
         ExternType::Tag(_) => {
             return Err(dom_exception(
+                vm,
                 "LinkError",
                 "WebAssembly.Tag imports are unsupported",
             ));
@@ -154,8 +168,11 @@ pub(super) fn instantiate_module(
 
     let instance = with_store(vm, |store| {
         let _ = store.set_fuel(WASM_FUEL_BUDGET);
-        Instance::new(store, module, &externs)
-            .map_err(|e| dom_exception("LinkError", &e.to_string()))
+        Instance::new(store, module, &externs).map_err(|e| type_error(&e.to_string()))
+    })
+    .map_err(|e| match e {
+        ecmar::EcmaError::TypeError(msg) => dom_exception(vm, "LinkError", &msg),
+        other => other,
     })?;
 
     let mut exported_func_data = Vec::new();
@@ -192,8 +209,7 @@ pub(super) fn instantiate_module(
             slot.clone_from(&memories);
         }
     }
-    let proto =
-        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.instance_proto);
+    let proto = runtime_state(vm).map(|r| r.instance_proto);
     let inst_obj = alloc_object_with_proto(vm, proto)?;
     vm.define_property(
         inst_obj,
@@ -206,7 +222,7 @@ pub(super) fn instantiate_module(
 
 pub(super) fn read_wasm_func_from_value(vm: &Vm, val: JsValue) -> Option<Func> {
     let h = val.as_handle()?;
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)?;
+    let rt = runtime_state(vm)?;
     rt.exported_funcs
         .try_borrow()
         .ok()
@@ -358,7 +374,7 @@ pub(super) fn build_wasm_func_object(
     };
     let holder = vm.heap.alloc_object(None)?;
     vm.set_host_data(holder, Box::new(data.clone()))?;
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let fn_val = vm.call_value(
@@ -375,7 +391,7 @@ pub(super) fn build_wasm_func_object(
     let meta_attrs = PropertyAttributes::new(false, false, true);
     vm.define_property(fn_h, "name", name_val, meta_attrs)?;
     vm.define_property(fn_h, "length", js_num(param_count as f64), meta_attrs)?;
-    crate::js::internal_roots::pin_realm_gc_root(vm, fn_h);
+    pin_gc_root(vm, fn_h);
     if let Ok(mut map) = rt.exported_funcs.try_borrow_mut() {
         map.insert(fn_h, data.clone());
     }
@@ -502,7 +518,11 @@ fn invoke_wasm_func(vm: &mut Vm, fd: &WasmFuncData, args: &[JsValue]) -> EcmaRes
         with_store(vm, |store| {
             let _ = store.set_fuel(WASM_FUEL_BUDGET);
             func.call(store, &w_args, &mut w_res)
-                .map_err(|e| dom_exception("RuntimeError", &format!("{e:#}")))
+                .map_err(|e| type_error(&format!("{e:#}")))
+        })
+        .map_err(|e| match e {
+            ecmar::EcmaError::TypeError(msg) => dom_exception(vm, "RuntimeError", &msg),
+            other => other,
         })
     } else {
         invoke_with_callbacks(vm, func, w_args, &mut w_res, &callbacks, &memories)
@@ -597,7 +617,7 @@ fn drive_host_until(
         match msg {
             WorkerMsg::Done => return Ok(Vec::new()),
             WorkerMsg::ReenterDone(res) => {
-                return res.map_err(|msg| dom_exception("RuntimeError", &msg));
+                return res.map_err(|msg| dom_exception(vm, "RuntimeError", &msg));
             }
             WorkerMsg::Call {
                 cb_id,
@@ -630,7 +650,7 @@ fn invoke_reentrant(
     callbacks: &[JsValue],
     memories: &[Handle],
 ) -> EcmaResult<()> {
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     if !send_host_msg(
@@ -659,7 +679,7 @@ fn invoke_with_callbacks(
     memories: &[Handle],
 ) -> EcmaResult<()> {
     let engine = ensure_wasm_ready(vm)?;
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let mut store = rt
@@ -693,12 +713,12 @@ fn invoke_with_callbacks(
                 w_res.copy_from_slice(&out);
                 (
                     Some(st),
-                    r.map_err(|e| dom_exception("RuntimeError", &format!("{e:#}"))),
+                    r.map_err(|e| dom_exception(vm, "RuntimeError", &format!("{e:#}"))),
                 )
             }
             Err(_) => (
                 None,
-                Err(dom_exception("RuntimeError", "wasm worker panicked")),
+                Err(dom_exception(vm, "RuntimeError", "wasm worker panicked")),
             ),
         }
     });
@@ -711,162 +731,4 @@ fn invoke_with_callbacks(
         *slot = Some(restored_store);
     }
     call_res
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::dom::parse_html_chunked;
-    use crate::js::{FetchCacheMap, FrameJsRealm, JsLimits};
-
-    #[test]
-    fn wasm_export_supports_reentrant_call_through_js_import() {
-        let mut dom = parse_html_chunked(r#"<!doctype html><body><div id="out"></div></body>"#);
-        let mut realm = FrameJsRealm::new(1);
-        let cache = FetchCacheMap::default();
-        let script = r#"
-            // (module
-            //   (import "env" "cb" (func $cb (param i32) (result i32)))
-            //   (func (export "entry") (param i32) (result i32)
-            //     local.get 0
-            //     i32.const 0
-            //     i32.gt_s
-            //     if (result i32)
-            //       local.get 0
-            //       i32.const 1
-            //       i32.sub
-            //       call $cb
-            //       i32.const 10
-            //       i32.add
-            //     else
-            //       i32.const 7
-            //     end))
-            var bytes = new Uint8Array([
-                0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,
-                0x01,0x06,0x01,0x60,0x01,0x7f,0x01,0x7f,
-                0x02,0x0a,0x01,0x03,0x65,0x6e,0x76,0x02,0x63,0x62,0x00,0x00,
-                0x03,0x02,0x01,0x00,
-                0x07,0x09,0x01,0x05,0x65,0x6e,0x74,0x72,0x79,0x00,0x01,
-                0x0a,0x19,0x01,0x17,0x00,
-                0x20,0x00,0x41,0x00,0x4a,0x04,0x7f,
-                0x20,0x00,0x41,0x01,0x6b,0x10,0x00,0x41,0x0a,0x6a,
-                0x05,0x41,0x07,0x0b,0x0b
-            ]);
-            var mod = new WebAssembly.Module(bytes);
-            var inst;
-            inst = new WebAssembly.Instance(mod, {
-                env: {
-                    cb: function(x) { return inst.exports.entry(x); }
-                }
-            });
-            document.getElementById('out').textContent = String(inst.exports.entry(2));
-        "#;
-        realm
-            .eval_script(
-                &mut dom,
-                script,
-                JsLimits::default(),
-                Some("https://example.test/"),
-                None,
-                &cache,
-            )
-            .expect("eval reentrant wasm");
-        let out = dom
-            .iter_slots()
-            .find(|s| s.attr("id") == Some("out"))
-            .expect("out div");
-        assert_eq!(dom.text_content(out.slot_index), "27");
-    }
-
-    #[test]
-    fn wasm_exported_function_metadata_bind_isolation_and_table_identity() {
-        let mut dom = parse_html_chunked(r#"<!doctype html><body><div id="out"></div></body>"#);
-        let mut realm = FrameJsRealm::new(1);
-        let cache = FetchCacheMap::default();
-        let script = r#"
-            var W = new Uint8Array([
-                0,0x61,0x73,0x6d,1,0,0,0,
-                1,6,1,0x60,1,0x7f,1,0x7f,
-                3,2,1,0,
-                7,5,1,1,0x66,0,0,
-                0x0a,6,1,4,0,0x20,0,0x0b
-            ]);
-            var results = [];
-            var i = new WebAssembly.Instance(new WebAssembly.Module(W));
-            results.push('call=' + (i.exports.f(5) === 5));
-            results.push('name=' + i.exports.f.name);
-            results.push('length=' + i.exports.f.length);
-            var nd = Object.getOwnPropertyDescriptor(i.exports.f, 'name');
-            var ld = Object.getOwnPropertyDescriptor(i.exports.f, 'length');
-            results.push('nameDesc=' + (nd.writable === false && nd.enumerable === false && nd.configurable === true));
-            results.push('lenDesc=' + (ld.writable === false && ld.enumerable === false && ld.configurable === true));
-            results.push('same=' + (i.exports.f === i.exports.f));
-            var newErr = '';
-            try { new i.exports.f(); } catch (e) { newErr = e.name; }
-            results.push('new=' + newErr);
-            results.push('toString=' + String(i.exports.f));
-
-            var b = Function.prototype.bind;
-            var n = 0;
-            Function.prototype.bind = function() { n++; return b.apply(this, arguments); };
-            try { new WebAssembly.Instance(new WebAssembly.Module(W)); } finally { Function.prototype.bind = b; }
-            results.push('bindPatched=' + n);
-
-            delete Function.prototype.bind;
-            var bindDeletedVal = -1;
-            try { bindDeletedVal = new WebAssembly.Instance(new WebAssembly.Module(W)).exports.f(7); }
-            finally { Object.defineProperty(Function.prototype, 'bind', { value: b, writable: true, configurable: true }); }
-            results.push('bindDeleted=' + bindDeletedVal);
-
-            var tb = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
-            tb.set(0, i.exports.f);
-            results.push('tableSetGet=' + (tb.get(0) === i.exports.f));
-            results.push('tablePrevLen=' + tb.grow(2, i.exports.f));
-            results.push('tableGrow1=' + (tb.get(1) === i.exports.f));
-            results.push('tableGrow2=' + (tb.get(2) === i.exports.f));
-            var badSet = '';
-            try { tb.set(0, function() {}); } catch (e) { badSet = e.name; }
-            results.push('badSet=' + badSet);
-            var badGrow = '';
-            try { tb.grow(1, function() {}); } catch (e) { badGrow = e.name; }
-            results.push('badGrow=' + badGrow);
-
-            document.getElementById('out').textContent = results.join('|');
-        "#;
-        realm
-            .eval_script(
-                &mut dom,
-                script,
-                JsLimits::default(),
-                Some("https://example.test/"),
-                None,
-                &cache,
-            )
-            .expect("eval wasm exported function checks");
-        let out = dom
-            .iter_slots()
-            .find(|s| s.attr("id") == Some("out"))
-            .expect("out div");
-        assert_eq!(
-            dom.text_content(out.slot_index),
-            [
-                "call=true",
-                "name=0",
-                "length=1",
-                "nameDesc=true",
-                "lenDesc=true",
-                "same=true",
-                "new=TypeError",
-                "toString=function 0() { [native code] }",
-                "bindPatched=0",
-                "bindDeleted=7",
-                "tableSetGet=true",
-                "tablePrevLen=1",
-                "tableGrow1=true",
-                "tableGrow2=true",
-                "badSet=TypeError",
-                "badGrow=TypeError",
-            ]
-            .join("|")
-        );
-    }
 }

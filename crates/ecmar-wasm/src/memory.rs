@@ -7,7 +7,7 @@ use ecmar::heap::{BufferReadHook, HeapObject, JsArrayBuffer};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use wasmtime::{AsContext, Memory, MemoryType};
 
-use crate::js::ecmar_rt::{
+use crate::rt::{
     alloc_object_with_proto, arg, define_accessor, define_method, js_num, range_error, type_error,
 };
 
@@ -58,8 +58,7 @@ pub(super) fn wasm_memory_ctor(
 }
 
 pub(super) fn build_memory_object(vm: &mut Vm, memory: Memory) -> EcmaResult<Handle> {
-    let proto =
-        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.memory_proto);
+    let proto = crate::host::runtime_state(vm).map(|r| r.memory_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(
         obj,
@@ -128,7 +127,7 @@ fn make_buffer_read_hook(
 }
 
 pub(super) fn refresh_js_memory_buffer(vm: &mut Vm, mem_obj: Handle) -> EcmaResult<Handle> {
-    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
+    let rt = crate::host::runtime_state(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let (memory, cached, wasm_dirty) = {
@@ -257,14 +256,69 @@ fn wasm_memory_grow(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
 
 #[cfg(test)]
 mod tests {
-    use crate::js::ecmar_rt::alloc_object;
-    use crate::js::wasm::install_wasm_api;
-    use ecmar::Realm;
+    use std::rc::Rc;
+
+    use ecmar::{EcmaError, EcmaResult, Handle, JsValue, Realm, Vm};
+
+    use crate::host::WasmHost;
+    use crate::install::{WasmRuntimeData, install_wasm_api};
+    use crate::rt::alloc_object;
+
+    struct TestHost;
+
+    impl WasmHost for TestHost {
+        fn pin_gc_root(&self, _vm: &mut Vm, _handle: Handle) {}
+
+        fn set_runtime_state(&self, vm: &mut Vm, data: WasmRuntimeData) {
+            vm.set_host_state(data);
+        }
+
+        fn runtime_state<'a>(&self, vm: &'a Vm) -> Option<&'a WasmRuntimeData> {
+            vm.host_state::<WasmRuntimeData>()
+        }
+
+        fn alloc_array_buffer(&self, vm: &mut Vm, bytes: Vec<u8>) -> EcmaResult<Handle> {
+            vm.heap.alloc(ecmar::heap::HeapObject::ArrayBuffer(Box::new(
+                ecmar::heap::JsArrayBuffer {
+                    data: bytes,
+                    max_byte_length: None,
+                    detached: false,
+                    immutable: false,
+                    dirty: false,
+                    on_before_read: None,
+                },
+            )))
+        }
+
+        fn register_error_ctors(&self, _vm: &mut Vm, _ctors: Vec<(&'static str, Handle)>) {}
+
+        fn dom_exception(&self, name: &str, message: &str) -> EcmaError {
+            EcmaError::TypeError(format!("{name}: {message}"))
+        }
+
+        fn make_dom_exception_obj(
+            &self,
+            vm: &mut Vm,
+            name: &str,
+            message: &str,
+        ) -> EcmaResult<JsValue> {
+            let obj = alloc_object(vm)?;
+            let name_v = vm.heap.alloc_string(name)?;
+            let msg_v = vm.heap.alloc_string(message)?;
+            vm.set_property(JsValue::from_handle(obj), "name", name_v)?;
+            vm.set_property(JsValue::from_handle(obj), "message", msg_v)?;
+            Ok(JsValue::from_handle(obj))
+        }
+
+        fn throw_dom_exception(&self, _vm: &mut Vm, name: &str, message: &str) -> EcmaError {
+            EcmaError::TypeError(format!("{name}: {message}"))
+        }
+    }
 
     fn make_realm_with_wasm() -> Realm {
         let mut realm = Realm::new().expect("realm");
         let window = alloc_object(realm.vm_mut()).expect("window");
-        install_wasm_api(realm.vm_mut(), window, true).expect("install wasm");
+        install_wasm_api(realm.vm_mut(), window, true, Rc::new(TestHost)).expect("install wasm");
         realm
     }
 

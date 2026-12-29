@@ -28,8 +28,9 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-offscreen` | `browsr-proto`, `browsr-present`, `browsr-ui`, `browsr-compositor` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-ipc` | `browsr-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
-| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `shapr` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
+| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `shapr`, `ecmar-wasm` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
 | `shapr` | None | Zero `browsr-*` deps; standalone typography, BiDi, line-break, WOFF1/2 decode, and OpenType shaping library |
+| `ecmar-wasm` | None | Zero `browsr-*` deps; standalone ECMAScript WebAssembly API bindings over `ecmar` and `wasmtime` |
 | `browsr-net` | `browsr-proto` | Zero engine, projection, present, or host deps; never parse HTML/CSS/JS/images |
 | `browsr-projection` | `browsr-proto` | Zero JS, paint, Skia, WebRender, net, IPC, sandbox, or host deps |
 | `browsr-present` | `browsr-proto`, `browsr-ipc` | Zero engine, host, or net deps |

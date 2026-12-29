@@ -1,0 +1,23 @@
+[package]
+name = "ecmar-wasm"
+description = "Standalone ECMAScript WebAssembly API bindings over ecmar and wasmtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["ecmascript", "webassembly", "wasm", "wasmtime", "ecmar"]
+categories = ["wasm", "api-bindings"]
+
+[features]
+default = ["wasm"]
+wasm = ["dep:wasmtime"]
+
+[dependencies]
+ecmar = { workspace = true }
+wasmtime = { workspace = true, optional = true }
+
+[lints]
+workspace = true
