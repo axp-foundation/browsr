@@ -22,6 +22,17 @@ pub struct PersistentStoreHandle {
 }
 
 impl PersistentStoreHandle {
+    /// Wrap an existing durable [`BrowserStore`], migrating legacy JSON settings if present.
+    pub fn new_with_migration(
+        durable: Option<Arc<BrowserStore>>,
+        state_dir: Option<&std::path::Path>,
+    ) -> Result<Self, HostError> {
+        let has_durable = durable.is_some();
+        let handle = Self::new(durable)?;
+        crate::commands::settings_migrate::migrate_for_boot(handle.store(), has_durable, state_dir);
+        Ok(handle)
+    }
+
     /// Wrap an existing durable [`BrowserStore`], or open an in-memory fallback.
     pub fn new(durable: Option<Arc<BrowserStore>>) -> Result<Self, HostError> {
         let store = match durable {

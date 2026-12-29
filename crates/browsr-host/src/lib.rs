@@ -110,7 +110,7 @@ pub use commands::{
     PermissionSummary, PresentationMode, ProfileSummary, PromptResolution, PromptResponseResult,
     ReceiptsInspection, SaveAddress, SettingUpdateResult, SettingsSnapshot, SyncPullResult,
     SyncPushResult, SyncStatusSummary, TabCommandResult, TabFlagResult, WindowRecord,
-    find_operation_spec,
+    find_operation_spec, migrate_legacy_settings_if_empty,
 };
 pub use compat_sidecar::{CompatSidecarAdapter, CompatSidecarConfig};
 pub use control::{

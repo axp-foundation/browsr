@@ -168,65 +168,14 @@ pub(crate) fn hydrate_settings(
         return settings;
     };
     for row in rows {
-        match row.key.as_str() {
-            "theme_dark" => {
-                if let Some(dark) = row.value.as_bool() {
-                    settings.theme = if dark {
-                        browsr_proto::ThemePreference::Dark
-                    } else {
-                        browsr_proto::ThemePreference::Light
-                    };
-                }
-            }
-            "home_url" => {
-                if let Some(url) = row.value.as_str() {
-                    url.clone_into(&mut settings.home_url);
-                }
-            }
-            "default_zoom" => {
-                if let Some(zoom) = row.value.as_u64().and_then(|v| u16::try_from(v).ok()) {
-                    settings.default_zoom_percent = zoom;
-                }
-            }
-            "search_suggestions" => {
-                if let Some(v) = row.value.as_bool() {
-                    settings.search_suggestions = v;
-                }
-            }
-            "show_home_button" => {
-                if let Some(v) = row.value.as_bool() {
-                    settings.show_home_button = v;
-                }
-            }
-            "check_for_updates" => {
-                if let Some(v) = row.value.as_bool() {
-                    settings.check_for_updates = v;
-                }
-            }
-            "ask_download_location" => {
-                if let Some(v) = row.value.as_bool() {
-                    settings.ask_download_location = v;
-                }
-            }
-            "onboarding_completed" => {
-                if let Some(v) = row.value.as_bool() {
-                    settings.onboarding_completed = v;
-                }
-            }
-            "max_concurrent_downloads" => {
-                if let Some(max) = row.value.as_u64().and_then(|v| u8::try_from(v).ok()) {
-                    settings.max_concurrent_downloads = max;
-                }
-            }
-            "download_dir" => {
-                if row.value.is_null() {
-                    settings.download_dir = None;
-                } else if let Some(path) = row.value.as_str() {
-                    settings.download_dir = Some(path.to_owned());
-                }
-            }
-            _ => {}
+        if row.key.starts_with("__") {
+            continue;
         }
+        let _ = crate::commands::settings_schema::apply_validated_setting(
+            &mut settings,
+            &row.key,
+            &row.value,
+        );
     }
     settings
 }

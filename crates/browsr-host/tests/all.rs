@@ -17,6 +17,7 @@ mod containment;
 mod fault_injection;
 mod headless_parity;
 mod priority1_domains;
+mod settings_unified;
 mod wave7_domains;
 mod wave8_domains;
 

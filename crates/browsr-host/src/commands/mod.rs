@@ -21,6 +21,8 @@ mod profiles;
 mod registry;
 mod save_address;
 mod settings;
+pub(crate) mod settings_migrate;
+pub(crate) mod settings_schema;
 mod tabs;
 mod tabs_ext;
 mod wake;
@@ -51,6 +53,7 @@ pub use registry::{
 };
 pub use save_address::SaveAddress;
 pub use settings::{SettingUpdateResult, SettingsSnapshot};
+pub use settings_migrate::migrate_legacy_settings_if_empty;
 pub use tabs_ext::{ClosedTabEntry, MAX_CLOSED_TABS, TabFlagResult};
 pub(crate) use wave8::{AI_URI, PROMPTS_URI, SYNC_URI};
 pub use wave8::{

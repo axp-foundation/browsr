@@ -182,9 +182,11 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         )?;
         let subsystems = Arc::new(HostSubsystems::new(&options.default_profile_id)?);
         subsystems.set_enforce_agent_grants(options.enforce_agent_grants);
-        let persistent_store = crate::server::persistent_store::PersistentStoreHandle::new(
-            options.durable_store.clone(),
-        )?;
+        let persistent_store =
+            crate::server::persistent_store::PersistentStoreHandle::new_with_migration(
+                options.durable_store.clone(),
+                options.state_dir.as_deref(),
+            )?;
         let initial_rev = persistent_store.revision();
         let hydrated = crate::server::state_tabs::hydrate_durable_tabs(
             options.durable_store.as_deref(),

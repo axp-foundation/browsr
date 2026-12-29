@@ -138,12 +138,13 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
 
     fn snapshot_settings_value(&self) -> Option<Value> {
         let snap = self.commands().get_settings().ok()?;
-        Some(json!({
-            "settings": snap.settings,
-            "theme_dark": snap.theme_dark,
-            "javascript_enabled": snap.javascript_enabled,
-            "do_not_track": snap.do_not_track,
-        }))
+        Some(crate::commands::settings_schema::settings_payload_value(
+            &snap.settings,
+            snap.theme_dark,
+            snap.javascript_enabled,
+            snap.do_not_track,
+            &snap.extra,
+        ))
     }
 
     fn snapshot_profiles_value(&self) -> Value {

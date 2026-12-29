@@ -58,6 +58,39 @@ impl BrowserStore {
             .collect())
     }
 
+    /// Atomically import `entries` inside one write transaction only when `SETTINGS_TABLE`
+    /// contains zero non-internal keys (keys not starting with `"__"`).
+    ///
+    /// Returns `Ok(true)` if entries were imported, or `Ok(false)` if left unchanged.
+    pub fn import_settings_if_empty(&self, entries: &[StoredSetting]) -> Result<bool, StoreError> {
+        if entries.is_empty() {
+            return Ok(false);
+        }
+        let write_txn = self.db.begin_write()?;
+        let imported = {
+            let mut table = write_txn.open_table(SETTINGS_TABLE)?;
+            let mut has_user_key = false;
+            for entry in table.iter()? {
+                let (k, _) = entry?;
+                if !k.value().starts_with("__") {
+                    has_user_key = true;
+                    break;
+                }
+            }
+            if has_user_key {
+                false
+            } else {
+                for setting in entries {
+                    let payload = serde_json::to_string(setting)?;
+                    table.insert(setting.key.as_str(), payload.as_str())?;
+                }
+                true
+            }
+        };
+        write_txn.commit()?;
+        Ok(imported)
+    }
+
     /// Atomically reset (clear) all stored settings.
     pub fn reset_settings(&self) -> Result<(), StoreError> {
         let write_txn = self.db.begin_write()?;
