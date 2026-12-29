@@ -52,9 +52,28 @@ struct TransitionCache {
 
 thread_local! {
     static IN_FULL_CASCADE: Cell<bool> = const { Cell::new(false) };
+    static PARSER_TRANSITION_CUTOFF: Cell<Option<u32>> = const { Cell::new(None) };
     static READ_ONLY_TRANSITIONS: Cell<bool> = const { Cell::new(false) };
     static TRANSITION_CACHE: RefCell<TransitionCache> = RefCell::new(TransitionCache::default());
     static CURRENT_PARENT_STYLE: RefCell<Option<ComputedStyle>> = const { RefCell::new(None) };
+}
+
+/// RAII guard preventing transition baselines from being seeded for elements
+/// that appear after a currently executing parser-blocking `<script>` slot.
+pub(crate) struct ParserTransitionCutoffGuard(Option<u32>);
+
+impl ParserTransitionCutoffGuard {
+    /// Enter a parser-script cutoff scope; elements with `slot_index > cutoff` skip transition seeding.
+    pub(crate) fn enter(cutoff: Option<u32>) -> Self {
+        let prev = PARSER_TRANSITION_CUTOFF.with(|cell| cell.replace(cutoff));
+        Self(prev)
+    }
+}
+
+impl Drop for ParserTransitionCutoffGuard {
+    fn drop(&mut self) {
+        PARSER_TRANSITION_CUTOFF.with(|cell| cell.set(self.0));
+    }
 }
 
 /// RAII guard preventing transition tracking and `TRANSITION_CACHE` mutations
@@ -498,18 +517,6 @@ fn eval_prop_stops(
 
 /// Track previous computed style per element and interpolate changed properties
 /// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
-#[cfg(test)]
-pub(super) fn apply_css_transitions(
-    dom: &SlabDom,
-    slot: &NodeSlot,
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-) {
-    apply_css_transitions_with_starting(dom, slot, style, flags, None);
-}
-
-/// Track previous computed style per element and interpolate changed properties
-/// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
 ///
 /// When `starting` is provided and the element is newly rendered (`prev` is `None` or had
 /// `display: none`), `starting` is used as the before-change style per CSS Transitions 2.
@@ -544,7 +551,10 @@ fn apply_css_transitions_inner(
     mut flags: InheritedFlags,
     starting: Option<&ComputedStyle>,
 ) {
-    if !slot.is_real_element() {
+    let after_cutoff = PARSER_TRANSITION_CUTOFF
+        .with(Cell::get)
+        .is_some_and(|cutoff| slot.slot_index > cutoff);
+    if !slot.is_real_element() || after_cutoff {
         if pseudo.is_none() {
             set_pending_anim_elapsed_ms(None);
         }
@@ -791,6 +801,15 @@ mod tests {
     use crate::css::transitions::TransitionSpec;
     use crate::css::types::{Color, Length};
     use crate::dom::parse_html_chunked;
+
+    fn apply_css_transitions(
+        dom: &SlabDom,
+        slot: &NodeSlot,
+        style: &mut ComputedStyle,
+        flags: InheritedFlags,
+    ) {
+        apply_css_transitions_with_starting(dom, slot, style, flags, None);
+    }
 
     #[test]
     fn negative_delay_keyframes_interpolate_at_zero_elapsed() {
