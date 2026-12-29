@@ -458,13 +458,13 @@ fn export_gui_proof_ppms() {
 }
 
 #[test]
-fn session_journal_round_trip_and_corrupt_fallback() {
+fn session_journal_snapshot_restores_in_memory_and_refuses_disk_writes() {
     use browsr_shell::SessionJournal;
 
-    let dir_path = std::env::temp_dir().join(format!("axp-ws6-journal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir_path);
-    std::fs::create_dir_all(&dir_path).expect("create temp dir");
-    let journal = SessionJournal::new(dir_path.join("session-journal.json"));
+    let journal_path =
+        std::env::temp_dir().join(format!("browsr-ws6-journal-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&journal_path);
+    let journal = SessionJournal::new(journal_path.clone());
 
     let mut state = ShellState::new("default", Some("https://example.com"));
     state.apply_host_tab_sync(
@@ -478,22 +478,13 @@ fn session_journal_round_trip_and_corrupt_fallback() {
         state.scroll_offsets.insert(tab_id, (12.5, 420.0));
     }
 
-    journal.save_state(&state).expect("save session journal");
+    assert!(journal.save_state(&state).is_err());
+    assert!(!journal.path().exists());
+    assert!(journal.load_resilient().is_none());
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(journal.path())
-            .expect("journal metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600, "session journal must be written with 0o600");
-    }
-
-    let loaded = journal.load_resilient().expect("load valid snapshot");
+    let snapshot = SessionJournal::snapshot_from_state(&state);
     let mut restored = ShellState::new("default", Some("about:blank"));
-    SessionJournal::restore_into_state(&loaded, &mut restored);
+    SessionJournal::restore_into_state(&snapshot, &mut restored);
 
     let ws = restored.active_workspace().expect("active workspace");
     assert_eq!(ws.tabs.len(), 2);
@@ -504,11 +495,6 @@ fn session_journal_round_trip_and_corrupt_fallback() {
         restored.scroll_offsets.get(&active_tid).copied(),
         Some((12.5, 420.0))
     );
-
-    // Corrupt JSON must fail safely and return None.
-    std::fs::write(journal.path(), b"{corrupt json").expect("write corrupt file");
-    assert!(journal.load_resilient().is_none());
-    let _ = std::fs::remove_dir_all(&dir_path);
 }
 
 #[test]

@@ -1,7 +1,6 @@
 //! Hit-testing, state mutation, keyboard editing, and persistence for `browsr://` pages.
 
 use std::path::PathBuf;
-use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use browsr_proto::{
@@ -22,9 +21,7 @@ use super::home_page::build_home_page_styled;
 use super::library_pages::{LIBRARY_ROUTES, build_library_page_styled};
 use super::managers::build_manager_scene;
 use super::onboarding::{ONBOARDING_ROUTES, build_onboarding_scene_styled};
-use super::pending::{
-    InternalActionOutcome, PendingCommand, SettingsWriteRequest, enqueue_settings_write,
-};
+use super::pending::{InternalActionOutcome, PendingCommand};
 use super::settings_pages::build_settings_route_styled;
 use super::settings_specs::SETTINGS_ROUTES;
 use super::sync_settings::{SYNC_SETTINGS_URL, SyncBackendOption};
@@ -348,19 +345,17 @@ pub fn dispatch_internal_action(
     target: InternalHitTarget,
     base_revision: u64,
     command_id: u64,
-    settings_tx: Option<&SyncSender<SettingsWriteRequest>>,
 ) -> InternalActionOutcome {
     let blurred = blur_rule_editor_if_needed(state, &target);
     if let Some(outcome) = dispatch_host_internal_action(state, &target, base_revision, command_id)
     {
         return outcome;
     }
-    let mut persist = false;
     match target {
         InternalHitTarget::StartBrowsing
         | InternalHitTarget::OnboardingSkip
         | InternalHitTarget::OnboardingNext => {
-            persist = apply_onboarding_local(state, target);
+            let _ = apply_onboarding_local(state, target);
         }
         InternalHitTarget::SelectSettingsCategory(cat) => {
             if state.active_settings_category != cat {
@@ -390,12 +385,10 @@ pub fn dispatch_internal_action(
                     pending: None,
                 };
             }
-            persist = true;
         }
         InternalHitTarget::RemoveCustomRule(idx) => {
             if idx < state.settings.content_blocking.custom_rules.len() {
                 state.settings.content_blocking.custom_rules.remove(idx);
-                persist = true;
             } else {
                 return InternalActionOutcome {
                     redraw: blurred,
@@ -439,9 +432,6 @@ pub fn dispatch_internal_action(
         _ => {}
     }
     state.sync_from_settings();
-    if persist && let Some(dir) = state.data_dir.as_deref() {
-        let _ = enqueue_settings_write(dir, &state.settings, settings_tx);
-    }
     InternalActionOutcome {
         redraw: true,
         command: None,
@@ -515,16 +505,15 @@ fn blur_rule_editor_if_needed(state: &mut ShellState, target: &InternalHitTarget
     blurred
 }
 
-/// Apply an [`InternalHitTarget`] action, sync live chrome, and persist settings when `data_dir` is set.
+/// Apply an [`InternalHitTarget`] action and sync live chrome state.
+///
+/// Durable settings persistence is owned solely by `browsr-host`.
 pub fn apply_internal_action(state: &mut ShellState, target: InternalHitTarget) -> bool {
     let blurred = blur_rule_editor_if_needed(state, &target);
-    let Some(persist) = apply_internal_action_inner(state, target) else {
+    let Some(_persist) = apply_internal_action_inner(state, target) else {
         return blurred;
     };
     state.sync_from_settings();
-    if persist && let Some(dir) = state.data_dir.as_deref() {
-        persist_settings_logged(dir, &state.settings);
-    }
     true
 }
 
@@ -630,10 +619,6 @@ fn apply_internal_action_inner(state: &mut ShellState, target: InternalHitTarget
     Some(persist)
 }
 
-fn persist_settings_logged(dir: &std::path::Path, settings: &BrowserSettings) {
-    let _ = enqueue_settings_write(dir, settings, None);
-}
-
 /// Handle keyboard input when an internal-page text input (filter bar or custom rule editor) is focused.
 pub fn handle_internal_key(
     state: &mut ShellState,
@@ -670,11 +655,7 @@ pub fn handle_internal_key(
         return true;
     }
     if is_enter {
-        if commit_custom_rule(state)
-            && let Some(dir) = state.data_dir.as_deref()
-        {
-            persist_settings_logged(dir, &state.settings);
-        }
+        let _ = commit_custom_rule(state);
         return true;
     }
     if is_backspace {
@@ -725,16 +706,18 @@ pub(crate) fn open_or_focus_settings(state: &mut ShellState) {
     }
 }
 
-/// Toggle light/dark theme mode, sync chrome state, and persist when `data_dir` is set.
+/// Emit a host `SettingsUpdate` toggling light/dark theme mode without shadow mutation.
 pub(crate) fn toggle_theme_mode(state: &mut ShellState) {
-    state.settings.theme = match state.settings.theme {
-        ThemePreference::Light => ThemePreference::Dark,
-        ThemePreference::Dark | ThemePreference::System => ThemePreference::Light,
+    let next = match state.settings.theme {
+        ThemePreference::Light => "Dark",
+        ThemePreference::Dark | ThemePreference::System => "Light",
     };
-    state.sync_from_settings();
-    if let Some(dir) = state.data_dir.as_deref() {
-        persist_settings_logged(dir, &state.settings);
-    }
+    state
+        .pending_control_commands
+        .push(browsr_proto::ShellControlCommand::SettingsUpdate {
+            key: "theme".to_owned(),
+            value: next.to_owned(),
+        });
 }
 
 #[cfg(test)]
@@ -809,7 +792,7 @@ mod tests {
             Some(InternalHitTarget::OnboardingNext)
         );
         let next_out =
-            dispatch_internal_action(&mut state, InternalHitTarget::OnboardingNext, 1, 7, None);
+            dispatch_internal_action(&mut state, InternalHitTarget::OnboardingNext, 1, 7);
         assert!(next_out.redraw);
         assert_eq!(state.onboarding.step_index, 1);
         assert_eq!(
@@ -828,7 +811,7 @@ mod tests {
             Some(InternalHitTarget::OnboardingSkip)
         );
         let skip_out =
-            dispatch_internal_action(&mut state, InternalHitTarget::OnboardingSkip, 2, 8, None);
+            dispatch_internal_action(&mut state, InternalHitTarget::OnboardingSkip, 2, 8);
         assert!(skip_out.redraw);
         assert_eq!(
             skip_out.command,
@@ -850,7 +833,7 @@ mod tests {
             Some(10),
         );
         let final_out =
-            dispatch_internal_action(&mut state, InternalHitTarget::OnboardingNext, 3, 9, None);
+            dispatch_internal_action(&mut state, InternalHitTarget::OnboardingNext, 3, 9);
         assert_eq!(
             final_out.command,
             Some(ShellControlCommand::SettingsUpdate {
@@ -920,7 +903,6 @@ mod tests {
             InternalHitTarget::ToggleExtensionEnabled(0),
             12,
             99,
-            None,
         );
         assert!(outcome.redraw);
         assert_eq!(
@@ -1227,8 +1209,7 @@ mod tests {
             hit_test_internal_page(&state, content_area(), fx, fy),
             Some(InternalHitTarget::FocusFilterInput)
         );
-        let out =
-            dispatch_internal_action(&mut state, InternalHitTarget::FocusFilterInput, 1, 1, None);
+        let out = dispatch_internal_action(&mut state, InternalHitTarget::FocusFilterInput, 1, 1);
         assert!(out.redraw);
         assert!(state.internal_page_filter_focused);
         assert!(handle_internal_key(
@@ -1255,13 +1236,8 @@ mod tests {
             url: "https://example.com".to_owned(),
             folder: None,
         });
-        let outcome = dispatch_internal_action(
-            &mut state,
-            InternalHitTarget::RemoveBookmark(0),
-            5,
-            42,
-            None,
-        );
+        let outcome =
+            dispatch_internal_action(&mut state, InternalHitTarget::RemoveBookmark(0), 5, 42);
         assert_eq!(
             outcome.command,
             Some(ShellControlCommand::SettingsUpdate {

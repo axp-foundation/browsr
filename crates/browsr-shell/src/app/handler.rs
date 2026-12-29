@@ -19,15 +19,14 @@ use crate::a11y::{
 };
 use crate::app_events::{
     UserEventOutcome, apply_user_event, compute_viewport_size, drain_async_feedback,
-    flush_sideband_inputs, install_internal_settings_forwarder, wake_event_loop,
+    flush_sideband_inputs, wake_event_loop,
 };
 use crate::app_input::save_page_dialog_request;
 use crate::app_windows::{
     DirtyFlags, FrameCompositeIo, MAX_SECONDARY_WINDOWS, ShellLaunchConfig, TransportState,
     WindowCtx, build_browsr_window_attributes, composite_and_upload_frame,
-    display_refresh_interval, init_window_gpu_surface, persist_shell_settings_async,
-    render_window_frame, resolved_control_endpoint, resolved_sideband_endpoint, sync_window_theme,
-    update_a11y_snapshot,
+    display_refresh_interval, init_window_gpu_surface, render_window_frame,
+    resolved_control_endpoint, resolved_sideband_endpoint, sync_window_theme, update_a11y_snapshot,
 };
 use crate::control::{
     CanceledTargets, ControlCommandOutcome, ControlSender, PendingCommand, PendingCommandTracker,
@@ -42,7 +41,6 @@ use crate::gpu::GpuSharedContext;
 use crate::gpu::sdf::SceneDrawList;
 use crate::interaction::UiInteractionState;
 use crate::model::ShellState;
-use crate::settings_writer::SettingsWriter;
 use crate::shell::layout::ShellLayout;
 use crate::sideband_bridge::{ShellUserEvent, SidebandBridgeHandle};
 use crate::text_input::SystemClipboard;
@@ -71,7 +69,6 @@ pub struct ShellApp {
     pub(super) canceled_targets: Arc<Mutex<CanceledTargets>>,
     pub(super) pending_commands: PendingCommandTracker,
     pub(super) control_outcomes: Arc<Mutex<VecDeque<ControlCommandOutcome>>>,
-    pub(super) settings_writer: Option<SettingsWriter>,
     pub(super) settings_errors: Arc<Mutex<VecDeque<String>>>,
     pub(super) a11y_actions: Arc<Mutex<VecDeque<(WindowId, accesskit::ActionRequest)>>>,
     transport_state: TransportState,
@@ -132,17 +129,6 @@ impl ShellApp {
         let wake_proxy: Arc<Mutex<Option<EventLoopProxy<ShellUserEvent>>>> =
             Arc::new(Mutex::new(None));
         let settings_errors = Arc::new(Mutex::new(VecDeque::new()));
-        let err_sink = Arc::clone(&settings_errors);
-        let err_wake = Arc::clone(&wake_proxy);
-        let settings_writer = SettingsWriter::spawn(Some(Arc::new(move |msg| {
-            err_sink
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push_back(msg);
-            wake_event_loop(&err_wake);
-        })))
-        .ok();
-        install_internal_settings_forwarder(&settings_errors, Arc::clone(&wake_proxy));
 
         Self {
             config,
@@ -162,7 +148,6 @@ impl ShellApp {
             canceled_targets: Arc::new(Mutex::new(CanceledTargets::default())),
             pending_commands: PendingCommandTracker::default(),
             control_outcomes: Arc::new(Mutex::new(VecDeque::new())),
-            settings_writer,
             settings_errors,
             a11y_actions: Arc::new(Mutex::new(VecDeque::new())),
             transport_state: TransportState::Connected,
@@ -584,12 +569,6 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
                 }
                 for ctx in self.windows.values_mut() {
                     ctx.mark_dirty_and_schedule(flags);
-                }
-            }
-            UserEventOutcome::SettingsChangedAndRedraw => {
-                persist_shell_settings_async(&self.state, self.settings_writer.as_ref());
-                for ctx in self.windows.values_mut() {
-                    ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::A11Y));
                 }
             }
             UserEventOutcome::CopyText { text, is_selection } => {

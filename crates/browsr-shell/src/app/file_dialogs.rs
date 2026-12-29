@@ -8,7 +8,7 @@ use browsr_proto::ShellControlCommand;
 use super::handler::ShellApp;
 use crate::app_events::{download_dir, wake_event_loop};
 use crate::app_input::{save_as_dialog_request, save_page_dialog_request};
-use crate::app_windows::{DirtyFlags, WindowCtx, persist_shell_settings_async};
+use crate::app_windows::{DirtyFlags, WindowCtx};
 use crate::file_dialog::{FileDialogRequest, spawn_native_file_dialog, write_saved_page_atomic};
 use crate::interaction::PendingFileDialogKind;
 
@@ -60,9 +60,7 @@ impl ShellApp {
         match kind {
             PendingFileDialogKind::ChangeDownloadDir => {
                 let value = chosen_path.to_string_lossy().into_owned();
-                self.state.settings.download_dir = Some(value.clone());
-                persist_shell_settings_async(&self.state, self.settings_writer.as_ref());
-                // The host decides where files go.
+                // The host owns durable settings and replies with an authoritative snapshot.
                 self.send_control_command(ShellControlCommand::SettingsUpdate {
                     key: "download_dir".to_owned(),
                     value,

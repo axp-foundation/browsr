@@ -1,9 +1,8 @@
-//! Atomic `0o600` crash session restore journal for `ShellState`.
+//! In-memory session snapshot projection for `ShellState`.
+//!
+//! Durable session persistence is owned solely by `browsr-host` (via `browsr-store`).
 
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,10 +10,7 @@ use crate::error::ShellError;
 use crate::model::{ShellState, TabItem, Workspace};
 
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
-const JOURNAL_TEMP_PREFIX: &str = ".session-journal.tmp.";
-const MAX_JOURNAL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SCROLL_OFFSET: f32 = 1_000_000.0;
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Persisted tab entry inside a [`JournalWorkspace`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,7 +56,7 @@ pub struct JournalSnapshot {
     pub workspaces: Vec<JournalWorkspace>,
 }
 
-/// Atomic `0o600` disk-backed session journal with corrupt-file resilience.
+/// In-memory session journal projection handle (durable writes belong to `browsr-host`).
 #[derive(Debug, Clone)]
 pub struct SessionJournal {
     path: PathBuf,
@@ -125,69 +121,24 @@ impl SessionJournal {
         }
     }
 
-    /// Atomically write `snapshot` to disk with `0o600` permissions (Unix).
-    pub fn save_snapshot(&self, snapshot: &JournalSnapshot) -> Result<(), ShellError> {
-        let parent = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        if !check_not_symlink(parent)? {
-            fs::create_dir_all(parent)
-                .map_err(|err| ShellError::InvalidState(format!("create journal dir: {err}")))?;
-        }
-        let _ = check_not_symlink(&self.path)?;
-
-        let payload = serde_json::to_vec_pretty(snapshot).map_err(|err| {
-            ShellError::Serialization(format!("serialize session journal: {err}"))
-        })?;
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!("{JOURNAL_TEMP_PREFIX}{}.{seq}", std::process::id()));
-
-        if let Err(err) = write_temp_secure(&temp_path, &payload) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(err);
-        }
-        if let Err(err) = fs::rename(&temp_path, &self.path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(ShellError::InvalidState(format!(
-                "rename session journal: {err}"
-            )));
-        }
-        Ok(())
+    /// Rejected because durable session persistence is owned solely by `browsr-host`.
+    pub fn save_snapshot(&self, _snapshot: &JournalSnapshot) -> Result<(), ShellError> {
+        Err(ShellError::InvalidState(
+            "session journal disk writes are disabled; browsr-host owns durable session state"
+                .to_owned(),
+        ))
     }
 
-    /// Convenience helper capturing and saving `state` directly.
+    /// Rejected because durable session persistence is owned solely by `browsr-host`.
     pub fn save_state(&self, state: &ShellState) -> Result<(), ShellError> {
         let snapshot = Self::snapshot_from_state(state);
         self.save_snapshot(&snapshot)
     }
 
-    /// Load a [`JournalSnapshot`] from disk, returning `None` if missing,
-    /// unreadable, corrupt JSON, or an unsupported schema version.
+    /// Always returns `None` because durable session reads/writes belong to `browsr-host`.
     #[must_use]
     pub fn load_resilient(&self) -> Option<JournalSnapshot> {
-        match check_not_symlink(&self.path) {
-            Ok(true) => {}
-            _ => return None,
-        }
-        let file = fs::File::open(&self.path).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > MAX_JOURNAL_BYTES {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_JOURNAL_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if (bytes.len() as u64) > MAX_JOURNAL_BYTES {
-            return None;
-        }
-        let snapshot: JournalSnapshot = serde_json::from_slice(&bytes).ok()?;
-        if snapshot.version != JOURNAL_SCHEMA_VERSION || snapshot.workspaces.is_empty() {
-            return None;
-        }
-        Some(snapshot)
+        None
     }
 
     /// Restore `snapshot` into `state`, replacing the active profile's workspaces
@@ -255,40 +206,4 @@ impl SessionJournal {
             profile.active_workspace_id = active_ws_id;
         }
     }
-}
-
-fn check_not_symlink(path: &Path) -> Result<bool, ShellError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(ShellError::InvalidState(format!(
-                    "refusing symlink path for session journal: {}",
-                    path.display()
-                )));
-            }
-            Ok(true)
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(ShellError::InvalidState(format!(
-            "inspect session journal path: {err}"
-        ))),
-    }
-}
-
-fn write_temp_secure(path: &Path, payload: &[u8]) -> Result<(), ShellError> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(path)
-        .map_err(|err| ShellError::InvalidState(format!("open temp session journal: {err}")))?;
-    file.write_all(payload)
-        .map_err(|err| ShellError::InvalidState(format!("write temp session journal: {err}")))?;
-    file.sync_all()
-        .map_err(|err| ShellError::InvalidState(format!("sync temp session journal: {err}")))?;
-    Ok(())
 }

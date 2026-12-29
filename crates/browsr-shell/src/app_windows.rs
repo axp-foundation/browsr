@@ -1,5 +1,5 @@
 //! Per-window [`WindowCtx`], [`DirtyFlags`], hidden-first cross-OS window creation,
-//! display-refresh pacing, IME cursor sync, and off-UI-thread settings persistence helpers.
+//! display-refresh pacing, and IME cursor sync helpers.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -19,7 +19,6 @@ use crate::gpu::sdf::SceneDrawList;
 use crate::gpu::{GpuSharedContext, WindowGpuSurface};
 use crate::interaction::{FrameHitMap, PendingFileDialogKind, UiInteractionState};
 use crate::model::ShellState;
-use crate::settings_writer::SettingsWriter;
 use crate::shell::icons::build_browsr_window_icon;
 use crate::shell::layout::ShellLayout;
 use crate::sideband_bridge::SidebandEndpoint;
@@ -233,7 +232,7 @@ pub struct ShellLaunchConfig {
     pub control_endpoint: Option<ControlEndpoint>,
     /// Optional privileged bearer token for authenticating with the control endpoint.
     pub control_token: Option<String>,
-    /// Optional profile data directory for persisting `settings.json`.
+    /// Optional profile data directory for host-coordinated paths.
     pub data_dir: Option<PathBuf>,
 }
 
@@ -394,18 +393,6 @@ pub(super) fn resolved_control_endpoint(config: &ShellLaunchConfig) -> Option<Co
     #[cfg(not(unix))]
     {
         None
-    }
-}
-
-/// Enqueue `state.settings` to the off-UI-thread [`SettingsWriter`] (zero UI-thread file I/O).
-pub(super) fn persist_shell_settings_async(state: &ShellState, writer: Option<&SettingsWriter>) {
-    let Some(dir) = state.data_dir.as_deref() else {
-        return;
-    };
-    if let Some(w) = writer {
-        let _ = w.write(dir.to_path_buf(), state.settings.clone());
-    } else {
-        let _ = crate::internal_pages::enqueue_settings_write(dir, &state.settings, None);
     }
 }
 

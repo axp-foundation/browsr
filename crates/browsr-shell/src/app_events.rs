@@ -41,8 +41,6 @@ pub(crate) enum UserEventOutcome {
     None,
     /// Content or chrome updated; schedule redraw (and optional a11y update).
     Redraw { a11y_dirty: bool },
-    /// Settings changed (e.g. download folder picked); enqueue off-UI-thread persist and redraw.
-    SettingsChangedAndRedraw,
     /// Renderer cursor changed via `HostEvent::CursorChanged`.
     CursorChanged(CursorKind),
     /// The person copied text in a page, or only selected it. Put it on the system clipboard.
@@ -157,14 +155,9 @@ pub(crate) fn apply_user_event(
             }
             outcome
         }
-        ShellUserEvent::FileDialogResult { request_id, path } => {
+        ShellUserEvent::FileDialogResult { request_id, .. } => {
             if *active_dialog_request == Some(request_id) {
                 *active_dialog_request = None;
-                if let Some(dir) = path {
-                    state.settings.download_dir = Some(dir.to_string_lossy().into_owned());
-                    *chrome_dirty = true;
-                    return UserEventOutcome::SettingsChangedAndRedraw;
-                }
             }
             UserEventOutcome::None
         }
@@ -621,7 +614,7 @@ pub(crate) fn apply_internal_page_click(
     };
     let pick_dir = matches!(target, InternalHitTarget::ChangeDownloadDir);
     let cmd_id = *next_dialog_request_id;
-    let outcome = dispatch_internal_action(state, target, host_revision, cmd_id, None);
+    let outcome = dispatch_internal_action(state, target, host_revision, cmd_id);
     if let Some(pending) = outcome.pending {
         let command_kind = outcome
             .command
@@ -769,33 +762,6 @@ pub(crate) fn drain_async_feedback(
         }
     }
     (dirty, commands)
-}
-
-/// Install the off-UI-thread settings forwarder used by internal pages (`browsr://settings`).
-pub(crate) fn install_internal_settings_forwarder(
-    errors: &Arc<Mutex<VecDeque<String>>>,
-    wake_proxy: Arc<Mutex<Option<EventLoopProxy<ShellUserEvent>>>>,
-) {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<crate::internal_pages::SettingsWriteRequest>(
-        crate::settings_writer::SETTINGS_WRITER_CAPACITY,
-    );
-    crate::internal_pages::install_settings_writer(tx);
-    let err_sink = Arc::clone(errors);
-    let _ = std::thread::Builder::new()
-        .name("axp-shell-internal-settings-fwd".to_owned())
-        .spawn(move || {
-            while let Ok(req) = rx.recv() {
-                if let Err(err) =
-                    crate::settings_writer::write_settings_atomic(&req.data_dir, &req.settings)
-                {
-                    err_sink
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push_back(err);
-                    wake_event_loop(&wake_proxy);
-                }
-            }
-        });
 }
 
 #[cfg(test)]

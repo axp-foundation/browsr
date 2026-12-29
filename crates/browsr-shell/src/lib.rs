@@ -39,7 +39,6 @@ mod popovers;
 mod route_nav;
 mod screenshots;
 mod session_journal;
-mod settings_writer;
 mod shell;
 mod sideband_bridge;
 mod split_layout;
@@ -147,10 +146,6 @@ pub use screenshots::{
     render_shot_scaled, showcase_shots, verify_dual_theme_pair,
 };
 pub use session_journal::{JournalSnapshot, JournalTab, JournalWorkspace, SessionJournal};
-pub use settings_writer::{
-    SETTINGS_WRITER_CAPACITY, SettingsErrorCallback, SettingsWriteRequest, SettingsWriter,
-    write_settings_atomic,
-};
 pub use shell::{
     CachedGlyph, GlyphAtlas, GlyphKey, MAX_GLYPH_ATLAS_ENTRIES, MAX_PENDING_PERMISSIONS_PER_TAB,
     OrloFontRole, PERMISSION_ALLOW_GUARD_MS, PendingPermissionPrompt, PermissionQueue, PixelRect,

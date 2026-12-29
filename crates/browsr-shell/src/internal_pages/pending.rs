@@ -1,11 +1,8 @@
-//! Authoritative pending-command tracking and off-UI-thread settings write requests.
+//! Authoritative pending-command tracking for `browsr://` internal pages.
 
-use std::path::PathBuf;
-use std::sync::mpsc::SyncSender;
-use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use browsr_proto::{BrowserSettings, ShellControlCommand};
+use browsr_proto::ShellControlCommand;
 
 use super::actions::InternalHitTarget;
 
@@ -24,15 +21,6 @@ pub struct PendingCommand {
     pub sent_at: Instant,
 }
 
-/// Asynchronous settings persistence payload queued to the background `SettingsWriter`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsWriteRequest {
-    /// Profile data directory where `settings.json` resides.
-    pub data_dir: PathBuf,
-    /// Full settings snapshot to persist atomically off the UI thread.
-    pub settings: BrowserSettings,
-}
-
 /// Authoritative result of dispatching an internal-page user action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InternalActionOutcome {
@@ -44,37 +32,4 @@ pub struct InternalActionOutcome {
     pub extra_commands: Vec<ShellControlCommand>,
     /// In-flight pending tracker for host-owned commands (zero pre-ack shadow mutation).
     pub pending: Option<PendingCommand>,
-}
-
-static SETTINGS_WRITER_TX: OnceLock<Mutex<Option<SyncSender<SettingsWriteRequest>>>> =
-    OnceLock::new();
-
-/// Install the process-wide off-UI-thread settings-writer channel used by internal pages.
-pub fn install_settings_writer(tx: SyncSender<SettingsWriteRequest>) {
-    let lock = SETTINGS_WRITER_TX.get_or_init(|| Mutex::new(None));
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some(tx);
-    }
-}
-
-/// Queue a non-blocking [`SettingsWriteRequest`] to `explicit_tx` or the installed writer channel.
-pub fn enqueue_settings_write(
-    data_dir: &std::path::Path,
-    settings: &BrowserSettings,
-    explicit_tx: Option<&SyncSender<SettingsWriteRequest>>,
-) -> bool {
-    let req = SettingsWriteRequest {
-        data_dir: data_dir.to_path_buf(),
-        settings: settings.clone(),
-    };
-    if let Some(tx) = explicit_tx {
-        return tx.try_send(req).is_ok();
-    }
-    if let Some(lock) = SETTINGS_WRITER_TX.get()
-        && let Ok(guard) = lock.lock()
-        && let Some(tx) = guard.as_ref()
-    {
-        return tx.try_send(req).is_ok();
-    }
-    false
 }
