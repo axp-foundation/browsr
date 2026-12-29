@@ -9,7 +9,8 @@ use super::color_value::{
 
 const MAX_DEPTH: usize = 8;
 
-pub(super) fn parse_computed_color_depth(
+/// Parse a CSS Color 4 value with explicit font size, optional container size, and recursion cap.
+pub fn parse_computed_color_depth(
     v: &str,
     ctx: ColorParseContext,
     font_size_px: f64,
@@ -140,7 +141,8 @@ fn parse_hwb_lossless(
     })
 }
 
-pub(super) fn has_top_level_comma(s: &str) -> bool {
+/// Return `true` when `s` contains a comma at parenthesis depth `0`.
+pub fn has_top_level_comma(s: &str) -> bool {
     let mut depth = 0usize;
     for b in s.bytes() {
         match b {
@@ -153,14 +155,14 @@ pub(super) fn has_top_level_comma(s: &str) -> bool {
     false
 }
 
-fn split_lossless_color_args(trimmed: &str) -> Option<([&str; 3], Option<&str>, bool)> {
+pub(super) fn split_lossless_color_args(trimmed: &str) -> Option<([&str; 3], Option<&str>, bool)> {
     let (lhs, slash_alpha) = split_slash(trimmed);
     let has_comma = has_top_level_comma(lhs);
     if has_comma {
         if slash_alpha.is_some() {
             return None;
         }
-        let parts = super::values::split_top_level_commas(lhs);
+        let parts = super::color_types::split_top_level_commas(lhs);
         if parts.len() < 3 || parts.len() > 4 {
             return None;
         }
@@ -376,7 +378,7 @@ fn parse_color_mix_lossless(
     container: Option<(f64, f64)>,
     depth: usize,
 ) -> Option<ComputedColor> {
-    let parts = super::values::split_top_level_commas(inner);
+    let parts = super::color_types::split_top_level_commas(inner);
     if parts.len() < 2 || parts.len() > 3 {
         return None;
     }
@@ -535,7 +537,7 @@ fn sanitize_nan(v: f64) -> f64 {
     if v.is_nan() { 0.0 } else { v }
 }
 
-fn normalize_hue(h: f64) -> f64 {
+pub(super) fn normalize_hue(h: f64) -> f64 {
     if !h.is_finite() {
         0.0
     } else {
@@ -575,7 +577,7 @@ fn parse_chan(
         return Some(None);
     }
     if let Some(inner) = strip_fn(t, "calc(") {
-        let v = super::color_value::eval_color_calc(
+        let v = super::color_value_calc::eval_color_calc(
             inner,
             scale,
             font_size_px,
@@ -586,8 +588,14 @@ fn parse_chan(
         return Some(Some(sanitize_nan(v)));
     }
     if is_math_fn(t) {
-        let v =
-            super::color_value::eval_color_calc(t, scale, font_size_px, container, is_hue, &[])?;
+        let v = super::color_value_calc::eval_color_calc(
+            t,
+            scale,
+            font_size_px,
+            container,
+            is_hue,
+            &[],
+        )?;
         return Some(Some(sanitize_nan(v)));
     }
     if is_hue && let Some(deg) = parse_angle_f64(t) {
@@ -619,7 +627,7 @@ fn eval_rel_chan(
         }
     }
     if let Some(inner) = strip_fn(t, "calc(") {
-        let v = super::color_value::eval_color_calc(
+        let v = super::color_value_calc::eval_color_calc(
             inner,
             scale,
             font_size_px,
@@ -630,8 +638,14 @@ fn eval_rel_chan(
         return Some(Some(sanitize_nan(v)));
     }
     if is_math_fn(t) {
-        let v =
-            super::color_value::eval_color_calc(t, scale, font_size_px, container, is_hue, vars)?;
+        let v = super::color_value_calc::eval_color_calc(
+            t,
+            scale,
+            font_size_px,
+            container,
+            is_hue,
+            vars,
+        )?;
         return Some(Some(sanitize_nan(v)));
     }
     parse_chan(t, scale, font_size_px, container, is_hue)
@@ -650,146 +664,5 @@ fn eval_opt_rel_alpha(
             eval_rel_chan(t, vars, 1.0, font_size_px, container, false)?
                 .map(|v| sanitize_nan(v).clamp(0.0, 1.0)),
         ),
-    }
-}
-
-pub(super) fn has_deferred_color_calc(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    if !lower.contains("calc(") {
-        return false;
-    }
-    lower.contains("em")
-        || lower.contains("rem")
-        || lower.contains("ex")
-        || lower.contains("ch")
-        || lower.contains("cap")
-        || lower.contains("ic")
-        || lower.contains("lh")
-        || lower.contains("vw")
-        || lower.contains("vh")
-        || lower.contains("vmin")
-        || lower.contains("vmax")
-        || lower.contains("cqw")
-        || lower.contains("cqh")
-        || lower.contains("cqi")
-        || lower.contains("cqb")
-        || lower.contains("sign(")
-        || lower.contains("abs(")
-}
-
-pub(super) fn format_deferred_hsl(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    let (_, rest) = trimmed.split_once('(')?;
-    let inner = rest.strip_suffix(')')?;
-    let (ch, a_tok, has_comma) = split_lossless_color_args(inner.trim())?;
-    if has_comma
-        && ch
-            .iter()
-            .chain(&a_tok)
-            .any(|t| t.eq_ignore_ascii_case("none"))
-    {
-        return None;
-    }
-    let h = fmt_deferred_hue(ch[0]);
-    let s = fmt_deferred_hsl_comp(ch[1], true);
-    let l = fmt_deferred_hsl_comp(ch[2], false);
-    let alpha = match a_tok {
-        None => String::new(),
-        Some(a) => format!(" / {}", fmt_deferred_alpha(a)),
-    };
-    Some(format!("hsl({h} {s} {l}{alpha})"))
-}
-
-fn fmt_deferred_num(v: f64) -> String {
-    let v = if v.abs() < 1e-12 { 0.0 } else { v };
-    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
-        format!("{}", v.round() as i64)
-    } else {
-        format!("{v:.6}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    }
-}
-
-fn fmt_deferred_hue(tok: &str) -> String {
-    let t = tok.trim();
-    if t.eq_ignore_ascii_case("none") {
-        return "none".to_owned();
-    }
-    if t.to_ascii_lowercase().contains("calc(") {
-        return reorder_sign_mul(t);
-    }
-    parse_angle_f64(t).map_or_else(|| t.to_owned(), |d| fmt_deferred_num(normalize_hue(d)))
-}
-
-fn reorder_sign_mul(src: &str) -> String {
-    let Some(pos) = src.to_ascii_lowercase().find("(sign(") else {
-        return src.to_owned();
-    };
-    let sign_start = pos + 1;
-    let Some(sign_close) = find_matching_paren_at(src, sign_start + 5) else {
-        return src.to_owned();
-    };
-    let after = &src[sign_close + 1..];
-    let Some(after_star) = after.trim_start().strip_prefix('*') else {
-        return src.to_owned();
-    };
-    let rhs_start = sign_close + 1 + after.len() - after_star.trim_start().len();
-    let Some(outer_close) = find_matching_paren_at(src, sign_start) else {
-        return src.to_owned();
-    };
-    if outer_close <= rhs_start {
-        return src.to_owned();
-    }
-    format!(
-        "{}({} * {}){}",
-        &src[..pos],
-        src[rhs_start..outer_close].trim(),
-        &src[sign_start..=sign_close],
-        &src[outer_close + 1..]
-    )
-}
-
-fn find_matching_paren_at(src: &str, open_end: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (rel, ch) in src.get(open_end..)?.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth == 0 => return Some(open_end + rel),
-            ')' => depth -= 1,
-            _ => {}
-        }
-    }
-    None
-}
-
-fn fmt_deferred_hsl_comp(tok: &str, clamp_neg_to_zero: bool) -> String {
-    let t = tok.trim();
-    if t.eq_ignore_ascii_case("none") {
-        return "none".to_owned();
-    }
-    if t.to_ascii_lowercase().contains("calc(") {
-        return reorder_sign_mul(t);
-    }
-    let raw = t.strip_suffix('%').map_or(t, str::trim);
-    match raw.parse::<f64>() {
-        Ok(n) if n.is_finite() => fmt_deferred_num(if clamp_neg_to_zero { n.max(0.0) } else { n }),
-        _ => t.to_owned(),
-    }
-}
-
-fn fmt_deferred_alpha(tok: &str) -> String {
-    let t = tok.trim();
-    if t.eq_ignore_ascii_case("none") {
-        return "none".to_owned();
-    }
-    if t.to_ascii_lowercase().contains("calc(") {
-        return reorder_sign_mul(t);
-    }
-    let (num, div) = t.strip_suffix('%').map_or((t, 1.0), |p| (p.trim(), 100.0));
-    match num.parse::<f64>() {
-        Ok(n) if n.is_finite() => fmt_deferred_num((n / div).clamp(0.0, 1.0)),
-        _ => t.to_owned(),
     }
 }

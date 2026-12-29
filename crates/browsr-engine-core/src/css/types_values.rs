@@ -456,15 +456,4 @@ pub struct GridTracks {
     pub row_template: Option<super::grid_lines::GridTrackTemplate>,
 }
 
-/// Straight RGBA8 color.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Color {
-    /// Red channel (`0..=255`).
-    pub r: u8,
-    /// Green channel (`0..=255`).
-    pub g: u8,
-    /// Blue channel (`0..=255`).
-    pub b: u8,
-    /// Alpha channel (`0..=255`).
-    pub a: u8,
-}
+pub use stylr::Color;

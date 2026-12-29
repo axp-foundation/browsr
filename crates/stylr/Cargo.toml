@@ -1,0 +1,17 @@
+[package]
+name = "stylr"
+description = "Standalone pure CSS syntax, color spaces, math/calc, and value primitives library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["css", "color", "oklch", "calc", "styling"]
+categories = ["parsing", "web-programming"]
+
+[dependencies]
+
+[lints]
+workspace = true

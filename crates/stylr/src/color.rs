@@ -1,6 +1,6 @@
 //! CSS color value parsing (`#hex`, `rgb`/`rgba`, `hsl`/`hsla`, `color()`, `color-mix()`, and named colors).
 
-use super::types::Color;
+use super::color_types::Color;
 
 const MAX_COLOR_MIX_DEPTH: usize = 8;
 
@@ -10,7 +10,7 @@ const MAX_COLOR_MIX_DEPTH: usize = 8;
 /// Supports 3/4/6/8-digit hex, legacy comma-separated and CSS Color 4 space/slash-separated
 /// `rgb()`/`rgba()` and `hsl()`/`hsla()`, `color(srgb|srgb-linear|display-p3 ...)`,
 /// `color-mix(in srgb|srgb-linear, ...)`, and standard named colors.
-pub(crate) fn parse_color_with_current(value: &str, current: Option<Color>) -> Option<Color> {
+pub fn parse_color_with_current(value: &str, current: Option<Color>) -> Option<Color> {
     parse_color_with_depth(value, current, 0)
 }
 
@@ -39,7 +39,7 @@ fn parse_color_with_depth(value: &str, current: Option<Color>, depth: usize) -> 
 }
 
 /// Parse only base CSS color forms (no extended Color 4/5 dispatch) to prevent recursion cycles.
-pub(super) fn parse_color_base(value: &str, current: Option<Color>) -> Option<Color> {
+pub fn parse_color_base(value: &str, current: Option<Color>) -> Option<Color> {
     parse_color_base_with_depth(value.trim(), current, 0)
 }
 
@@ -595,7 +595,7 @@ const SYSTEM_COLORS_DARK: &[(&str, [u8; 3])] = &[
 ];
 
 /// Resolve a CSS Color 4 system color keyword using `is_dark` for `color-scheme`.
-pub(super) fn parse_system_color(name: &str, is_dark: bool) -> Option<Color> {
+pub fn parse_system_color(name: &str, is_dark: bool) -> Option<Color> {
     let trimmed = name.trim();
     if trimmed.len() > 24 || !trimmed.is_ascii() {
         return None;
@@ -616,7 +616,7 @@ pub(super) fn parse_system_color(name: &str, is_dark: bool) -> Option<Color> {
 }
 
 /// Return `true` when `name` matches a CSS Color 4 system color keyword (ASCII case-insensitive).
-pub(crate) fn is_system_color(name: &str) -> bool {
+pub fn is_system_color(name: &str) -> bool {
     let trimmed = name.trim();
     let bytes = trimmed.as_bytes();
     let Some(&first) = bytes.first() else {
@@ -660,7 +660,7 @@ fn is_relative_color_syntax(value: &str) -> bool {
 }
 
 /// Canonicalize a CSS color value for inline `style` serialization.
-pub(crate) fn canonicalize_inline_color(value: &str) -> Option<String> {
+pub fn canonicalize_inline_color(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if is_system_color(trimmed)
         || parse_named_color(trimmed).is_some()
@@ -674,9 +674,9 @@ pub(crate) fn canonicalize_inline_color(value: &str) -> Option<String> {
     let lower = trimmed.to_ascii_lowercase();
     if (lower.starts_with("hsl(") || lower.starts_with("hsla("))
         && lower.ends_with(')')
-        && super::color_value_parse::has_deferred_color_calc(trimmed)
+        && super::color_value_deferred::has_deferred_color_calc(trimmed)
     {
-        return super::color_value_parse::format_deferred_hsl(trimmed);
+        return super::color_value_deferred::format_deferred_hsl(trimmed);
     }
     let ctx = super::color_spaces::ColorParseContext {
         current_color: None,
@@ -954,41 +954,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_var_inside_color_mix_in_cascade() {
-        let html = r#"<!doctype html><html><head><style>
-            :root { --mui-palette-custom-primary: color(display-p3 0.197 0.197 0.197); }
-            #btn {
-                color: color-mix(in srgb, var(--mui-palette-custom-primary) 70%, transparent);
-                background-color: var(--mui-palette-custom-primary);
-            }
-        </style></head><body><div id="btn">Sign In</div></body></html>"#;
-        let dom = crate::dom::parse_html_chunked(html);
-        let styles = crate::css::compute_styles(&dom);
-        let btn_slot = (0..dom.len() as u32)
-            .find(|&idx| dom.get(idx).and_then(|s| s.attr("id")) == Some("btn"))
-            .expect("btn slot");
-        let style = styles.get(&btn_slot).expect("btn style");
-        assert_eq!(
-            style.background,
-            Some(Color {
-                r: 50,
-                g: 50,
-                b: 50,
-                a: 255,
-            })
-        );
-        assert_eq!(
-            style.color,
-            Some(Color {
-                r: 50,
-                g: 50,
-                b: 50,
-                a: 179,
-            })
-        );
-    }
-
-    #[test]
     fn parses_color_mix_with_ascii_whitespace_after_in() {
         assert_eq!(
             parse_color("color-mix(in\tsrgb, red 50%, blue)"),
@@ -1027,28 +992,6 @@ mod tests {
         assert_eq!(
             parse_color("color-mix(in srgb, currentColor 50%, red)"),
             None
-        );
-
-        let html = r#"<!doctype html><html><head><style>
-            #chip {
-                color: #0000ff;
-                background-color: color-mix(in srgb, currentColor 50%, #ff0000);
-            }
-        </style></head><body><div id="chip">Tag</div></body></html>"#;
-        let dom = crate::dom::parse_html_chunked(html);
-        let styles = crate::css::compute_styles(&dom);
-        let chip_slot = (0..dom.len() as u32)
-            .find(|&idx| dom.get(idx).and_then(|s| s.attr("id")) == Some("chip"))
-            .expect("chip slot");
-        let style = styles.get(&chip_slot).expect("chip style");
-        assert_eq!(
-            style.background,
-            Some(Color {
-                r: 128,
-                g: 0,
-                b: 128,
-                a: 255,
-            })
         );
     }
 }

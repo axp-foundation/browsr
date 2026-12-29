@@ -46,7 +46,8 @@ fn combine_add_dim(a: CalcDim, b: CalcDim, is_hue: bool) -> Option<CalcDim> {
     }
 }
 
-pub(super) fn eval_color_calc(
+/// Evaluate a CSS Color 4/5 math expression inside a color function argument.
+pub fn eval_color_calc(
     expr: &str,
     scale: f64,
     font_size_px: f64,
@@ -71,7 +72,7 @@ fn eval_calc_clamp(
     is_hue: bool,
     vars: &[(&str, Option<f64>)],
 ) -> Option<(f64, CalcDim)> {
-    let parts = super::values::split_top_level_commas(inner);
+    let parts = super::color_types::split_top_level_commas(inner);
     if parts.len() != 3 {
         return None;
     }
@@ -112,7 +113,7 @@ fn eval_calc_variadic(
     vars: &[(&str, Option<f64>)],
     fold: fn(f64, f64) -> f64,
 ) -> Option<(f64, CalcDim)> {
-    let mut iter = super::values::split_top_level_commas(inner)
+    let mut iter = super::color_types::split_top_level_commas(inner)
         .into_iter()
         .map(|p| eval_color_calc_dim(p, scale, font_size_px, container, is_hue, vars));
     let (mut acc, mut dim) = iter.next()??;

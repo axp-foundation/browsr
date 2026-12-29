@@ -22,7 +22,8 @@ const SRGB_LIN_TO_XYZ65: [[f64; 3]; 3] = [
     [0.212_639_005_87, 0.715_168_678_77, 0.072_192_315_36],
     [0.019_330_818_72, 0.119_194_779_79, 0.950_532_152_25],
 ];
-pub(super) const XYZ65_TO_SRGB_LIN: [[f64; 3]; 3] = [
+/// Conversion matrix from CIE XYZ D65 to linear-light sRGB.
+pub const XYZ65_TO_SRGB_LIN: [[f64; 3]; 3] = [
     [3.240_969_941_90, -1.537_383_177_57, -0.498_610_760_29],
     [-0.969_243_636_28, 1.875_967_501_51, 0.041_555_057_41],
     [0.055_630_079_70, -0.203_976_958_89, 1.056_971_514_24],
@@ -53,7 +54,8 @@ const REC2020_LIN_TO_XYZ65: [[f64; 3]; 3] = [
     [0.0, 0.028_072_693_05, 1.060_985_057_71],
 ];
 
-pub(super) fn convert_with_powerless(
+/// Convert `c` into `target` color space while carrying forward powerless components.
+pub fn convert_with_powerless(
     c: ComputedColor,
     target: ColorSpace,
 ) -> ([Option<f64>; 3], [bool; 3]) {
@@ -136,7 +138,8 @@ pub(super) fn convert_with_powerless(
     }
 }
 
-pub(super) fn to_xyz65(space: ColorSpace, v: [f64; 3]) -> [f64; 3] {
+/// Convert coordinates `v` from `space` into CIE XYZ D65.
+pub fn to_xyz65(space: ColorSpace, v: [f64; 3]) -> [f64; 3] {
     match space {
         ColorSpace::Srgb => mul3(&SRGB_LIN_TO_XYZ65, v.map(srgb_to_lin)),
         ColorSpace::SrgbLinear => mul3(&SRGB_LIN_TO_XYZ65, v),
@@ -174,7 +177,8 @@ pub(super) fn to_xyz65(space: ColorSpace, v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-pub(super) fn from_xyz65(space: ColorSpace, xyz65: [f64; 3]) -> [f64; 3] {
+/// Convert CIE XYZ D65 coordinates into `space`.
+pub fn from_xyz65(space: ColorSpace, xyz65: [f64; 3]) -> [f64; 3] {
     match space {
         ColorSpace::Srgb => mul3(&XYZ65_TO_SRGB_LIN, xyz65).map(lin_to_srgb),
         ColorSpace::SrgbLinear => mul3(&XYZ65_TO_SRGB_LIN, xyz65),
@@ -186,7 +190,8 @@ pub(super) fn from_xyz65(space: ColorSpace, xyz65: [f64; 3]) -> [f64; 3] {
     }
 }
 
-pub(super) fn srgb_to_lin(c: f64) -> f64 {
+/// Decode a gamma-encoded sRGB channel into linear-light sRGB.
+pub fn srgb_to_lin(c: f64) -> f64 {
     let a = c.abs();
     if a <= 0.04045 {
         c / 12.92
@@ -195,7 +200,8 @@ pub(super) fn srgb_to_lin(c: f64) -> f64 {
     }
 }
 
-pub(super) fn lin_to_srgb(c: f64) -> f64 {
+/// Encode a linear-light sRGB channel into gamma-encoded sRGB.
+pub fn lin_to_srgb(c: f64) -> f64 {
     let a = c.abs();
     if a <= 0.003_130_8 {
         12.92 * c
@@ -284,7 +290,8 @@ fn xyz65_to_oklab(xyz65: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-pub(super) fn hsl_to_srgb(h: f64, s: f64, l: f64) -> [f64; 3] {
+/// Convert cylindrical HSL (`h` in degrees, `s`/`l` in `0.0..=1.0`) to sRGB.
+pub fn hsl_to_srgb(h: f64, s: f64, l: f64) -> [f64; 3] {
     let a = s * l.min(1.0 - l);
     [0.0, 8.0, 4.0].map(|n| {
         let k = (n + h / 30.0).rem_euclid(12.0);
@@ -313,7 +320,8 @@ fn srgb_to_hsl(r: f64, g: f64, b: f64) -> (Option<f64>, f64, f64) {
     (Some((h * 60.0).rem_euclid(360.0)), s, l)
 }
 
-pub(super) fn hwb_to_srgb(h: f64, w: f64, b: f64) -> [f64; 3] {
+/// Convert cylindrical HWB (`h` in degrees, `w`/`b` in `0.0..=1.0`) to sRGB.
+pub fn hwb_to_srgb(h: f64, w: f64, b: f64) -> [f64; 3] {
     if w + b >= 1.0 {
         [w / (w + b); 3]
     } else {
@@ -321,11 +329,13 @@ pub(super) fn hwb_to_srgb(h: f64, w: f64, b: f64) -> [f64; 3] {
     }
 }
 
-pub(super) fn mul3(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+/// Multiply a `3x3` matrix by a 3-element vector.
+pub fn mul3(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
 }
 
-pub(super) fn interp_hue(h1: f64, h2: f64, w1: f64, w2: f64, method: HueInterpolation) -> f64 {
+/// Interpolate two hue angles in degrees using the specified CSS Color 4 hue method.
+pub fn interp_hue(h1: f64, h2: f64, w1: f64, w2: f64, method: HueInterpolation) -> f64 {
     let (mut a, mut b) = (h1.rem_euclid(360.0), h2.rem_euclid(360.0));
     let d = b - a;
     match method {
@@ -354,7 +364,8 @@ pub fn srgb_to_oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
     ]
 }
 
-pub(super) fn oklab_to_srgb(l_in: f64, a_ch: f64, b_ch: f64) -> [f64; 3] {
+/// Convert OKLab coordinates into gamma-encoded sRGB channels.
+pub fn oklab_to_srgb(l_in: f64, a_ch: f64, b_ch: f64) -> [f64; 3] {
     let l = (l_in + 0.396_337_777_4 * a_ch + 0.215_803_757_3 * b_ch).powi(3);
     let m = (l_in - 0.105_561_345_8 * a_ch - 0.063_854_172_8 * b_ch).powi(3);
     let s = (l_in - 0.089_484_177_5 * a_ch - 1.291_485_548_0 * b_ch).powi(3);

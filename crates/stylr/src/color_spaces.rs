@@ -1,7 +1,7 @@
 //! CSS Color 4/5 color spaces, `light-dark()`, relative colors, and extended `color-mix()`.
 
 use super::color::parse_color_base;
-use super::types::Color;
+use super::color_types::Color;
 
 const MAX_DEPTH: usize = 8;
 const LAB_K: f64 = 24_389.0 / 27.0;
@@ -131,7 +131,8 @@ fn lin_to_srgb(c: f64) -> f64 {
         c.signum() * (1.055 * a.powf(1.0 / 2.4) - 0.055)
     }
 }
-pub(super) fn to_u8(rgb: [f64; 3], a: f64) -> [u8; 4] {
+/// Clamp linear/gamma sRGB channels and alpha in `0.0..=1.0` to rounded `u8` RGBA bytes.
+pub fn to_u8(rgb: [f64; 3], a: f64) -> [u8; 4] {
     let u = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     [u(rgb[0]), u(rgb[1]), u(rgb[2]), u(a)]
 }
