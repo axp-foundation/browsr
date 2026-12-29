@@ -782,9 +782,7 @@ pub(super) fn advance_block_y(
     };
     let closes_top = did_clear || !is_empty;
     if is_empty {
-        for m in [cedges.margin[0], frag.margin_collapsed_top, cedges.margin[2], frag.margin_collapsed_bottom] {
-            pending_margin.push(m);
-        }
+        for m in [cedges.margin[0], frag.margin_collapsed_top, cedges.margin[2], frag.margin_collapsed_bottom] { pending_margin.push(m); }
         let next_flow = if did_clear { cleared_y } else { flow_y };
         (y_pos, next_flow, *pending_margin, top_collapse, closes_top)
     } else {
