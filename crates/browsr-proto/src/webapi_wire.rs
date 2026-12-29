@@ -15,6 +15,9 @@ pub const MAX_IDB_OPS_PER_REPLY: usize = 128;
 /// Maximum decoded pixel payload size in bytes for a single media frame.
 pub const MAX_MEDIA_PICTURE_BYTES: usize = 1920 * 1088 * 4;
 
+/// Most bytes of a page file in one message.
+pub const MAX_PAGE_FILE_PART_BYTES: usize = 4 * 1024 * 1024;
+
 const WINDOW_ID_MASK: u64 = 0b11 << 62;
 const WINDOW_ID_MARK: u64 = 0b01 << 62;
 
@@ -334,4 +337,61 @@ pub enum WireWindowMessage {
         /// `true` once the window is closed or can no longer be reached.
         closed: bool,
     },
+}
+
+/// Window that opened a tab, as the page of that tab sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireOpener {
+    /// Identifier that the page uses for its opener.
+    pub window_id: u64,
+    /// Address of the opener. `None` when it has another origin.
+    pub url: Option<String>,
+}
+
+/// How a tab came to be, for the first script of its document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireWindowContext {
+    /// `window.opener` of the page.
+    pub opener: Option<WireOpener>,
+    /// `window.name` of a tab that a page opened.
+    pub name: String,
+    /// `true` when a page opened this tab, so its own script can close it.
+    pub opened_by_page: bool,
+    /// Place of the document in the session history.
+    pub history: WireHistoryContext,
+    /// What the user sees of the page when its first script runs.
+    pub attention: WirePageAttention,
+}
+
+/// Page whose bytes are not plain UTF-8. Its own process decodes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireUndecodedPage {
+    /// Body of the response.
+    pub bytes: Vec<u8>,
+    /// Value of the `Content-Type` response header.
+    pub content_type: String,
+}
+
+/// How a document was requested, for its first script.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireDocumentSource {
+    /// `Referer` value of the request, which `document.referrer` returns. Empty when none was sent.
+    pub referrer: String,
+    /// `Referrer-Policy` header of the response. Empty when the response has none.
+    pub referrer_policy: String,
+    /// Opener and name of the tab.
+    pub window: WireWindowContext,
+    /// The page, when the host did not decode it.
+    pub undecoded: Option<WireUndecodedPage>,
+}
+
+/// Part of a file that a page made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePageFilePart {
+    /// Size of the whole file in bytes.
+    pub total: u64,
+    /// Media type of the file, or an empty string.
+    pub content_type: String,
+    /// Bytes from the offset on, up to [`MAX_PAGE_FILE_PART_BYTES`]. Empty at the end of the file.
+    pub bytes: Vec<u8>,
 }

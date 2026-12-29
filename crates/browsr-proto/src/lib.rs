@@ -325,10 +325,11 @@ pub use svg::{
 };
 pub use webapi_wire::{
     MAX_COPIED_TEXT_BYTES, MAX_IDB_OPS_PER_REPLY, MAX_MEDIA_PICTURE_BYTES,
-    MAX_REALTIME_COMMANDS_PER_TICK, WireCredentialsMode, WireDialogEvent, WireDialogKind,
-    WireFormPost, WireGeolocationResult, WireHistoryContext, WireHistoryEntry, WireHistoryStep,
-    WireModifiers, WireNavigation, WirePageAttention, WireReferrer, WireWindowMessage,
-    is_window_id, window_id,
+    MAX_PAGE_FILE_PART_BYTES, MAX_REALTIME_COMMANDS_PER_TICK, WireCredentialsMode, WireDialogEvent,
+    WireDialogKind, WireDocumentSource, WireFormPost, WireGeolocationResult, WireHistoryContext,
+    WireHistoryEntry, WireHistoryStep, WireModifiers, WireNavigation, WireOpener,
+    WirePageAttention, WirePageFilePart, WireReferrer, WireUndecodedPage, WireWindowContext,
+    WireWindowMessage, is_window_id, window_id,
 };
 pub use webapi_wire_media::{
     WireIdbDbSeed, WireIdbOp, WireMediaInfo, WireMediaPicture, WireMediaSource,
