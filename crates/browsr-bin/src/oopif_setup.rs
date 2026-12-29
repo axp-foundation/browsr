@@ -1,18 +1,20 @@
 //! Shared helper to construct a host-owned [`OopifProcessPoolBridge`] for CLI commands.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::path::PathBuf;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Duration;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use browsr_host::{ChildRendererConfig, OopifProcessPoolBridge};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use browsr_net::{CookieJar, PartitionedStorage};
+#[cfg(any(unix, windows))]
+use browsr_sandbox::IsolationPolicy;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const DEFAULT_OOPIF_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Resolve the executable path used to spawn `renderer-child` site processes.
@@ -20,7 +22,7 @@ const DEFAULT_OOPIF_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Uses `CARGO_BIN_EXE_browsr` under `cargo test`, falls back to the sibling
 /// `browsr` binary when `current_exe()` is a test harness under `deps/`, and
 /// otherwise returns `current_exe()` directly regardless of the binary's filename.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn resolve_renderer_child_binary() -> PathBuf {
     resolve_renderer_child_binary_from(
         std::env::var_os("CARGO_BIN_EXE_browsr").map(PathBuf::from),
@@ -28,7 +30,7 @@ pub(crate) fn resolve_renderer_child_binary() -> PathBuf {
     )
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn resolve_renderer_child_binary_from(
     env_bin: Option<PathBuf>,
     current_exe: Option<PathBuf>,
@@ -70,24 +72,27 @@ fn resolve_renderer_child_binary_from(
     exe
 }
 
-/// Build the config for a sandboxed renderer child process.
-#[cfg(unix)]
+/// Build the config for a sandboxed renderer child process using [`IsolationPolicy`].
+#[cfg(any(unix, windows))]
 pub(crate) fn default_renderer_child_config(
     allow_loopback: bool,
     allow_degraded_sandbox: bool,
     proxy_url: Option<String>,
     browser_headers: bool,
 ) -> ChildRendererConfig {
-    ChildRendererConfig {
-        binary: resolve_renderer_child_binary(),
-        sandbox: cfg!(target_os = "linux"),
-        allow_degraded_sandbox,
-        allow_jit: true,
-        open_timeout: DEFAULT_OOPIF_OPEN_TIMEOUT,
+    let policy = if allow_degraded_sandbox {
+        IsolationPolicy::BestEffort { allow_jit: false }
+    } else {
+        IsolationPolicy::Required { allow_jit: false }
+    };
+    ChildRendererConfig::from_policy(
+        resolve_renderer_child_binary(),
+        policy,
+        DEFAULT_OOPIF_OPEN_TIMEOUT,
         allow_loopback,
         proxy_url,
         browser_headers,
-    }
+    )
 }
 
 /// Construct a default [`OopifProcessPoolBridge`] sharing `cookie_jar` and matching
@@ -99,7 +104,7 @@ pub(crate) fn default_renderer_child_config(
 ///
 /// Never returns `None`: if spawning a child site process fails, the host renders
 /// an error document in that iframe rather than falling back to the parent process.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn default_oopif_bridge(
     profile_id: &str,
     cookie_jar: Arc<Mutex<CookieJar>>,

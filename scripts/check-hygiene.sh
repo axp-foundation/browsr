@@ -1159,6 +1159,25 @@ elif CORE_SRC_DIR.is_dir():
             f"scripts/engine-core-cycles.toml: resolved cycle `{stale_cyc}` must be removed"
         )
 
+# (i) Ban hardcoded `allow_jit: true` in runtime isolation entrypoints (non-test code)
+ALLOW_JIT_TRUE_RE = re.compile(r"\ballow_jit\s*:\s*true\b")
+ALLOW_JIT_CHECK_FILES = [
+    CRATES_DIR / "browsr-bin" / "src" / "oopif_setup.rs",
+    CRATES_DIR / "browsr-bin" / "src" / "page_engine.rs",
+    CRATES_DIR / "browsr-bin" / "src" / "serve.rs",
+    CRATES_DIR / "browsr-host" / "src" / "runtime_factory.rs",
+]
+for jit_file in ALLOW_JIT_CHECK_FILES:
+    if not jit_file.is_file():
+        continue
+    rel_jit = jit_file.relative_to(ROOT)
+    cl = strip_rust_comments_and_strings(jit_file.read_text(encoding="utf-8")).splitlines()
+    for lineno, line in non_test_lines_brace_aware(cl):
+        if ALLOW_JIT_TRUE_RE.search(line):
+            errors.append(
+                f"{rel_jit}:{lineno}: hardcoded `allow_jit: true` is forbidden in runtime entrypoint"
+            )
+
 # 3. Public-doc hygiene
 PUBLIC_DOCS = [
     ROOT / "README.md",

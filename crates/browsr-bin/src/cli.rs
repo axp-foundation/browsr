@@ -75,12 +75,18 @@ pub enum Command {
         /// Optional Unix socket path for the authenticated viewer presentation sideband.
         #[arg(long)]
         sideband_socket: Option<PathBuf>,
-        /// Run the renderer out-of-process under supervision.
+        /// Run the renderer out-of-process under supervision (enabled by default; kept for compatibility).
         #[arg(long)]
         multiprocess: bool,
-        /// Apply strict Linux renderer isolation (requires `--multiprocess`).
+        /// Apply strict OS renderer isolation (enabled by default; kept for compatibility).
         #[arg(long)]
         sandbox: bool,
+        /// Run the renderer in-process with zero process isolation (UNSAFE; dev/benchmarks only).
+        #[arg(long)]
+        unsafe_in_process: bool,
+        /// Disable OS renderer sandbox inside child processes (UNSAFE; dev only).
+        #[arg(long)]
+        unsafe_disable_sandbox: bool,
         /// Permit degraded sandbox mode if Landlock is unsupported (requires `--sandbox`).
         #[arg(long)]
         allow_degraded_sandbox: bool,
@@ -550,6 +556,8 @@ mod tests {
                 sideband_socket: None,
                 multiprocess: false,
                 sandbox: false,
+                unsafe_in_process: false,
+                unsafe_disable_sandbox: false,
                 allow_degraded_sandbox: false,
                 allow_jit: false,
                 allow_loopback: false,
@@ -585,6 +593,8 @@ mod tests {
                 sideband_socket: None,
                 multiprocess: true,
                 sandbox: true,
+                unsafe_in_process: false,
+                unsafe_disable_sandbox: false,
                 allow_degraded_sandbox: true,
                 allow_jit: false,
                 allow_loopback: true,
@@ -632,6 +642,8 @@ mod tests {
                 sideband_socket: None,
                 multiprocess: false,
                 sandbox: false,
+                unsafe_in_process: false,
+                unsafe_disable_sandbox: false,
                 allow_degraded_sandbox: false,
                 allow_jit: false,
                 allow_loopback: false,

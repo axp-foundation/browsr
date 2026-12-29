@@ -45,6 +45,8 @@ pub(crate) fn dispatch_command(command: Command) -> ExitCode {
             sideband_socket,
             multiprocess,
             sandbox,
+            unsafe_in_process,
+            unsafe_disable_sandbox,
             allow_degraded_sandbox,
             allow_jit,
             allow_loopback,
@@ -56,22 +58,38 @@ pub(crate) fn dispatch_command(command: Command) -> ExitCode {
             unsafe_disable_grants,
             mcp,
             mcp_bootstrap_token,
-        } => crate::serve::run_serve_with_sideband(
-            socket,
-            sideband_socket,
-            multiprocess,
-            sandbox,
-            allow_degraded_sandbox,
-            allow_jit,
-            allow_loopback,
-            proxy,
-            browser_headers,
-            data_dir,
-            profile,
-            !unsafe_disable_grants,
-            mcp,
-            mcp_bootstrap_token,
-        ),
+        } => {
+            if unsafe_in_process && (sandbox || multiprocess) {
+                eprintln!(
+                    "browsr serve: --unsafe-in-process conflicts with --sandbox/--multiprocess"
+                );
+                return ExitCode::from(2);
+            }
+            if unsafe_in_process {
+                eprintln!("WARNING: event=unsafe_in_process_active component=serve");
+            }
+            if unsafe_disable_sandbox {
+                eprintln!("WARNING: event=unsafe_sandbox_disabled component=serve");
+            }
+            let effective_mp = !unsafe_in_process;
+            let effective_sb = effective_mp && !unsafe_disable_sandbox;
+            crate::serve::run_serve_with_sideband(
+                socket,
+                sideband_socket,
+                effective_mp,
+                effective_sb,
+                allow_degraded_sandbox,
+                allow_jit,
+                allow_loopback,
+                proxy,
+                browser_headers,
+                data_dir,
+                profile,
+                !unsafe_disable_grants,
+                mcp,
+                mcp_bootstrap_token,
+            )
+        }
         other => dispatch_capture(other),
     }
 }

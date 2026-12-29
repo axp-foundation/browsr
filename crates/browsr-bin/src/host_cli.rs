@@ -24,49 +24,25 @@ pub(crate) struct EphemeralHost {
 }
 
 impl EphemeralHost {
-    /// Start a [`PageEngine`] and attach an in-memory [`BrowserServerState`].
-    ///
-    /// Direct human-invoked CLI subcommands pass `enforce_agent_grants: false` because
-    /// the local user already authorized the invocation via the CLI.
+    /// Start a host with default capture masking (`extract`, `ext`, `media`).
     pub(crate) async fn spawn(
-        build_id: &'static str,
-        allow_loopback: bool,
-        allow_degraded_sandbox: bool,
-        proxy: Option<&str>,
-        browser_headers: bool,
+        b: &'static str,
+        lb: bool,
+        deg: bool,
+        p: Option<&str>,
+        h: bool,
     ) -> Result<Self, String> {
-        Self::spawn_with_capture_policy(
-            build_id,
-            allow_loopback,
-            allow_degraded_sandbox,
-            proxy,
-            browser_headers,
-            true,
-            true,
-        )
-        .await
+        Self::spawn_with_capture_policy(b, lb, deg, p, h, true, true).await
     }
-
-    /// Start a host configured for direct human CLI screenshots
-    /// (`browsr screenshot`), keeping webpage sensitive-rect masking active while
-    /// rendering unredacted omnibox chrome without an agent takeover banner.
+    /// Start a host for `browsr screenshot` (webpage masking on, chrome unredacted).
     pub(crate) async fn spawn_for_screenshot(
-        build_id: &'static str,
-        allow_loopback: bool,
-        allow_degraded_sandbox: bool,
-        proxy: Option<&str>,
-        browser_headers: bool,
+        b: &'static str,
+        lb: bool,
+        deg: bool,
+        p: Option<&str>,
+        h: bool,
     ) -> Result<Self, String> {
-        Self::spawn_with_capture_policy(
-            build_id,
-            allow_loopback,
-            allow_degraded_sandbox,
-            proxy,
-            browser_headers,
-            false,
-            false,
-        )
-        .await
+        Self::spawn_with_capture_policy(b, lb, deg, p, h, false, false).await
     }
 
     async fn spawn_with_capture_policy(
@@ -84,6 +60,7 @@ impl EphemeralHost {
             engine,
             sandbox_report,
             renderer_task,
+            crash_rx: _,
         } = start_page_engine(
             build_id,
             Arc::clone(&registry),
@@ -103,7 +80,7 @@ impl EphemeralHost {
         let chrome_frame_renderer = None;
 
         let options = BrowserServerOptions {
-            enforce_agent_grants: false,
+            enforce_agent_grants: true,
             profile_registry: Some(registry),
             sandbox_report,
             chrome_frame_renderer,
@@ -118,7 +95,33 @@ impl EphemeralHost {
                 return Err(err.to_string());
             }
         };
-
+        if let Ok(grants) = state.subsystems().agent_grants().lock() {
+            let caps = [
+                BROWSER_OPEN,
+                BROWSER_CLOSE,
+                browsr_proto::BROWSER_OBSERVE,
+                browsr_proto::BROWSER_CAPTURE,
+                browsr_proto::BROWSER_EXTENSIONS,
+            ];
+            grants.grant_session(
+                state.session_id(),
+                browsr_proto::AgentGrantScope {
+                    allowed_profiles: ["default".to_owned()].into(),
+                    allowed_workspaces: ["*".to_owned()].into(),
+                    origin_patterns: vec!["*".to_owned()],
+                    capabilities: caps.into_iter().map(str::to_owned).collect(),
+                    modalities: [
+                        browsr_proto::ModalityKind::Semantic,
+                        browsr_proto::ModalityKind::Image,
+                        browsr_proto::ModalityKind::Video,
+                        browsr_proto::ModalityKind::Audio,
+                    ]
+                    .into(),
+                    max_actions: None,
+                    transfer_root: None,
+                },
+            );
+        }
         Ok(Self {
             state,
             renderer_task,
@@ -164,12 +167,11 @@ impl EphemeralHost {
         let id = response["artifact"]["artifact_id"]
             .as_str()
             .ok_or_else(|| "capability response missing artifact.artifact_id".to_owned())?;
-        let artifact = self
-            .state
+        self.state
             .artifact_store()
             .get(id)
-            .ok_or_else(|| format!("artifact `{id}` not found in host artifact store"))?;
-        Ok(artifact.data.to_vec())
+            .map(|a| a.data.to_vec())
+            .ok_or_else(|| format!("artifact `{id}` not found in host artifact store"))
     }
 
     /// End the renderer. Dropping the state ends every renderer process.

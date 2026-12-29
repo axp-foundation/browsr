@@ -2,7 +2,42 @@
 
 use std::process::ExitCode;
 
-/// Adopt the inherited IPC socket descriptor, optionally apply the Linux sandbox,
+use browsr_ipc::SandboxAttestation;
+
+fn mk_attestation(
+    backend: &str,
+    (enforced, degraded, allow_jit): (bool, bool, bool),
+    reason: Option<String>,
+    stages_applied: Vec<String>,
+    seccomp_instructions: u64,
+    landlock_abi: Option<u8>,
+) -> SandboxAttestation {
+    SandboxAttestation {
+        backend: backend.to_owned(),
+        enforced,
+        degraded,
+        degraded_reason: reason,
+        allow_jit,
+        stages_applied,
+        seccomp_instructions,
+        landlock_abi,
+        seatbelt_enforced: enforced && backend == "macos",
+        appcontainer_enforced: enforced && backend == "windows",
+    }
+}
+
+fn unenforced_attestation(allow_jit: bool) -> SandboxAttestation {
+    mk_attestation(
+        std::env::consts::OS,
+        (false, true, allow_jit),
+        Some("renderer started without --sandbox".to_owned()),
+        Vec::new(),
+        0,
+        None,
+    )
+}
+
+/// Adopt the inherited IPC socket descriptor, apply the OS sandbox when requested,
 /// and serve `CoreRenderer` commands until the host closes the transport.
 #[cfg(unix)]
 pub fn run_renderer_child(
@@ -27,8 +62,8 @@ pub fn run_renderer_child(
     }
 }
 
-/// Adopt the inherited Windows Named Pipe handle, optionally apply the cross-OS
-/// Windows sandbox, and serve `CoreRenderer` commands until the host closes the transport.
+/// Adopt the inherited Windows Named Pipe handle, apply the Windows sandbox when requested,
+/// and serve `CoreRenderer` commands until the host closes the transport.
 #[cfg(windows)]
 pub fn run_renderer_child(
     ipc_fd: u64,
@@ -87,20 +122,31 @@ fn run_renderer_child_windows(
         return Err("invalid null inherited Windows pipe handle".to_owned());
     }
 
-    if sandbox {
+    let attestation = if sandbox {
         let profile = SandboxProfile {
             allow_jit,
             ..SandboxProfile::default()
         };
         let report = browsr_sandbox::apply_cross_os_sandbox(&profile)
             .map_err(|err| format!("failed to apply Windows renderer sandbox: {err}"))?;
-        if !report.is_enforced() {
+        let enforced = report.is_enforced();
+        if !enforced && !allow_degraded_sandbox {
             return Err(format!(
                 "Windows renderer sandbox did not report enforced status: {:?}",
                 report.status
             ));
         }
-    }
+        mk_attestation(
+            "windows",
+            (enforced, !enforced, allow_jit),
+            (!enforced).then(|| format!("windows status: {:?}", report.status)),
+            vec!["appcontainer".to_owned(), "job_object".to_owned()],
+            0,
+            None,
+        )
+    } else {
+        unenforced_attestation(allow_jit)
+    };
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -112,16 +158,14 @@ fn run_renderer_child_windows(
         let stream = adopt_inherited_pipe_handle(raw_handle)
             .map_err(|err| format!("failed to adopt inherited pipe handle {raw_handle}: {err}"))?;
         let mut renderer = CoreRenderer::new();
-        renderer.set_allow_jit(if sandbox { allow_jit } else { true });
+        renderer.set_allow_jit(allow_jit);
+        renderer.set_sandbox_attestation(attestation);
         renderer
             .serve_loop(FramedTransport::new(stream), DEFAULT_RENDERER_BUILD_ID)
             .await
             .map_err(|err| err.to_string())
     })
 }
-
-#[cfg(target_os = "linux")]
-const MAX_PRELOADED_SYSTEM_FONTS: usize = 8;
 
 #[cfg(target_os = "linux")]
 const SYSTEM_FONT_CANDIDATES: &[(&str, u16, bool, &str)] = &[
@@ -163,41 +207,28 @@ fn load_renderer_font_slab() -> Option<browsr_ipc::SharedFontSlab> {
     use browsr_ipc::{SharedFontSlab, SharedFontSlabBuilder};
 
     let mut builder = SharedFontSlabBuilder::new();
-    let mut total_loaded = 0usize;
+    let mut loaded = 0usize;
     for face in BUNDLED_LIBERATION_FONTS.iter().chain(BUNDLED_ORLO_FONTS) {
-        if face.bytes.is_empty() {
-            continue;
-        }
-        if builder
-            .add_font(face.family, face.weight, face.italic, face.bytes)
-            .is_ok()
+        if !face.bytes.is_empty()
+            && builder
+                .add_font(face.family, face.weight, face.italic, face.bytes)
+                .is_ok()
         {
-            total_loaded += 1;
+            loaded += 1;
         }
     }
-
-    let mut system_loaded = 0usize;
     for &(family, weight, italic, path) in SYSTEM_FONT_CANDIDATES {
-        if system_loaded >= MAX_PRELOADED_SYSTEM_FONTS {
-            break;
-        }
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        if bytes.is_empty() {
-            continue;
-        }
-        if builder.add_font(family, weight, italic, &bytes).is_ok() {
-            system_loaded += 1;
-            total_loaded += 1;
+        if let Ok(bytes) = std::fs::read(path)
+            && !bytes.is_empty()
+            && builder.add_font(family, weight, italic, &bytes).is_ok()
+        {
+            loaded += 1;
         }
     }
-    if total_loaded == 0 {
+    if loaded == 0 {
         return None;
     }
-    let fd = builder.seal_to_memfd().ok()?;
-    // `SharedFontSlab::from_fd` drops `fd` after `mmap`, leaving zero extra open FDs.
-    SharedFontSlab::from_fd(fd).ok()
+    SharedFontSlab::from_fd(builder.seal_to_memfd().ok()?).ok()
 }
 
 /// Adopt the inherited IPC socket `ipc_fd` for blocking use.
@@ -213,14 +244,14 @@ pub(crate) fn adopt_blocking_stream(ipc_fd: u64) -> Result<std::os::unix::net::U
     Ok(stream)
 }
 
-/// Lock this process down. Only `stream` and the standard streams stay open.
+/// Lock this process down and return the post-apply child attestation.
 #[cfg(target_os = "linux")]
 pub(crate) fn apply_child_sandbox(
     stream: &std::os::unix::net::UnixStream,
     profile: browsr_sandbox::SandboxProfile,
     allow_degraded_sandbox: bool,
     parent_pid: Option<u32>,
-) -> Result<(), String> {
+) -> Result<SandboxAttestation, String> {
     use std::os::fd::AsRawFd as _;
 
     use browsr_sandbox::{SandboxApplyOptions, apply_renderer_sandbox};
@@ -241,25 +272,55 @@ pub(crate) fn apply_child_sandbox(
             report.landlock_status
         );
     }
-    Ok(())
+    let landlock_abi = report.landlock_status.and_then(|s| match s {
+        browsr_sandbox::LandlockStatus::FullyEnforced => Some(5),
+        browsr_sandbox::LandlockStatus::PartiallyEnforced => Some(1),
+        browsr_sandbox::LandlockStatus::Unsupported => None,
+    });
+    Ok(mk_attestation(
+        report.backend.as_str(),
+        (
+            !report.stages_applied.is_empty(),
+            report.degraded,
+            profile.allow_jit,
+        ),
+        report
+            .degraded
+            .then(|| format!("landlock_status={:?}", report.landlock_status)),
+        report
+            .stages_applied
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+        report.seccomp_instructions as u64,
+        landlock_abi,
+    ))
 }
 
-/// Lock this process down with the sandbox of the operating system.
+/// Lock this process down with the OS sandbox and return the post-apply attestation.
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn apply_child_sandbox(
     _stream: &std::os::unix::net::UnixStream,
     profile: browsr_sandbox::SandboxProfile,
-    _allow_degraded_sandbox: bool,
+    allow_degraded_sandbox: bool,
     _parent_pid: Option<u32>,
-) -> Result<(), String> {
+) -> Result<SandboxAttestation, String> {
     let report = browsr_sandbox::apply_cross_os_sandbox(&profile)
         .map_err(|err| format!("failed to apply cross-OS renderer sandbox: {err}"))?;
-    if report.is_enforced() {
-        return Ok(());
+    let enforced = report.is_enforced();
+    if !enforced && !allow_degraded_sandbox {
+        return Err(format!(
+            "cross-OS renderer sandbox did not report enforced status: backend={} status={:?}",
+            report.backend, report.status
+        ));
     }
-    Err(format!(
-        "cross-OS renderer sandbox did not report enforced status: backend={} status={:?}",
-        report.backend, report.status
+    Ok(mk_attestation(
+        report.backend,
+        (enforced, !enforced, profile.allow_jit),
+        (!enforced).then(|| format!("status={:?}", report.status)),
+        vec!["seatbelt".to_owned()],
+        0,
+        None,
     ))
 }
 
@@ -281,23 +342,23 @@ fn run_renderer_child_inner(
     }
     let stream = adopt_blocking_stream(ipc_fd)?;
 
-    // Pack and map bundled Orlo fonts plus optional host system fonts into one sealed
-    // `SharedFontSlab` before `apply_renderer_sandbox` / `close_extra_fds` hides
-    // `/usr/share/fonts` via `pivot_root`.
     #[cfg(target_os = "linux")]
     let font_slab = load_renderer_font_slab();
 
-    if sandbox {
+    let attestation = if sandbox {
         browsr_engine_core::preload_system_fonts();
         let profile = SandboxProfile {
             allow_jit,
             ..SandboxProfile::default()
         };
-        apply_child_sandbox(&stream, profile, allow_degraded_sandbox, parent_pid)?;
-    }
+        apply_child_sandbox(&stream, profile, allow_degraded_sandbox, parent_pid)?
+    } else {
+        unenforced_attestation(allow_jit)
+    };
 
     let mut renderer = CoreRenderer::new();
-    renderer.set_allow_jit(if sandbox { allow_jit } else { true });
+    renderer.set_allow_jit(allow_jit);
+    renderer.set_sandbox_attestation(attestation);
     #[cfg(target_os = "linux")]
     if let Some(slab) = font_slab {
         renderer.set_font_slab(slab);

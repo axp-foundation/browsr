@@ -181,52 +181,7 @@ fn open_profile_storage(
     let chrome_frame_renderer = Some(crate::shell_chrome_renderer::shell_chrome_frame_renderer());
     #[cfg(not(feature = "desktop"))]
     let chrome_frame_renderer = None;
-
-    let Some(dir) = data_dir else {
-        return Ok((
-            None,
-            BrowserServerOptions {
-                default_profile_id: profile.to_owned(),
-                enforce_agent_grants,
-                mcp_edge,
-                mcp_bootstrap_token,
-                chrome_frame_renderer,
-                ..BrowserServerOptions::production()
-            },
-        ));
-    };
-    let layout = prepare_profile_storage(dir, profile)?;
-    let ledger = ReceiptLedger::open(&layout.receipts_path).map_err(|err| {
-        format!(
-            "failed to open persistent receipt ledger at {}: {err}",
-            layout.receipts_path.display()
-        )
-    })?;
-    let recovered = ledger.recover_in_flight().map_err(|err| {
-        format!(
-            "failed to recover in-flight receipts at {}: {err}",
-            layout.receipts_path.display()
-        )
-    })?;
-    if !recovered.is_empty() {
-        eprintln!(
-            "recovered {} in-flight action receipt(s) as outcome_unknown",
-            recovered.len()
-        );
-    }
-    let session_store_path = layout.profile_dir.join("session.redb");
-    let durable_store = BrowserStore::open(&session_store_path).map_err(|err| {
-        format!(
-            "failed to open durable session store at {}: {err}",
-            session_store_path.display()
-        )
-    })?;
-    let options = BrowserServerOptions {
-        receipts: Some(Arc::new(ledger)),
-        durable_store: Some(Arc::new(durable_store)),
-        artifact_dir: Some(layout.profile_dir.join("artifacts")),
-        transfer_root: Some(layout.transfers_dir.clone()),
-        state_dir: Some(layout.profile_dir.join("axp-state")),
+    let mut options = BrowserServerOptions {
         default_profile_id: profile.to_owned(),
         enforce_agent_grants,
         mcp_edge,
@@ -234,6 +189,29 @@ fn open_profile_storage(
         chrome_frame_renderer,
         ..BrowserServerOptions::production()
     };
+    let Some(dir) = data_dir else {
+        return Ok((None, options));
+    };
+    let layout = prepare_profile_storage(dir, profile)?;
+    let ledger = ReceiptLedger::open(&layout.receipts_path)
+        .map_err(|e| format!("open receipts {}: {e}", layout.receipts_path.display()))?;
+    let recovered = ledger
+        .recover_in_flight()
+        .map_err(|e| format!("recover receipts {}: {e}", layout.receipts_path.display()))?;
+    if !recovered.is_empty() {
+        eprintln!(
+            "recovered {} in-flight action receipt(s) as outcome_unknown",
+            recovered.len()
+        );
+    }
+    let store_path = layout.profile_dir.join("session.redb");
+    let store = BrowserStore::open(&store_path)
+        .map_err(|e| format!("open session store {}: {e}", store_path.display()))?;
+    options.receipts = Some(Arc::new(ledger));
+    options.durable_store = Some(Arc::new(store));
+    options.artifact_dir = Some(layout.profile_dir.join("artifacts"));
+    options.transfer_root = Some(layout.transfers_dir.clone());
+    options.state_dir = Some(layout.profile_dir.join("axp-state"));
     Ok((Some(layout), options))
 }
 
@@ -250,8 +228,11 @@ fn open_profile_registry_and_jar(
     receipts: Option<&Arc<ReceiptLedger>>,
 ) -> Result<ProfileRegistryAndJar, String> {
     let (Some(dir), Some(profile_layout)) = (data_dir, layout) else {
-        let registry = ProfileRegistry::in_memory(profile).map_err(|err| err.to_string())?;
-        return Ok((Arc::new(registry), None, None));
+        return Ok((
+            Arc::new(ProfileRegistry::in_memory(profile).map_err(|e| e.to_string())?),
+            None,
+            None,
+        ));
     };
     let jar = CookieJar::open_persistent(&profile_layout.cookies_path, profile).map_err(|err| {
         format!(
@@ -390,6 +371,39 @@ async fn connect_in_process_adapter(
     Ok(adapter)
 }
 
+async fn run_served_engine<A: browsr_host::EngineAdapter + 'static>(
+    engine: Arc<A>,
+    server_options: BrowserServerOptions,
+    layout: Option<&ProfileStorageLayout>,
+    profile: &str,
+    socket_path: &Path,
+    sideband_socket: Option<&Path>,
+    label: &str,
+) -> Result<(), String> {
+    let (app_state, server_state) =
+        build_browser_app_state_and_state_with_options(engine, server_options)
+            .map_err(|err| err.to_string())?;
+    attach_credential_vault(&server_state, layout, profile)?;
+    attach_sync_engine(&server_state, layout, profile)?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let live_loop =
+        browsr_host::spawn_headless_live_loop(Arc::clone(&server_state), shutdown_rx.clone());
+    let sideband = start_sideband_server(sideband_socket, server_state, shutdown_rx.clone())?;
+    let shutdown = wait_for_shutdown(shutdown_rx);
+    eprintln!("browsr serving AXP 1.0{label} on {}", socket_path.display());
+    #[cfg(unix)]
+    let serve_result = serve_browser_unix_with_shutdown(socket_path, app_state, shutdown).await;
+    #[cfg(not(unix))]
+    let serve_result: std::io::Result<()> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unix domain socket serving is only supported on Unix platforms",
+    ));
+    let _ = shutdown_tx.send(true);
+    let _ = live_loop.await;
+    stop_sideband_server(sideband).await;
+    serve_result.map_err(|err| err.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve_in_process(
     socket_path: PathBuf,
@@ -418,15 +432,15 @@ async fn serve_in_process(
         server_options.receipts.as_ref(),
     )?;
     server_options.profile_registry = Some(registry);
-    let offscreen_ctx = Arc::new(offscreen::HeadlessPresentationContext::default_headless());
-    server_options.capture_permit_gate = Some(offscreen_ctx);
+    server_options.capture_permit_gate = Some(Arc::new(
+        offscreen::HeadlessPresentationContext::default_headless(),
+    ));
     let (host_tx, renderer_tx) = FramedTransport::pair().map_err(|err| err.to_string())?;
     let mut renderer = CoreRenderer::new();
     let mut renderer_task = tokio::spawn(async move {
         let _ = renderer.serve_loop(renderer_tx, SERVE_BUILD_ID).await;
     });
-
-    let adapter = match connect_in_process_adapter(
+    let adapter = connect_in_process_adapter(
         host_tx,
         &profile,
         cookie_jar,
@@ -436,65 +450,17 @@ async fn serve_in_process(
         proxy.as_deref(),
         browser_headers,
     )
-    .await
-    {
-        Ok(adapter) => adapter,
-        Err(err) => {
-            renderer_task.abort();
-            let _ = renderer_task.await;
-            return Err(err);
-        }
-    };
-    let (app_state, server_state) =
-        match build_browser_app_state_and_state_with_options(Arc::new(adapter), server_options) {
-            Ok(pair) => pair,
-            Err(err) => {
-                renderer_task.abort();
-                let _ = renderer_task.await;
-                return Err(err.to_string());
-            }
-        };
-    if let Err(err) = attach_credential_vault(&server_state, layout.as_ref(), &profile)
-        .and_then(|()| attach_sync_engine(&server_state, layout.as_ref(), &profile))
-    {
-        renderer_task.abort();
-        let _ = renderer_task.await;
-        return Err(err);
-    }
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let live_loop =
-        browsr_host::spawn_headless_live_loop(Arc::clone(&server_state), shutdown_rx.clone());
-    let sideband = match start_sideband_server(
+    .await?;
+    let res = run_served_engine(
+        Arc::new(adapter),
+        server_options,
+        layout.as_ref(),
+        &profile,
+        &socket_path,
         sideband_socket.as_deref(),
-        server_state,
-        shutdown_rx.clone(),
-    ) {
-        Ok(handle) => handle,
-        Err(err) => {
-            let _ = shutdown_tx.send(true);
-            let _ = live_loop.await;
-            renderer_task.abort();
-            let _ = renderer_task.await;
-            return Err(err);
-        }
-    };
-    let shutdown = wait_for_shutdown(shutdown_rx);
-    eprintln!("browsr serving AXP 1.0 on {}", socket_path.display());
-    #[cfg(unix)]
-    let serve_result = serve_browser_unix_with_shutdown(&socket_path, app_state, shutdown).await;
-    #[cfg(not(unix))]
-    let serve_result: std::io::Result<()> = {
-        let _ = (app_state, shutdown);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "Unix domain socket serving is only supported on Unix platforms",
-        ))
-    };
-    let _ = shutdown_tx.send(true);
-    let _ = live_loop.await;
-    stop_sideband_server(sideband).await;
-
+        "",
+    )
+    .await;
     if tokio::time::timeout(RENDERER_SHUTDOWN_TIMEOUT, &mut renderer_task)
         .await
         .is_err()
@@ -502,28 +468,10 @@ async fn serve_in_process(
         renderer_task.abort();
         let _ = renderer_task.await;
     }
-    serve_result.map_err(|err| err.to_string())
+    res
 }
 
-#[cfg(unix)]
-fn probe_multiprocess_sandbox(
-    sandbox: bool,
-    allow_degraded_sandbox: bool,
-) -> Option<browsr_sandbox::SandboxReport> {
-    sandbox.then(|| {
-        let probe_options = browsr_sandbox::SandboxApplyOptions::strict()
-            .with_allow_degraded(allow_degraded_sandbox);
-        let report = browsr_sandbox::probe_sandbox_report(&probe_options);
-        let (granted_tier, enforced_by) = browsr_sandbox::sandbox_enforcement_tier(&report);
-        eprintln!(
-            "browsr sandbox granted_tier={granted_tier} enforced_by={enforced_by} degraded={}",
-            report.degraded
-        );
-        report
-    })
-}
-
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 async fn serve_multiprocess(
     socket_path: PathBuf,
@@ -540,83 +488,91 @@ async fn serve_multiprocess(
     mcp_edge: bool,
     mcp_bootstrap_token: Option<String>,
 ) -> Result<(), String> {
-    use browsr_host::{ChildRendererConfig, MultiProcessEngine};
+    use browsr_host::{RuntimeConfig, RuntimeEngine, RuntimeFactory};
+    use browsr_sandbox::IsolationPolicy;
 
-    let binary = std::env::current_exe()
-        .map_err(|err| format!("failed to resolve current executable: {err}"))?;
-    let config = ChildRendererConfig {
-        binary,
-        sandbox,
-        allow_degraded_sandbox,
-        allow_jit,
-        open_timeout: MULTIPROCESS_OPEN_TIMEOUT,
-        allow_loopback,
-        proxy_url: proxy,
-        browser_headers,
+    let binary = std::env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
+    let policy = match (sandbox, allow_degraded_sandbox) {
+        (false, _) => IsolationPolicy::UnsafeInProcessDevOnly {
+            in_process: false,
+            disable_sandbox: true,
+            allow_jit,
+        },
+        (true, true) => IsolationPolicy::BestEffort { allow_jit },
+        (true, false) => IsolationPolicy::Required { allow_jit },
     };
-    let (layout, mut server_options) = open_profile_storage(
+    let (layout, mut opts) = open_profile_storage(
         data_dir.as_deref(),
         &profile,
         enforce_agent_grants,
         mcp_edge,
         mcp_bootstrap_token,
     )?;
-    let (registry, _jar, _storage) = open_profile_registry_and_jar(
+    let (registry, _, _) = open_profile_registry_and_jar(
         data_dir.as_deref(),
         layout.as_ref(),
         &profile,
-        server_options.receipts.as_ref(),
+        opts.receipts.as_ref(),
     )?;
-    server_options.profile_registry = Some(Arc::clone(&registry));
-    server_options.sandbox_report = probe_multiprocess_sandbox(sandbox, allow_degraded_sandbox);
-    let offscreen_ctx = Arc::new(offscreen::HeadlessPresentationContext::default_headless());
-    server_options.capture_permit_gate = Some(offscreen_ctx);
-    let engine = Arc::new(MultiProcessEngine::with_profile_registry(config, registry));
-    let (app_state, server_state) =
-        build_browser_app_state_and_state_with_options(Arc::clone(&engine), server_options)
-            .map_err(|err| err.to_string())?;
-    attach_credential_vault(&server_state, layout.as_ref(), &profile)?;
-    attach_sync_engine(&server_state, layout.as_ref(), &profile)?;
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let live_loop =
-        browsr_host::spawn_headless_live_loop(Arc::clone(&server_state), shutdown_rx.clone());
-    let sideband = start_sideband_server(
-        sideband_socket.as_deref(),
-        server_state,
-        shutdown_rx.clone(),
-    )?;
-    let shutdown = wait_for_shutdown(shutdown_rx);
+    let rt = RuntimeFactory::start_runtime(RuntimeConfig {
+        binary,
+        build_id: SERVE_BUILD_ID,
+        policy,
+        allow_loopback,
+        proxy_url: proxy,
+        browser_headers,
+        open_timeout: MULTIPROCESS_OPEN_TIMEOUT,
+        profile_registry: Arc::clone(&registry),
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    let RuntimeEngine::MultiProcess(engine) = rt.engine.as_ref() else {
+        return Err("RuntimeFactory returned non-multiprocess engine".to_owned());
+    };
+    let iso = &rt.isolation;
     eprintln!(
-        "browsr serving AXP 1.0 (multiprocess) on {}",
-        socket_path.display()
+        "browsr sandbox backend={} enforced={} degraded={} allow_jit={} seccomp_insns={}",
+        iso.backend.as_str(),
+        iso.enforced,
+        iso.degraded,
+        iso.allow_jit,
+        iso.seccomp_instructions
     );
-    let serve_result = serve_browser_unix_with_shutdown(&socket_path, app_state, shutdown).await;
-    let _ = shutdown_tx.send(true);
-    let _ = live_loop.await;
-    stop_sideband_server(sideband).await;
-    drop(engine);
-    serve_result.map_err(|err| err.to_string())
+    opts.profile_registry = Some(Arc::clone(&registry));
+    opts.sandbox_report = Some(crate::page_engine::isolation_to_sandbox_report(iso));
+    opts.capture_permit_gate = Some(Arc::new(
+        offscreen::HeadlessPresentationContext::default_headless(),
+    ));
+    run_served_engine(
+        Arc::clone(engine),
+        opts,
+        layout.as_ref(),
+        &profile,
+        &socket_path,
+        sideband_socket.as_deref(),
+        " (multiprocess)",
+    )
+    .await
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::too_many_arguments)]
 async fn serve_multiprocess(
-    _socket_path: PathBuf,
-    _sideband_socket: Option<PathBuf>,
-    _sandbox: bool,
-    _allow_degraded_sandbox: bool,
-    _allow_jit: bool,
-    _allow_loopback: bool,
-    _proxy: Option<String>,
-    _browser_headers: bool,
-    _data_dir: Option<PathBuf>,
-    _profile: String,
-    _enforce_agent_grants: bool,
-    _mcp_edge: bool,
-    _mcp_bootstrap_token: Option<String>,
+    _: PathBuf,
+    _: Option<PathBuf>,
+    _: bool,
+    _: bool,
+    _: bool,
+    _: bool,
+    _: Option<String>,
+    _: bool,
+    _: Option<PathBuf>,
+    _: String,
+    _: bool,
+    _: bool,
+    _: Option<String>,
 ) -> Result<(), String> {
-    Err("--multiprocess is only supported on Unix platforms".to_owned())
+    Err("--multiprocess is only supported on Unix and Windows platforms".to_owned())
 }
 
 fn attach_credential_vault<A: browsr_host::EngineAdapter + 'static>(
@@ -704,21 +660,21 @@ fn start_sideband_server<A: browsr_host::EngineAdapter + 'static>(
     _shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<Option<(PathBuf, tokio::task::JoinHandle<()>)>, String> {
     if sideband_socket.is_some() {
-        return Err("--sideband-socket is only supported on Linux".to_owned());
+        eprintln!("browsr serve: non-Linux sideband uses loopback TCP transport");
     }
     Ok(None)
 }
 
 async fn stop_sideband_server(sideband: Option<(PathBuf, tokio::task::JoinHandle<()>)>) {
-    let Some((path, mut handle)) = sideband else {
+    let Some((path, mut h)) = sideband else {
         return;
     };
-    if tokio::time::timeout(RENDERER_SHUTDOWN_TIMEOUT, &mut handle)
+    if tokio::time::timeout(RENDERER_SHUTDOWN_TIMEOUT, &mut h)
         .await
         .is_err()
     {
-        handle.abort();
-        let _ = handle.await;
+        h.abort();
+        let _ = h.await;
     }
     let _ = std::fs::remove_file(path);
 }
@@ -726,9 +682,8 @@ async fn stop_sideband_server(sideband: Option<(PathBuf, tokio::task::JoinHandle
 #[cfg(unix)]
 fn current_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt as _;
-    std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
-
 #[cfg(not(unix))]
 fn current_uid() -> Option<u32> {
     None

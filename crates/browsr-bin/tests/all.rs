@@ -118,12 +118,13 @@ fn bench_core_cli_exits_nonzero_on_unknown_fixture() {
 }
 
 #[test]
-fn serve_cli_rejects_sandbox_without_multiprocess() {
+fn serve_cli_rejects_sandbox_with_unsafe_in_process() {
     let code = run_from([
         "browsr",
         "serve",
         "--socket",
         "/tmp/axp-invalid.sock",
+        "--unsafe-in-process",
         "--sandbox",
     ]);
     assert_eq!(code, ExitCode::from(2));

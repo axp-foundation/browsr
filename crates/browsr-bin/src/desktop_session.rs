@@ -1,9 +1,8 @@
 //! Desktop session startup and renderer crash handling.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use browsr_host::{BrowserServerState, CrashStore, EngineAdapter};
 use browsr_proto::{CrashKind, CrashReport, HostEvent, sanitize_report_url};
@@ -16,7 +15,6 @@ use crate::desktop_transport::DesktopTransportConfig;
 use crate::page_engine::{PageEngine, PageEngineOptions, StartedPageEngine, start_page_engine};
 
 const DESKTOP_BUILD_ID: &str = concat!("browsr-", env!("CARGO_PKG_VERSION"));
-const CRASH_COOLDOWN: Duration = Duration::from_secs(60);
 const CONTINUE_SESSION: &str = "continue_session";
 const PAGE_CLOSE_GRACE: Duration = Duration::from_millis(150);
 const RENDERER_SHUTDOWN_GRACE: Duration = Duration::from_millis(150);
@@ -67,6 +65,7 @@ pub(crate) async fn start_desktop_session(
         engine,
         sandbox_report,
         renderer_task,
+        crash_rx,
     } = start_page_engine(
         DESKTOP_BUILD_ID,
         Arc::clone(&registry),
@@ -77,9 +76,12 @@ pub(crate) async fn start_desktop_session(
         },
     )
     .await?;
-    let mut renderer = match renderer_task {
-        Some(task) => RendererWatch::Task(Some(task)),
-        None => RendererWatch::for_engine(&engine)?,
+    let mut renderer = match (renderer_task, crash_rx) {
+        (Some(task), _) => RendererWatch::Task(Some(task)),
+        (None, Some(rx)) => RendererWatch::Channel(rx),
+        (None, None) => {
+            return Err("page engine started without a renderer task or crash channel".to_owned());
+        }
     };
     let profile_dir = layout.map(|layout| layout.profile_dir);
     let opened = open_first_tab(
@@ -223,60 +225,22 @@ pub(crate) struct RendererFailure {
     tab_id: Option<u64>,
     kind: CrashKind,
     message: &'static str,
+    /// Monotonic crash count supplied by [`browsr_host::SupervisedRenderer`].
+    crash_count: u64,
+    /// Cooldown decision supplied by [`browsr_host::SupervisedRenderer`].
+    can_auto_restart: bool,
 }
 
 /// Source of renderer failures for the desktop session loop.
 pub(crate) enum RendererWatch {
     /// One renderer task inside the host process serves every tab.
-    #[cfg_attr(all(unix, not(test)), allow(dead_code))]
+    #[cfg_attr(any(unix, windows), allow(dead_code))]
     Task(Option<JoinHandle<()>>),
-    /// Child processes serve the tabs. A crash affects only the tabs of that process.
-    #[cfg(unix)]
-    Processes {
-        failures: tokio::sync::mpsc::Receiver<RendererFailure>,
-        monitor: JoinHandle<()>,
-    },
+    /// Cross-OS crash stream owned by [`browsr_host::SupervisedRenderer`].
+    Channel(tokio::sync::mpsc::Receiver<browsr_host::RendererCrashEvent>),
 }
 
 impl RendererWatch {
-    /// Watch the child processes of `engine`.
-    #[cfg(unix)]
-    fn for_engine(engine: &Arc<PageEngine>) -> Result<Self, String> {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let mut child_exits = signal(SignalKind::child())
-            .map_err(|err| format!("failed to watch renderer processes: {err}"))?;
-        let engine = Arc::downgrade(engine);
-        let (failure_tx, failures) = tokio::sync::mpsc::channel(16);
-        let monitor = tokio::spawn(async move {
-            while child_exits.recv().await.is_some() {
-                let Some(engine) = engine.upgrade() else {
-                    return;
-                };
-                for crash in engine.take_crashed_frames().await {
-                    let status = crash.exit_status;
-                    let failure = RendererFailure {
-                        tab_id: Some(crash.tab_id),
-                        kind: CrashKind::RendererExit {
-                            exit_code: status.and_then(|status| status.exit_code),
-                            signal: status.and_then(|status| status.signal),
-                        },
-                        message: "renderer process ended unexpectedly",
-                    };
-                    if failure_tx.send(failure).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        });
-        Ok(Self::Processes { failures, monitor })
-    }
-
-    #[cfg(not(unix))]
-    fn for_engine(_engine: &Arc<PageEngine>) -> Result<Self, String> {
-        Err("page engine started without a renderer task".to_owned())
-    }
-
     /// Wait for the next renderer failure. Cancelling the wait loses no failure.
     pub(crate) async fn next_failure(&mut self) -> RendererFailure {
         match self {
@@ -288,15 +252,23 @@ impl RendererWatch {
                 *slot = None;
                 task_failure(&result)
             }
-            #[cfg(unix)]
-            Self::Processes { failures, .. } => match failures.recv().await {
-                Some(failure) => failure,
+            Self::Channel(rx) => match rx.recv().await {
+                Some(ev) => RendererFailure {
+                    tab_id: Some(ev.tab_id),
+                    kind: CrashKind::RendererExit {
+                        exit_code: ev.exit_code,
+                        signal: ev.signal,
+                    },
+                    message: ev.message,
+                    crash_count: ev.crash_count,
+                    can_auto_restart: ev.can_auto_restart,
+                },
                 None => std::future::pending().await,
             },
         }
     }
 
-    /// Stop the renderer task or the process monitor.
+    /// Stop the renderer task or close the crash notification channel.
     pub(crate) async fn shutdown(&mut self) {
         match self {
             Self::Task(slot) => {
@@ -309,8 +281,7 @@ impl RendererWatch {
                     let _ = task.await;
                 }
             }
-            #[cfg(unix)]
-            Self::Processes { monitor, .. } => monitor.abort(),
+            Self::Channel(rx) => rx.close(),
         }
     }
 }
@@ -329,23 +300,23 @@ fn task_failure(result: &Result<(), tokio::task::JoinError>) -> RendererFailure 
         tab_id: None,
         kind,
         message,
+        crash_count: 1,
+        can_auto_restart: false,
     }
 }
 
 /// Crash reports of one desktop session.
+///
+/// Cooldown tracking is owned solely by [`browsr_host::SupervisedRenderer`].
 #[derive(Debug)]
 pub(crate) struct CrashLog {
     dir: PathBuf,
-    by_tab: HashMap<u64, (u64, Instant)>,
 }
 
 impl CrashLog {
     /// Store reports in `dir`.
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            by_tab: HashMap::new(),
-        }
+        Self { dir }
     }
 
     /// Directory of the stored reports.
@@ -354,15 +325,8 @@ impl CrashLog {
     }
 
     fn record(&mut self, failure: RendererFailure, tab_id: u64, url: Option<&str>) -> HostEvent {
-        let now = Instant::now();
-        let (previous_count, previous_at) = match self.by_tab.get(&tab_id) {
-            Some(&(count, at)) => (count, Some(at)),
-            None => (0, None),
-        };
-        let crash_count = previous_count.saturating_add(1);
-        self.by_tab.insert(tab_id, (crash_count, now));
-        let can_auto_restart =
-            previous_at.is_none_or(|at| now.duration_since(at) >= CRASH_COOLDOWN);
+        let crash_count = failure.crash_count;
+        let can_auto_restart = failure.can_auto_restart;
         let timestamp_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| {
@@ -513,7 +477,7 @@ mod tests {
         }
     }
 
-    fn exit_failure() -> RendererFailure {
+    fn exit_failure(crash_count: u64, can_auto_restart: bool) -> RendererFailure {
         RendererFailure {
             tab_id: Some(7),
             kind: CrashKind::RendererExit {
@@ -521,21 +485,26 @@ mod tests {
                 signal: Some(9),
             },
             message: "renderer process ended unexpectedly",
+            crash_count,
+            can_auto_restart,
         }
     }
 
     #[test]
-    fn crash_log_counts_each_tab_separately_and_stores_reports() {
+    fn crash_log_forwards_supervisor_cooldown_and_stores_reports() {
         let dir = std::env::temp_dir().join(format!("axp-crash-log-{}", std::process::id()));
         let mut log = CrashLog::new(dir.clone());
         let mut seen = Vec::new();
-        for (index, tab_id) in [7, 7, 8].into_iter().enumerate() {
+        for (index, (tab_id, count, restart)) in [(7, 1, true), (7, 2, false), (8, 1, true)]
+            .into_iter()
+            .enumerate()
+        {
             let url = format!("https://example.com/{index}?token=1");
             let HostEvent::RendererCrashed {
                 crash_count,
                 can_auto_restart,
                 ..
-            } = log.record(exit_failure(), tab_id, Some(&url))
+            } = log.record(exit_failure(count, restart), tab_id, Some(&url))
             else {
                 panic!("expected a crash event");
             };
