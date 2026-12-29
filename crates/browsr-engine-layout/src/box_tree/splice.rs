@@ -23,7 +23,7 @@ const MIN_COMPACT_THRESHOLD: usize = 256;
 
 impl CachedBoxTree {
     /// Attempt to update only the locally dirty subtrees in place without rebuilding the full
-    /// [`BoxTree`] or cloning untouched sibling [`Fragment`]s.
+    /// [`BoxTree`] or cloning untouched sibling `Fragment`s.
     ///
     /// Returns `true` when every mutation was safely spliced and dirtied (stopping at relayout
     /// boundaries). Returns `false` without mutating `self` when a full rebuild fallback is

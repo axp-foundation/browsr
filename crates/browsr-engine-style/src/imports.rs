@@ -69,7 +69,7 @@ impl CssImportStore {
     }
 
     /// Record a request to fetch `url` at `depth`. Returns `true` if newly queued
-    /// within [`MAX_IMPORT_DEPTH`].
+    /// within `MAX_IMPORT_DEPTH`.
     pub fn record_import_request(&mut self, url: String, depth: usize) -> bool {
         if depth > MAX_IMPORT_DEPTH {
             return false;
@@ -185,7 +185,7 @@ pub fn collect_doc_import_hints(dom: &mut SlabDom, doc_url: &str, env: &MediaEnv
 }
 
 /// Record nested `@import` URLs found in an ingested stylesheet at `parent_depth`
-/// and return newly queued resolved URLs within [`MAX_IMPORT_DEPTH`].
+/// and return newly queued resolved URLs within `MAX_IMPORT_DEPTH`.
 pub fn collect_nested_import_hints(
     dom: &mut SlabDom,
     css: &str,
