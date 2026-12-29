@@ -49,6 +49,15 @@ impl CoreRenderer {
                 | WireInputEvent::KeyDown { .. }
                 | WireInputEvent::Edit(_)
         );
+        if !matches!(
+            event,
+            WireInputEvent::PointerMove { .. }
+                | WireInputEvent::PointerLeave
+                | WireInputEvent::Wheel { .. }
+                | WireInputEvent::Modifiers(_)
+        ) {
+            frame.restart_caret();
+        }
         let mut input = InputContext {
             frame,
             fetch_cache: &self.fetch_cache,

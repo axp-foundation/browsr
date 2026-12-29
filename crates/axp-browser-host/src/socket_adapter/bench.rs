@@ -49,8 +49,9 @@ pub struct TickFrameOutcome {
     pub realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
     /// Media commands of the frame and of its child frames in other processes.
     pub media_requests: Vec<crate::media_player::MediaRequest>,
-    /// `true` when a child document in another process changed.
-    pub child_frames_changed: bool,
+    /// `true` when the picture changed without a change of this page: a child document in another
+    /// process changed, or the text caret blinked.
+    pub needs_paint: bool,
     /// Messages about windows in other tabs, from the page and its child frames.
     pub window_messages: Vec<crate::window_message::WindowMessage>,
 }
@@ -141,6 +142,7 @@ impl SocketPairAdapter {
                 pending_raf,
                 mutation_seq,
                 next_due_ms,
+                needs_paint,
                 last_script_error,
                 navigation,
                 cancelled_fetch_ids,
@@ -190,7 +192,7 @@ impl SocketPairAdapter {
                     outbound_cross_process_messages,
                     realtime_commands: commands.realtime,
                     media_requests: commands.media,
-                    child_frames_changed: false,
+                    needs_paint,
                     window_messages: commands.windows,
                 })
             }
@@ -383,7 +385,7 @@ impl SocketPairAdapter {
             cancelled_fetch_ids: out.cancelled_fetch_ids,
             realtime_commands: out.realtime_commands,
             media_requests: out.media_requests,
-            child_frames_changed: out.child_frames_changed,
+            needs_paint: out.needs_paint,
             window_messages: out.window_messages,
         })
     }

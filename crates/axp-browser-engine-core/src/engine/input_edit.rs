@@ -40,6 +40,8 @@ pub(super) struct KeyState {
     is_paste_too_large: bool,
     /// Text that the current key copied.
     pub(super) copied_text: Option<String>,
+    /// Phase of the text caret.
+    pub(super) caret: super::caret_blink::CaretBlink,
 }
 
 impl InputContext<'_> {

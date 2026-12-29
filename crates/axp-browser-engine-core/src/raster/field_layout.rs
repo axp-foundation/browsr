@@ -741,24 +741,33 @@ mod tests {
             }),
             ..PaintContext::default()
         };
-        let frame = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 160, 100)
-            .expect("render focused input");
-        let mut has_caret = false;
-        let mut has_sel = false;
-        for y in 12..38u32 {
-            for x in 12..120u32 {
+        // Paint the field. Return the picture, and whether it has a caret and a selection.
+        let paint = |dom: &crate::dom::SlabDom| {
+            let frame = render_rgba_with_resources(dom, &layout, &styles, &ctx, 160, 100)
+                .expect("render focused input");
+            let field = (12..38u32).flat_map(|y| (12..120u32).map(move |x| (x, y)));
+            let (mut has_caret, mut has_sel) = (false, false);
+            for (x, y) in field {
                 let idx = ((y * frame.width + x) * 4) as usize;
                 let (r, g, b) = (frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]);
-                if r > 200 && g < 50 && b < 50 {
-                    has_caret = true;
-                }
-                if g > 200 && r < 50 && b < 50 {
-                    has_sel = true;
-                }
+                has_caret |= r > 200 && g < 50 && b < 50;
+                has_sel |= g > 200 && r < 50 && b < 50;
             }
-        }
-        assert!(has_caret, "focused field must paint red caret-color caret");
+            (frame, has_caret, has_sel)
+        };
+        let (frame, has_caret, has_sel) = paint(&dom);
         assert!(has_sel, "focused field must paint ::selection background");
+        assert!(!has_caret, "selected text has no caret");
+        if let Some(slot) = dom.get_mut(txt_s) {
+            slot.selection = Some(TextSelection {
+                start: 3,
+                end: 3,
+                backward: false,
+            });
+        }
+        let (_, has_caret, has_sel) = paint(&dom);
+        assert!(has_caret, "focused field must paint red caret-color caret");
+        assert!(!has_sel, "a caret selects nothing");
 
         // Agent capture (redact_sensitive = true) must still cover password field with opaque #181818.
         let pw_idx = ((65 * frame.width + 40) * 4) as usize;

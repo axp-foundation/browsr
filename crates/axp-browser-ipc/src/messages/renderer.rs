@@ -356,6 +356,8 @@ pub enum RendererToHost {
         mutation_seq: u64,
         /// Milliseconds until the next due timer (`Some(0)` if animation frames are queued, `None` when idle).
         next_due_ms: Option<u64>,
+        /// The picture changed but the page did not, because the text caret blinked.
+        needs_paint: bool,
         /// Most recent JavaScript error recorded on the frame, if any.
         last_script_error: Option<String>,
         /// Navigation (`http`/`https`) that the page requested during this or an earlier turn.

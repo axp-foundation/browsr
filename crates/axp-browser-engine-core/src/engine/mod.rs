@@ -15,6 +15,7 @@ mod bench_agent_tick;
 mod bench_scripts;
 mod bench_subresources;
 mod bench_subresources_dynamic;
+mod caret_blink;
 mod child_frames;
 #[cfg(test)]
 mod clipboard_tests;

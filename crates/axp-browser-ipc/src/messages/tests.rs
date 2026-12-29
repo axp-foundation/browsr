@@ -476,6 +476,7 @@ fn realtime_event_and_command_round_trip() {
             pending_raf: 0,
             mutation_seq: 42,
             next_due_ms: Some(16),
+            needs_paint: true,
             last_script_error: None,
             navigation: None,
             cancelled_fetch_ids: Vec::new(),

@@ -19,7 +19,7 @@ impl ChildFramesTick {
     pub(super) fn add(&mut self, tick: &crate::socket_adapter::TickFrameOutcome, changed: bool) {
         self.pending_timers = self.pending_timers.saturating_add(tick.pending_timers);
         self.pending_raf = self.pending_raf.saturating_add(tick.pending_raf);
-        self.changed |= changed;
+        self.changed |= changed || tick.needs_paint;
         // A message or a new resource can start work in any frame after that frame's own tick.
         let started_work = !tick.outbound_cross_process_messages.is_empty()
             || !tick.pending_subresources.is_empty();
@@ -36,7 +36,7 @@ impl ChildFramesTick {
         page.pending_timers = page.pending_timers.saturating_add(self.pending_timers);
         page.pending_raf = page.pending_raf.saturating_add(self.pending_raf);
         page.next_due_ms = earliest(page.next_due_ms, self.next_due_ms);
-        page.child_frames_changed |= self.changed;
+        page.needs_paint |= self.changed;
         page.media_requests.extend(self.media_requests);
     }
 }

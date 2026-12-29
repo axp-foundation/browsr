@@ -52,7 +52,7 @@ pub(super) fn navigate_frame(
 }
 
 /// Return the document of the frame `frame_id` when this process holds it.
-fn document_of(frame: &FrameState, frame_id: u64) -> Option<&SlabDom> {
+pub(super) fn document_of(frame: &FrameState, frame_id: u64) -> Option<&SlabDom> {
     if frame_id == frame.frame_tree.current_doc_frame_id() {
         return Some(&frame.dom);
     }

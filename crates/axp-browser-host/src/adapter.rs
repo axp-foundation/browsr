@@ -131,8 +131,9 @@ pub struct FrameTickResult {
     pub realtime_commands: Vec<WireRealtimeCommand>,
     /// Media commands of the page and of its frames in other processes.
     pub media_requests: Vec<crate::media_player::MediaRequest>,
-    /// `true` when a child document in another process changed.
-    pub child_frames_changed: bool,
+    /// `true` when the picture changed without a change of this page: a child document in another
+    /// process changed, or the text caret blinked.
+    pub needs_paint: bool,
     /// Messages about windows in other tabs.
     pub window_messages: Vec<crate::window_message::WindowMessage>,
 }

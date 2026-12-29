@@ -454,13 +454,14 @@ pub(crate) fn prepared_font_meta(font: &FontRef<'_>, font_id: FontId) -> Arc<Pre
     meta
 }
 
-/// Build [`PreparedScriptTables`] directly without touching global caches.
+/// Build [`PreparedScriptTables`] with lookups for the current feature overrides, which no cache
+/// keeps. The font metadata does not depend on them and comes from its cache.
 #[must_use]
 pub(crate) fn build_script_tables_uncached(
     font: &FontRef<'_>,
     script: ScriptKind,
 ) -> PreparedScriptTables {
-    let meta = Arc::new(PreparedFontMeta::from_font(font));
+    let meta = prepared_font_meta_for_ref(font);
     let gsub_lookups = if meta.has_gsub {
         prepare_gsub_lookups(font, script)
     } else {
@@ -706,4 +707,21 @@ pub(crate) fn insert_cached_width(
     }
     let header = WidthCacheHeader::new(font_id, axes, font_px, script, dir);
     WIDTH_CACHE.with(|cache| cache.borrow_mut().insert(header, text, width));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_font_without_an_id_is_read_once() {
+        // One more byte makes the copy another font than the bundled one.
+        let mut bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false).to_vec();
+        bytes.push(0);
+        let font = FontRef::new(&bytes).expect("font");
+        assert_eq!(bundled_font_id_for_bytes(&bytes), None);
+        let first = build_script_tables_uncached(&font, ScriptKind::Latin);
+        let second = build_script_tables_uncached(&font, ScriptKind::Common);
+        assert!(Arc::ptr_eq(&first.meta, &second.meta));
+    }
 }

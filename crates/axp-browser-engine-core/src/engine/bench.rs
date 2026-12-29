@@ -158,6 +158,7 @@ impl CoreRenderer {
             pending_raf: 0,
             mutation_seq: frame.mutation_seq,
             next_due_ms: None,
+            needs_paint: false,
             last_script_error: None,
             navigation: None,
             cancelled_fetch_ids: Vec::new(),
@@ -259,6 +260,7 @@ impl CoreRenderer {
         }
         self.build_tick_frame_result(
             frame_id,
+            advance_ms,
             max_hints,
             pending_timers,
             pending_raf,
@@ -308,6 +310,7 @@ impl CoreRenderer {
     fn build_tick_frame_result(
         &mut self,
         frame_id: u64,
+        advance_ms: u64,
         max_hints: usize,
         pending_timers: u32,
         pending_raf: u32,
@@ -330,6 +333,11 @@ impl CoreRenderer {
             Some(0)
         } else {
             next_due_ms
+        };
+        let caret = frame.blink_caret(advance_ms);
+        let next_due_ms = match (next_due_ms, caret.next_due_ms) {
+            (Some(page), Some(caret)) => Some(page.min(caret)),
+            (page, caret) => page.or(caret),
         };
         let navigation = frame.pending_navigation.take();
         let cancelled_fetch_ids = std::mem::take(&mut frame.pending_cancelled_fetch_ids);
@@ -364,6 +372,7 @@ impl CoreRenderer {
             pending_raf,
             mutation_seq,
             next_due_ms,
+            needs_paint: caret.needs_paint,
             last_script_error,
             navigation,
             cancelled_fetch_ids,
