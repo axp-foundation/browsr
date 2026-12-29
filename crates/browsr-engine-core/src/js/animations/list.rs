@@ -7,7 +7,7 @@ use crate::css::{
     running_animations, sync_still_animations,
 };
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
-use crate::js::doc_layout_cache::compute_doc_layout;
+use crate::js::doc_layout_runtime::with_doc_styles;
 use crate::js::dom_extras::current_media_env;
 use crate::js::ecmar_rt::{alloc_array, arg, string_of};
 use crate::js::element::{ElementHandle, require_live_handle};
@@ -101,7 +101,7 @@ fn update_styles(
     element: Option<&ElementHandle>,
 ) -> EcmaResult<usize> {
     if has_frames(vm, doc_id) {
-        return compute_doc_layout(vm, doc_id, |dom, _| animation_key(dom));
+        return Ok(with_doc_styles(vm, doc_id, |dom, _| animation_key(dom))?.unwrap_or_default());
     }
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, doc_id);

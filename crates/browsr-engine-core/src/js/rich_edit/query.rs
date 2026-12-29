@@ -232,8 +232,9 @@ fn computed_value(
         "fontname" => "font-family",
         _ => "background-color",
     };
-    crate::js::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |_, _, styles| {
+    crate::js::doc_layout_runtime::with_doc_styles(vm, doc_id, |_, styles| {
         let style = styles.get(&slot)?;
         crate::js::dom_extras::computed_property(style, property)
     })
+    .map(Option::flatten)
 }

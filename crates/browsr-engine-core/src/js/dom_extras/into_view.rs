@@ -2,10 +2,10 @@
 
 use ecmar::{EcmaResult, HeapKind, JsValue, Vm};
 
-use crate::js::doc_layout_cache::compute_doc_layout;
 use crate::js::ecmar_rt::{get_prop, make_resolved_promise};
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
+use crate::js::layout_queries_bridge::into_view_plan;
 
 use super::media_query::viewport_size_of;
 use super::scroll::{
@@ -131,32 +131,8 @@ fn into_view_steps(
     (block, inline): (ScrollLogicalPosition, ScrollLogicalPosition),
 ) -> Option<Vec<IntoViewStep>> {
     let doc_id = target.doc_id;
-    let (bounds, areas, root) = compute_doc_layout(vm, doc_id, |dom, tree| {
-        let bounds = tree.get(target.slot)?.bounds;
-        let mut areas = Vec::new();
-        for (slot, area) in tree.scroll_areas_around(target.slot) {
-            if slot == target.slot {
-                continue;
-            }
-            let (b, generation) = (tree.get(slot)?.bounds, dom.get(slot)?.generation);
-            areas.push((
-                slot,
-                generation,
-                area,
-                (b.x + area.port.x, b.y + area.port.y),
-            ));
-        }
-        let html = &dom.get(dom.document_slot())?.children;
-        let root = html
-            .iter()
-            .filter_map(|&slot| dom.get(slot))
-            .find(|node| node.tag().is_some_and(|t| t != "#doctype"))
-            .map(|node| (node.slot_index, node.generation))
-            .filter(|_| !tree.is_fixed_to_window(target.slot));
-        Some((bounds, areas, root))
-    })
-    .ok()
-    .flatten()?;
+    let plan = into_view_plan(vm, doc_id, target.slot)?;
+    let (bounds, areas, root) = (plan.bounds, plan.areas, plan.root);
     let (width, height) = (f64::from(bounds.width), f64::from(bounds.height));
     // The areas inside move the target before the areas around them do.
     let (mut x, mut y) = (f64::from(bounds.x), f64::from(bounds.y));

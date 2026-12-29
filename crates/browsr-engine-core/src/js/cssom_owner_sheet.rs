@@ -2,7 +2,7 @@
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::js::doc_layout_cache::invalidate_doc_layout_cache;
+use crate::js::doc_layout_runtime::invalidate_doc_layout_cache;
 use crate::js::ecmar_rt::{get_this_data, js_null, js_undef};
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::{read_doc_id, with_doc_dom};

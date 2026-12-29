@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::SlabDom;
-use crate::js::doc_layout_cache::invalidate_doc_layout_cache;
+use crate::js::doc_layout_runtime::invalidate_doc_layout_cache;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,

@@ -132,27 +132,18 @@ pub(super) fn element_get_client_rects(
             Vec::new(),
         )?));
     }
-    let (fragmented, (sx, sy)) = crate::js::doc_layout_cache::compute_client_layout(
+    let fragmented = crate::js::doc_layout_runtime::fragment_inline_rects_in_multicol(
         vm,
-        &handle,
-        |dom, tree, styles, scroll| {
-            let rects = crate::layout::fragment_inline_rects_in_multicol(
-                dom,
-                styles,
-                tree,
-                None,
-                handle.slot,
-            );
-            (rects, scroll)
-        },
+        handle.doc_id,
+        handle.slot,
     )?;
     if let Some(rects) = fragmented {
         let mut out = Vec::with_capacity(rects.len());
         for r in rects {
             let obj = crate::js::dom_ranges::build_dom_rect(
                 vm,
-                f64::from(r.x - sx),
-                f64::from(r.y - sy),
+                f64::from(r.x),
+                f64::from(r.y),
                 f64::from(r.width),
                 f64::from(r.height),
             )?;

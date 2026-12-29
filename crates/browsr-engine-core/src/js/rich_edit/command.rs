@@ -203,14 +203,17 @@ pub(super) fn selected_editor(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<Op
 
 /// Return whether the page shows all white space in the element `slot`.
 fn shows_all_spaces(vm: &mut Vm, doc_id: Option<u32>, slot: u32) -> EcmaResult<bool> {
-    crate::js::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |_, _, styles| {
-        styles.get(&slot).is_some_and(|style| {
-            matches!(
-                style.white_space,
-                WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
-            )
-        })
-    })
+    Ok(
+        crate::js::doc_layout_runtime::with_doc_styles(vm, doc_id, |_, styles| {
+            styles.get(&slot).is_some_and(|style| {
+                matches!(
+                    style.white_space,
+                    WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+                )
+            })
+        })?
+        .unwrap_or(false),
+    )
 }
 
 /// Remove the selected text of an editable element, which went to the clipboard.

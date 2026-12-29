@@ -6,7 +6,7 @@ use super::dialog::{ClosedBy, request_close};
 use super::invoker::popover_of_button;
 use super::popover::{self, hide_popovers_above, higher, popover_around};
 use crate::dom_top_layer::OpenLayer;
-use crate::js::doc_layout_cache::compute_client_layout;
+use crate::js::doc_layout_runtime::is_point_outside_box;
 use crate::js::ecmar_rt::{get_vm_data_mut, init_vm_data};
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
@@ -132,10 +132,7 @@ fn what_is_at(vm: &mut Vm, target: &ElementHandle, at: (f32, f32)) -> EcmaResult
     })?;
     // A click around a modal dialog also goes to the dialog.
     let is_outside = dialog == Some(target.slot)
-        && compute_client_layout(vm, target, |_, layout, _, scroll| {
-            let rect = layout.get(target.slot).map(|b| b.bounds);
-            rect.is_none_or(|rect| !rect.contains(at.0 + scroll.0, at.1 + scroll.1))
-        })?;
+        && is_point_outside_box(vm, target.doc_id, target.slot, at.0, at.1)?;
     Ok(Pressed {
         popover,
         dialog: dialog.filter(|_| !is_outside),

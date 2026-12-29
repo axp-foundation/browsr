@@ -65,6 +65,7 @@ mod intersection_tests;
 mod invalidation_tests;
 mod ipc_loop;
 mod layout_bridge_impl;
+mod layout_queries_impl;
 mod load_event;
 #[cfg(test)]
 mod load_event_tests;

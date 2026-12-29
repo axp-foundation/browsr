@@ -8,7 +8,6 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
 
-use crate::js::doc_layout_cache::compute_doc_layout;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
     alloc_object, arg, get_prop, get_vm_data, get_vm_data_mut, js_bool, js_num, js_undef,
@@ -16,9 +15,11 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::{read_doc_dom, with_doc_dom};
+use crate::js::layout_queries_bridge::{
+    ScrollAreaDto as ScrollArea, doc_scroll_extent, scroll_area as bridge_scroll_area,
+};
 use crate::js::page_scroll::{doc_scroll, set_doc_scroll};
 use crate::js::web_apis::{TimerEntry, push_host_timer};
-use crate::layout::ScrollArea;
 
 use super::computed_style::resolve_computed_style_data;
 use super::media_query::viewport_size_of;
@@ -167,11 +168,7 @@ pub(super) fn read_element_scroll_offset(
 }
 
 fn scroll_area(vm: &mut Vm, handle: &ElementHandle) -> Option<ScrollArea> {
-    compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-        tree.scroll_area(handle.slot).copied()
-    })
-    .ok()
-    .flatten()
+    bridge_scroll_area(vm, handle.doc_id, handle.slot)
 }
 
 /// Write the `(scrollLeft, scrollTop)` offset for `handle`. It is within the limits already.
@@ -299,39 +296,14 @@ fn effective_is_smooth(vm: &mut Vm, handle: &ElementHandle, behavior: ScrollBeha
 
 fn max_scroll_for_doc(vm: &mut Vm, doc_id: Option<u32>) -> (f64, f64) {
     let (vp_w, vp_h) = viewport_size_of(vm, doc_id);
-    let (max_w, max_h, child_max_w, child_max_h, root_slots) =
-        compute_doc_layout(vm, doc_id, |dom, tree| {
-            let mut max_w = 0.0_f64;
-            let mut max_h = 0.0_f64;
-            let mut child_max_w = 0.0_f64;
-            let mut child_max_h = 0.0_f64;
-            let mut roots = Vec::new();
-            for node in dom.iter_slots() {
-                if let Some(tag) = node.tag()
-                    && (tag.eq_ignore_ascii_case("html") || tag.eq_ignore_ascii_case("body"))
-                {
-                    roots.push((node.slot_index, node.generation));
-                }
-            }
-            let (reach_x, reach_y) = tree.reach();
-            max_w = max_w.max(f64::from(reach_x));
-            max_h = max_h.max(f64::from(reach_y));
-            for b in tree.boxes() {
-                if b.is_text || roots.iter().any(|&(s, _)| s == b.slot_index) {
-                    continue;
-                }
-                let (mut right, mut bottom) =
-                    (b.bounds.x + b.bounds.width, b.bounds.y + b.bounds.height);
-                if let Some(clip) = b.clip_rect {
-                    right = right.min(clip.x + clip.width);
-                    bottom = bottom.min(clip.y + clip.height);
-                }
-                child_max_w = child_max_w.max(f64::from(right.min(reach_x)));
-                child_max_h = child_max_h.max(f64::from(bottom.min(reach_y)));
-            }
-            (max_w, max_h, child_max_w, child_max_h, roots)
-        })
-        .unwrap_or((0.0, 0.0, 0.0, 0.0, Vec::new()));
+    let ext = doc_scroll_extent(vm, doc_id);
+    let (max_w, max_h, child_max_w, child_max_h, root_slots) = (
+        ext.max_w,
+        ext.max_h,
+        ext.child_max_w,
+        ext.child_max_h,
+        ext.roots,
+    );
     let (pad_r, pad_b) = doc_padding_end_overflow(vm, doc_id, &root_slots);
     let total_w = max_w.max(child_max_w + pad_r);
     let total_h = max_h.max(child_max_h + pad_b);

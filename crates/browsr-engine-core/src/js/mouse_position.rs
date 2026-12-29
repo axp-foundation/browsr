@@ -2,7 +2,7 @@
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::js::doc_layout_cache::compute_client_layout;
+use crate::js::doc_layout_runtime::padding_edge_origin;
 use crate::js::ecmar_rt::{define_stateless_accessor, get_prop, js_num};
 use crate::js::element::read_handle_from_value;
 use crate::js::iframe_lifecycle::active_doc_id;
@@ -58,11 +58,7 @@ fn offset_point(vm: &mut Vm, event: JsValue) -> EcmaResult<(f64, f64)> {
         return page_point(vm, event);
     };
     let (x, y) = client_point(vm, event)?;
-    let edge = compute_client_layout(vm, &target, |_, tree, _, (sx, sy)| {
-        let rect = tree.bounding_client_rect(target.slot, sx, sy)?;
-        let border = tree.client_metrics(target.slot)?;
-        Some((rect.x + border.client_left, rect.y + border.client_top))
-    })?;
+    let edge = padding_edge_origin(vm, target.doc_id, target.slot)?;
     let (left, top) = edge.unwrap_or((0.0, 0.0));
     Ok((x - f64::from(left), y - f64::from(top)))
 }

@@ -92,14 +92,14 @@ impl FrameJsRealm {
             crate::js::focus_forms::start_with_focus(realm.vm_mut(), &element);
         }
         if let Some((epoch, ref registry)) = self.pending_font_faces {
-            crate::js::doc_layout_cache::set_vm_font_faces(
+            crate::js::doc_layout_runtime::set_vm_font_faces(
                 realm.vm_mut(),
                 epoch,
                 Arc::clone(registry),
             );
         }
         if let Some((epoch, ref cache)) = self.pending_images {
-            crate::js::doc_layout_cache::set_vm_images(realm.vm_mut(), epoch, Arc::clone(cache));
+            crate::js::doc_layout_runtime::set_vm_images(realm.vm_mut(), epoch, Arc::clone(cache));
         }
         self.origin_url = base_url.map(str::to_owned);
         self.realm = Some(realm);
@@ -166,14 +166,14 @@ impl FrameJsRealm {
             let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
             let _ = crate::js::page_scroll::sync_scroll_positions(realm.vm_mut());
             if let Some((epoch, ref registry)) = self.pending_font_faces {
-                crate::js::doc_layout_cache::set_vm_font_faces(
+                crate::js::doc_layout_runtime::set_vm_font_faces(
                     realm.vm_mut(),
                     epoch,
                     Arc::clone(registry),
                 );
             }
             if let Some((epoch, ref cache)) = self.pending_images {
-                crate::js::doc_layout_cache::set_vm_images(
+                crate::js::doc_layout_runtime::set_vm_images(
                     realm.vm_mut(),
                     epoch,
                     Arc::clone(cache),

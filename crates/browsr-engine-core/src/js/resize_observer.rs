@@ -5,9 +5,6 @@ use std::cell::RefCell;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::css::{Display, StyleMap};
-use crate::dom::SlabDom;
-use crate::js::doc_layout_cache::compute_doc_layout_and_styles;
 use crate::js::dom_ranges::build_dom_rect;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, define_method, define_readonly_prop, get_prop, get_this_data,
@@ -19,11 +16,10 @@ use crate::js::element::{
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::layout_queries_bridge::resize_observer_size;
 use crate::js::observer::is_callable;
 use crate::js::uncaught::call_listener;
-use crate::layout::LayoutTree;
 
-const MAX_DEPTH: usize = 4_096;
 const LOOP_MESSAGE: &str = "ResizeObserver loop completed with undelivered notifications.";
 
 /// Box of the element that an observer watches.
@@ -266,52 +262,6 @@ pub(crate) fn remove_doc_resize_observers(vm: &mut Vm, doc_id: Option<u32>) {
     let _ = drop_idle_observers(vm);
 }
 
-/// Return how many elements are around `slot`.
-fn depth_of(dom: &SlabDom, slot: u32) -> usize {
-    std::iter::successors(dom.get(slot), |node| {
-        dom.get(node.shadow_host.unwrap_or(node.parent))
-    })
-    .take(MAX_DEPTH)
-    .count()
-}
-
-/// Return the size of the box of `slot`. An element without a box has the size zero.
-fn size_of(dom: &SlabDom, layout: &LayoutTree, styles: &StyleMap, slot: u32) -> Size {
-    let (Some(layout_box), Some(style), Some(node)) =
-        (layout.get(slot), styles.get(&slot), dom.get(slot))
-    else {
-        return Size::default();
-    };
-    let (width, height) = (layout_box.bounds.width, layout_box.bounds.height);
-    let is_flex_item = styles
-        .get(&node.parent)
-        .is_some_and(|parent| matches!(parent.display, Display::Flex | Display::Grid));
-    let is_replaced = node.tag().is_some_and(|tag| {
-        [
-            "img", "svg", "canvas", "video", "audio", "iframe", "embed", "object", "input",
-            "button", "select", "textarea",
-        ]
-        .iter()
-        .any(|known| tag.eq_ignore_ascii_case(known))
-    });
-    if style.display == Display::Inline && !is_flex_item && !is_replaced {
-        return Size::default();
-    }
-    let [top, right, bottom, left] = style.border_sides.used_widths();
-    let padding = &style.padding;
-    let [pad_top, pad_right, pad_bottom, pad_left] =
-        [padding.top, padding.right, padding.bottom, padding.left].map(|side| side.max(0.0));
-    Size {
-        left: pad_left,
-        top: pad_top,
-        content: (
-            (width - left - right - pad_left - pad_right).max(0.0),
-            (height - top - bottom - pad_top - pad_bottom).max(0.0),
-        ),
-        border: (width, height),
-    }
-}
-
 /// An element with a new size.
 struct Change {
     handle: ElementHandle,
@@ -333,13 +283,14 @@ fn changes_of(vm: &mut Vm, observer: JsValue) -> EcmaResult<Vec<Change>> {
     let mut changes = Vec::new();
     for (handle, watched, reported) in targets {
         let (slot, generation) = (handle.slot, handle.generation);
-        let (size, depth) =
-            compute_doc_layout_and_styles(vm, handle.doc_id, |dom, layout, styles| {
-                if dom.get_checked(slot, generation).is_none() {
-                    return (Size::default(), 0);
-                }
-                (size_of(dom, layout, styles, slot), depth_of(dom, slot))
-            })?;
+        let info = resize_observer_size(vm, handle.doc_id, slot, generation)?;
+        let size = Size {
+            left: info.left,
+            top: info.top,
+            content: info.content,
+            border: info.border,
+        };
+        let depth = info.depth;
         if reported != Some(size.of(watched)) {
             changes.push(Change {
                 handle,

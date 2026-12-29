@@ -10,6 +10,162 @@ use crate::js::{
 use crate::layout::{ImageDimensions, LayoutTree, Viewport, compute_layout_with_images};
 use crate::selection::text_point_at;
 
+/// Concrete [`DocLayoutRuntime`](crate::js::doc_layout_runtime::DocLayoutRuntime) delegating to
+/// the document layout cache.
+pub(super) struct EngineDocLayoutRuntime;
+
+impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime {
+    fn invalidate_doc_layout_cache(&self, vm: &mut ecmar::Vm, doc_id: u32) {
+        crate::js::doc_layout_cache::invalidate_doc_layout_cache(vm, doc_id);
+    }
+
+    fn flush_cis_for_rendering_if_needed(&self, vm: &mut ecmar::Vm) {
+        crate::js::doc_layout_cache::flush_cis_for_rendering_if_needed(vm);
+    }
+
+    fn set_vm_font_faces(
+        &self,
+        vm: &mut ecmar::Vm,
+        epoch: u64,
+        registry: std::sync::Arc<crate::font_face::FontFaceRegistry>,
+    ) {
+        crate::js::doc_layout_cache::set_vm_font_faces(vm, epoch, registry);
+    }
+
+    fn set_vm_images(
+        &self,
+        vm: &mut ecmar::Vm,
+        epoch: u64,
+        cache: crate::js::paint_bridge::OpaqueImageCache,
+    ) {
+        crate::js::doc_layout_cache::set_vm_images(vm, epoch, cache);
+    }
+
+    fn lookup_active_image(
+        &self,
+        vm: &ecmar::Vm,
+        base_url: Option<&str>,
+        src: &str,
+    ) -> Option<crate::js::doc_layout_runtime::ActiveImageInfo> {
+        crate::js::doc_layout_cache::lookup_active_image(vm, base_url, src).map(|img| {
+            crate::js::doc_layout_runtime::ActiveImageInfo {
+                width: img.width,
+                height: img.height,
+                rgba: img.rgba.clone(),
+            }
+        })
+    }
+
+    fn with_doc_styles(
+        &self,
+        vm: &mut ecmar::Vm,
+        doc_id: Option<u32>,
+        f: &mut dyn FnMut(&SlabDom, &StyleMap),
+    ) -> ecmar::EcmaResult<()> {
+        crate::js::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, _, styles| {
+            f(dom, styles);
+        })
+    }
+
+    fn padding_edge_origin(
+        &self,
+        vm: &mut ecmar::Vm,
+        doc_id: Option<u32>,
+        slot: u32,
+    ) -> ecmar::EcmaResult<Option<(f32, f32)>> {
+        let wanted = crate::js::page_scroll::doc_scroll(vm, doc_id);
+        crate::js::doc_layout_cache::compute_doc_layout_at(
+            vm,
+            doc_id,
+            Some(wanted),
+            |_, tree, _| {
+                let rect = tree.bounding_client_rect(slot, wanted.0, wanted.1)?;
+                let border = tree.client_metrics(slot)?;
+                Some((rect.x + border.client_left, rect.y + border.client_top))
+            },
+        )
+    }
+
+    fn first_rendered_slot(
+        &self,
+        vm: &mut ecmar::Vm,
+        doc_id: Option<u32>,
+        slots: &[u32],
+    ) -> ecmar::EcmaResult<Option<u32>> {
+        crate::js::doc_layout_cache::compute_doc_layout(vm, doc_id, |_, layout| {
+            slots.iter().copied().find(|&s| layout.is_rendered(s))
+        })
+    }
+
+    fn is_point_outside_box(
+        &self,
+        vm: &mut ecmar::Vm,
+        doc_id: Option<u32>,
+        slot: u32,
+        x: f32,
+        y: f32,
+    ) -> ecmar::EcmaResult<bool> {
+        let scroll = crate::js::page_scroll::doc_scroll(vm, doc_id);
+        crate::js::doc_layout_cache::compute_doc_layout_at(
+            vm,
+            doc_id,
+            Some(scroll),
+            |_, layout, _| {
+                let rect = layout.get(slot).map(|b| b.bounds);
+                rect.is_none_or(|r| !r.contains(x + scroll.0, y + scroll.1))
+            },
+        )
+    }
+
+    fn element_layout_metric(
+        &self,
+        vm: &mut ecmar::Vm,
+        doc_id: Option<u32>,
+        slot: u32,
+        kind: u8,
+    ) -> ecmar::EcmaResult<f32> {
+        crate::js::doc_layout_cache::compute_doc_layout(vm, doc_id, |_, tree| {
+            match kind {
+                0 => tree.offset_metrics(slot).map(|m| m.offset_width),
+                1 => tree.offset_metrics(slot).map(|m| m.offset_height),
+                2 => tree.client_metrics(slot).map(|m| m.client_width),
+                3 => tree.client_metrics(slot).map(|m| m.client_height),
+                _ => tree.scroll_metrics(slot).map(|m| m.scroll_height),
+            }
+            .unwrap_or(0.0)
+        })
+    }
+
+    fn fragment_inline_rects_in_multicol(
+        &self,
+        vm: &mut ecmar::Vm,
+        doc_id: Option<u32>,
+        slot: u32,
+    ) -> ecmar::EcmaResult<Option<Vec<LayoutRect>>> {
+        let (sx, sy) = crate::js::page_scroll::doc_scroll(vm, doc_id);
+        crate::js::doc_layout_cache::compute_doc_layout_at(
+            vm,
+            doc_id,
+            Some((sx, sy)),
+            |dom, tree, styles| {
+                crate::layout::fragment_inline_rects_in_multicol(dom, styles, tree, None, slot).map(
+                    |rects| {
+                        rects
+                            .into_iter()
+                            .map(|r| LayoutRect {
+                                x: r.x - sx,
+                                y: r.y - sy,
+                                width: r.width,
+                                height: r.height,
+                            })
+                            .collect()
+                    },
+                )
+            },
+        )
+    }
+}
+
 /// Coordinator-backed [`HostLayoutQueries`] implementation borrowing live document pipeline state.
 pub struct CoordinatorLayoutQueries<'a> {
     dom: &'a SlabDom,

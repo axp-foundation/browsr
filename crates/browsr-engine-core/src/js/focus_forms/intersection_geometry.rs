@@ -2,11 +2,10 @@
 
 use ecmar::{EcmaResult, Vm};
 
-use crate::css::Overflow;
-use crate::js::doc_layout_cache::compute_client_layout;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::element::ElementHandle;
 use crate::js::iframe::read_doc_dom;
+use crate::js::layout_queries_bridge::clipped_box_info;
 
 /// Most frames around an element that its visible part is cut to.
 const MAX_FRAME_DEPTH: usize = 16;
@@ -150,70 +149,29 @@ fn clip_in_document(
     part: Option<Edges>,
     stop: Option<&ElementHandle>,
 ) -> EcmaResult<Option<Clipped>> {
-    compute_client_layout(vm, handle, |dom, tree, styles, (sx, sy)| {
-        let edges = |slot: u32| {
-            let rect = tree.bounding_client_rect(slot, sx, sy)?;
-            Some(Edges {
-                left: rect.x,
-                top: rect.y,
-                right: rect.x + rect.width,
-                bottom: rect.y + rect.height,
-            })
+    let part_arr = part.map(|p| [p.left, p.top, p.right, p.bottom]);
+    let stop_key = stop.map(|s| (s.slot, s.generation));
+    let info = clipped_box_info(
+        vm,
+        handle.doc_id,
+        (handle.slot, handle.generation),
+        part_arr,
+        stop_key,
+    )?;
+    Ok(info.map(|c| {
+        let to_edges = |r: [f32; 4]| Edges {
+            left: r[0],
+            top: r[1],
+            right: r[2],
+            bottom: r[3],
         };
-        let padding_edges = |slot: u32| {
-            let border_box = edges(slot)?;
-            let inner = tree.client_metrics(slot)?;
-            let (left, top) = (
-                border_box.left + inner.client_left,
-                border_box.top + inner.client_top,
-            );
-            Some(Edges {
-                left,
-                top,
-                right: left + inner.client_width,
-                bottom: top + inner.client_height,
-            })
-        };
-        dom.get_checked(handle.slot, handle.generation)?;
-        let border_box = edges(handle.slot)?;
-        let padding_box = padding_edges(handle.slot)?;
-        let mut visible = Some(part.map_or(border_box, |part| {
-            part.moved(padding_box.left, padding_box.top)
-        }));
-        let mut met_stop = false;
-        let mut is_fixed = tree.get(handle.slot).is_some_and(|b| b.is_fixed);
-        let mut slot = dom.get(handle.slot)?.parent;
-        while let Some(node) = dom.get(slot) {
-            let is_stop = stop.is_some_and(|s| (s.slot, s.generation) == (slot, node.generation));
-            // The page scrolls and clips for `html` and `body`.
-            let is_page = node
-                .tag()
-                .is_none_or(|t| t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("body"));
-            if !is_fixed && !is_page {
-                let clips = styles.get(&slot).is_some_and(|s| {
-                    s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible
-                });
-                if clips
-                    && !is_stop
-                    && let Some(clip) = padding_edges(slot)
-                {
-                    visible = visible.and_then(|v| v.shared_with(clip));
-                }
-            }
-            if is_stop {
-                met_stop = true;
-                break;
-            }
-            is_fixed |= tree.get(slot).is_some_and(|b| b.is_fixed);
-            slot = node.parent;
+        Clipped {
+            border_box: to_edges(c.border_box),
+            padding_box: to_edges(c.padding_box),
+            visible: c.visible.map(to_edges),
+            met_stop: c.met_stop,
         }
-        Some(Clipped {
-            border_box,
-            padding_box,
-            visible,
-            met_stop,
-        })
-    })
+    }))
 }
 
 fn viewport_edges(vm: &Vm, doc_id: Option<u32>) -> Edges {

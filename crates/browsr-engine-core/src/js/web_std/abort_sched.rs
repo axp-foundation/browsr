@@ -303,7 +303,7 @@ fn drain_raf_batch(
 }
 
 fn flush_cis_step(vm: &mut Vm) {
-    crate::js::doc_layout_cache::flush_cis_for_rendering_if_needed(vm);
+    crate::js::doc_layout_runtime::flush_cis_for_rendering_if_needed(vm);
 }
 
 /// Fire exactly one wave of queued `requestAnimationFrame` and XR frame callbacks with `ts_ms`.

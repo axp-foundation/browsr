@@ -10,7 +10,6 @@ use super::html_forms::tree_root_slot;
 use crate::css::{Display, StyleMap};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::activation::is_focusable;
-use crate::js::doc_layout_cache::compute_doc_layout_and_styles;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::show_element;
 use crate::js::dom_ranges::read_range;
@@ -135,9 +134,11 @@ pub(crate) fn active_focused_handle_for_doc(
         clear_focus_fixup(vm, doc_id, &handle);
         return Ok(None);
     }
-    let hidden = compute_doc_layout_and_styles(vm, handle.doc_id, |dom, _, styles| {
-        is_display_none_chain(dom, styles, handle.slot)
-    })?;
+    let hidden =
+        crate::js::doc_layout_runtime::with_doc_styles(vm, handle.doc_id, |dom, styles| {
+            is_display_none_chain(dom, styles, handle.slot)
+        })?
+        .unwrap_or(false);
     if hidden {
         clear_focus_fixup(vm, doc_id, &handle);
         return Ok(None);
@@ -210,9 +211,11 @@ fn element_focus(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
         state.dom.is_connected(handle.slot) && is_focusable(&state.dom, handle.slot)
     })?;
     if focusable {
-        let hidden = compute_doc_layout_and_styles(vm, handle.doc_id, |dom, _, styles| {
-            is_display_none_chain(dom, styles, handle.slot)
-        })?;
+        let hidden =
+            crate::js::doc_layout_runtime::with_doc_styles(vm, handle.doc_id, |dom, styles| {
+                is_display_none_chain(dom, styles, handle.slot)
+            })?
+            .unwrap_or(false);
         if !hidden {
             focus_element(vm, &handle, FocusCause::Script)?;
             let stays = arg(args, 0)

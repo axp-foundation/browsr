@@ -367,7 +367,7 @@ pub(crate) fn take_top_doc_shared_layout(
 }
 
 /// Remove any cached layout and style state for child document `doc_id`.
-pub(super) fn invalidate_doc_layout_cache(vm: &mut Vm, doc_id: u32) {
+pub(crate) fn invalidate_doc_layout_cache(vm: &mut Vm, doc_id: u32) {
     if let Some(cache) = get_vm_data_mut::<DocLayoutCache>(vm) {
         cache.entries.remove(&Some(doc_id));
     }

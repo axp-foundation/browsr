@@ -105,8 +105,8 @@ pub(crate) fn lookup_image_rgba_for_element(
     let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
         .ok()
         .flatten();
-    let img = crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src)?;
-    Some((img.width, img.height, img.rgba.clone()))
+    let img = crate::js::doc_layout_runtime::lookup_active_image(vm, base_url.as_deref(), &src)?;
+    Some((img.width, img.height, img.rgba))
 }
 
 fn store_image_state(

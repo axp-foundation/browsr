@@ -376,7 +376,7 @@ fn lookup_cached_img_dims(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<
         .ok()
         .flatten();
     Ok(
-        crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src)
+        crate::js::doc_layout_runtime::lookup_active_image(vm, base_url.as_deref(), &src)
             .map(|img| (img.width, img.height)),
     )
 }
@@ -410,7 +410,7 @@ fn img_get_complete(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult
         .ok()
         .flatten();
     let loaded =
-        crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src).is_some();
+        crate::js::doc_layout_runtime::lookup_active_image(vm, base_url.as_deref(), &src).is_some();
     Ok(js_bool(loaded))
 }
 
@@ -438,7 +438,8 @@ fn img_decode(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsVal
         let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
             .ok()
             .flatten();
-        if crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src).is_none()
+        if crate::js::doc_layout_runtime::lookup_active_image(vm, base_url.as_deref(), &src)
+            .is_none()
         {
             let err = crate::js::ecmar_rt::make_dom_exception_obj(
                 vm,

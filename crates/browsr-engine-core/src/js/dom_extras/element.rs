@@ -630,16 +630,8 @@ fn element_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
 
 fn element_layout_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let val = crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-        match kind {
-            0 => tree.offset_metrics(handle.slot).map(|m| m.offset_width),
-            1 => tree.offset_metrics(handle.slot).map(|m| m.offset_height),
-            2 => tree.client_metrics(handle.slot).map(|m| m.client_width),
-            3 => tree.client_metrics(handle.slot).map(|m| m.client_height),
-            _ => tree.scroll_metrics(handle.slot).map(|m| m.scroll_height),
-        }
-        .unwrap_or(0.0)
-    })?;
+    let val =
+        crate::js::doc_layout_runtime::element_layout_metric(vm, handle.doc_id, handle.slot, kind)?;
     Ok(js_num(f64::from(val)))
 }
 

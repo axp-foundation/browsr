@@ -6,7 +6,7 @@ use ecmar::{EcmaResult, Vm};
 
 use crate::dom::SlabDom;
 use crate::js::activation::{is_focusable, is_tab_stop};
-use crate::js::doc_layout_cache::compute_doc_layout;
+use crate::js::doc_layout_runtime::first_rendered_slot;
 use crate::js::ecmar_rt::{get_vm_data_mut, init_vm_data};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::{
@@ -137,9 +137,7 @@ fn first_visible(
     if candidates.is_empty() {
         return Ok(None);
     }
-    compute_doc_layout(vm, layer.doc_id, |_, layout| {
-        candidates
-            .into_iter()
-            .find(|element| layout.is_rendered(element.slot))
-    })
+    let slots: Vec<u32> = candidates.iter().map(|c| c.slot).collect();
+    let found = first_rendered_slot(vm, layer.doc_id, &slots)?;
+    Ok(found.and_then(|slot| candidates.into_iter().find(|c| c.slot == slot)))
 }
