@@ -245,18 +245,6 @@ pub(super) fn discover_dynamic_dom_subresources(
         visited = visited.saturating_add(1);
         scan_dom_node_for_subresources(frame, idx, max_hints, &mut stack, &mut newly_found);
     }
-    let detached_imgs: Vec<u32> = frame
-        .dom
-        .iter_slots()
-        .filter(|s| {
-            s.tag().is_some_and(|t| t.eq_ignore_ascii_case("img"))
-                && !frame.dom.is_connected(s.slot_index)
-        })
-        .map(|s| s.slot_index)
-        .collect();
-    for idx in detached_imgs {
-        maybe_queue_dynamic_img(frame, idx, &mut newly_found);
-    }
     super::agent_nested::collect_nested_iframe_hints(frame, &mut newly_found);
     let agent_srcdocs = super::agent_routing::collect_agent_iframe_hints(
         &mut frame.agent_pool,
@@ -311,17 +299,33 @@ fn scan_dom_node_for_subresources(
         tag.eq_ignore_ascii_case("iframe"),
         tag.eq_ignore_ascii_case("img"),
     );
-    let (has_inline_style, is_nomodule) = (slot.attr("style").is_some(), slot.attr("nomodule").is_some());
+    let (has_inline_style, is_nomodule) = (
+        slot.attr("style").is_some(),
+        slot.attr("nomodule").is_some(),
+    );
     let (slot_index, generation) = (slot.slot_index, slot.generation);
-    let srcdoc_sb = is_iframe.then(|| slot.attr("srcdoc").map(|s| (slot.attr("sandbox").map(str::to_owned), s.to_owned()))).flatten();
-    let src_opt = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let raw_type = if is_script && src_opt.is_none() { slot.attr("type").map(str::trim).unwrap_or("").to_owned() } else { String::new() };
+    let srcdoc_sb = is_iframe
+        .then(|| {
+            slot.attr("srcdoc")
+                .map(|s| (slot.attr("sandbox").map(str::to_owned), s.to_owned()))
+        })
+        .flatten();
+    let src_opt = slot
+        .attr("src")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let raw_type = if is_script && src_opt.is_none() {
+        slot.attr("type").map(str::trim).unwrap_or("").to_owned()
+    } else {
+        String::new()
+    };
     let sandbox_opaque = is_iframe && crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0;
     if has_inline_style {
         super::subresource_hints::scan_inline_style_images(frame, idx, max_hints);
     }
     if is_img {
-        maybe_queue_dynamic_img(frame, idx, newly_found);
+        super::subresource_hints::maybe_queue_dynamic_img(frame, idx, newly_found);
         return;
     }
     if (!is_script && !is_iframe) || (is_script && is_nomodule) {
@@ -367,31 +371,6 @@ fn maybe_queue_inline_script_module(
             is_importmap,
             newly_found,
         );
-    }
-}
-
-fn maybe_queue_dynamic_img(
-    frame: &mut FrameState,
-    idx: u32,
-    newly_found: &mut Vec<WireSubresourceHint>,
-) {
-    let Some((slot_index, generation, src_owned)) = frame.dom.get(idx).and_then(|s| {
-        let src = s.attr("src").map(str::trim).filter(|v| !v.is_empty())?;
-        (!should_skip_subresource_src(src, false))
-            .then(|| (s.slot_index, s.generation, src.to_owned()))
-    }) else {
-        return;
-    };
-    let resolved = resolve_url_against_base(&frame.url, &src_owned);
-    if frame
-        .seen_subresource_urls
-        .insert(format!("img:{slot_index}:{generation}:{resolved}"))
-    {
-        frame.pending_image_urls.insert(resolved);
-        newly_found.push(WireSubresourceHint::get(
-            WireSubresourceKind::Image,
-            src_owned,
-        ));
     }
 }
 

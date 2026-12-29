@@ -9,7 +9,7 @@ use super::adapter::SocketPairAdapter;
 use super::bench::{MAX_SUBRESOURCE_ROUNDS, TickFrameOutcome};
 use super::net_bridge::{
     FetchedSubresource, build_subresource_headers, failed_document_subresource,
-    failed_fetch_subresource, fetch_page_subresources_streaming,
+    failed_fetch_subresource, failed_image_subresource, fetch_page_subresources_streaming,
 };
 use crate::error::HostError;
 use crate::held_commands::PageCommands;
@@ -233,6 +233,7 @@ impl SocketPairAdapter {
                         false,
                     )
                 }
+                WireSubresourceKind::Image => failed_image_subresource(hint.raw_url.clone(), 0),
                 WireSubresourceKind::Document => {
                     failed_document_subresource(hint.raw_url.clone(), 0)
                 }
@@ -332,7 +333,8 @@ impl SocketPairAdapter {
         HostError,
     > {
         let base_url = self.frame_url(frame_id).await.unwrap_or_default();
-        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut seen: HashSet<(std::mem::Discriminant<WireSubresourceKind>, String, String)> =
+            HashSet::new();
         let mut queue = initial_hints;
         let mut total_pushed = 0u64;
         let mut pending_nav: Option<axp_browser_ipc::WireNavigation> = None;
@@ -363,7 +365,9 @@ impl SocketPairAdapter {
                 let method = hint.method.as_deref().unwrap_or("GET").to_ascii_uppercase();
                 let resolved = super::net_bridge::resolve_subresource_url(&base_url, &hint.raw_url)
                     .unwrap_or_else(|| hint.raw_url.clone());
-                if is_uncached_kind || seen.insert((method, resolved)) {
+                if is_uncached_kind
+                    || seen.insert((std::mem::discriminant(&hint.kind), method, resolved))
+                {
                     batch.push(hint);
                 }
             }

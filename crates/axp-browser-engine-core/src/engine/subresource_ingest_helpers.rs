@@ -653,15 +653,13 @@ pub(super) fn seed_pending_image_urls(
             continue;
         }
         let raw = hint.raw_url.trim();
-        if raw.is_empty()
-            || raw
-                .get(..5)
-                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
-        {
+        if raw.is_empty() || super::bench_subresources::should_skip_subresource_src(raw, false) {
             continue;
         }
         let resolved = resolve_url_against_base(&frame.url, raw);
-        frame.pending_image_urls.insert(resolved);
+        if Url::parse(&resolved).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+            frame.pending_image_urls.insert(resolved);
+        }
     }
 }
 

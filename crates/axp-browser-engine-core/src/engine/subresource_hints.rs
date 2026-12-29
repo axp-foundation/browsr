@@ -104,28 +104,25 @@ pub(super) fn queue_css_image_hints(
         }
         let trimmed = raw_img_url.trim();
         if trimmed.is_empty()
-            || trimmed
-                .get(..5)
-                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+            || super::bench_subresources::should_skip_subresource_src(trimmed, false)
         {
             continue;
         }
         let resolved = resolve_url_against_base(stylesheet_base_url, trimmed);
-        if frame.seen_subresource_urls.contains(&resolved) {
+        if frame.seen_subresource_urls.contains(&resolved)
+            || !frame
+                .seen_subresource_urls
+                .insert(format!("img:{resolved}"))
+        {
             continue;
         }
-        if frame
-            .seen_subresource_urls
-            .insert(format!("img:{resolved}"))
-        {
-            frame.pending_image_urls.insert(resolved.clone());
-            frame
-                .pending_tick_subresources
-                .push(WireSubresourceHint::get(
-                    WireSubresourceKind::Image,
-                    resolved,
-                ));
-        }
+        frame.pending_image_urls.insert(resolved.clone());
+        frame
+            .pending_tick_subresources
+            .push(WireSubresourceHint::get(
+                WireSubresourceKind::Image,
+                resolved,
+            ));
     }
 }
 
@@ -176,6 +173,39 @@ pub(super) fn scan_inline_style_images(frame: &mut FrameState, slot_index: u32, 
     if let Some(css) = inline {
         let base_url = frame.url.clone();
         queue_css_image_hints(frame, &css, &base_url, max_hints);
+    }
+}
+
+/// Queue a dynamic `<img src>` image fetch hint when unseen and not a `data:` URL.
+pub(super) fn maybe_queue_dynamic_img(
+    frame: &mut FrameState,
+    idx: u32,
+    newly_found: &mut Vec<WireSubresourceHint>,
+) {
+    let Some((slot_index, generation, src_owned)) = frame.dom.get(idx).and_then(|s| {
+        let src = s.attr("src").map(str::trim).filter(|v| !v.is_empty())?;
+        (!super::bench_subresources::should_skip_subresource_src(src, false))
+            .then(|| (s.slot_index, s.generation, src.to_owned()))
+    }) else {
+        return;
+    };
+    let resolved = resolve_url_against_base(&frame.url, &src_owned);
+    if !frame
+        .seen_subresource_urls
+        .insert(format!("img:{slot_index}:{generation}:{resolved}"))
+    {
+        return;
+    }
+    if !frame.seen_subresource_urls.contains(&resolved)
+        && frame
+            .seen_subresource_urls
+            .insert(format!("img:{resolved}"))
+    {
+        frame.pending_image_urls.insert(resolved);
+        newly_found.push(WireSubresourceHint::get(
+            WireSubresourceKind::Image,
+            src_owned,
+        ));
     }
 }
 
