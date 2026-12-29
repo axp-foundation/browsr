@@ -2,10 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-
 use crate::dom::{NodeSlot, SlabDom};
 use crate::layout::Viewport;
-
 use super::anim_eval_css::{
     get_active_css_animation_time, set_pending_anim_elapsed_ms, take_pending_anim_elapsed_ms,
 };
@@ -174,7 +172,7 @@ pub(super) fn apply_active_keyframes(
         if prop.starts_with("--") {
             set_computed_custom_prop(style, &prop, val);
         } else if val.starts_with("calc-size(") {
-            set_computed_custom_prop(style, logical_to_physical_sizing(style, &prop), val);
+            set_calc_size_prop(style, &prop, val);
         } else {
             apply_anim_declaration(style, &mut flags, &prop, &val);
         }
@@ -216,6 +214,8 @@ pub(super) fn set_computed_custom_prop(style: &mut ComputedStyle, prop: &str, va
         .get_or_insert_with(Default::default)
         .insert(prop.to_owned(), value);
 }
+
+pub(super) fn set_calc_size_prop(style: &mut ComputedStyle, prop: &str, value: String) { let p = logical_to_physical_sizing(style, prop); super::calc_size::sync_calc_size_axis_len(style, p, &value); set_computed_custom_prop(style, p, value); }
 
 fn apply_final_keyframe_direct(
     style: &mut ComputedStyle,

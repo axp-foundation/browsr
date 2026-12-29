@@ -2,7 +2,7 @@
 
 use cssparser::{ParseError, Parser, Token};
 
-use super::types::ComputedStyle;
+use super::types::{ComputedStyle, Length};
 use super::units::{LengthContext, format_finite_css_num, parse_number_with_ctx};
 
 fn physical_sizing_prop(property: &str, vertical: bool) -> Option<&'static str> {
@@ -20,6 +20,31 @@ fn physical_sizing_prop(property: &str, vertical: bool) -> Option<&'static str> 
         "max-inline-size" => Some(if vertical { "max-height" } else { "max-width" }),
         "max-block-size" => Some(if vertical { "max-width" } else { "max-height" }),
         _ => None,
+    }
+}
+
+/// Keep `style.width` / `style.height` synced with a `calc-size()` keyword basis so layout
+/// intrinsic measurement does not short-circuit on a stale definite `Length::Px`.
+pub(super) fn sync_calc_size_axis_len(style: &mut ComputedStyle, phys: &str, raw: &str) {
+    let target = match phys {
+        "width" => &mut style.width,
+        "height" => &mut style.height,
+        _ => return,
+    };
+    let Some(basis) = calc_size_basis(raw) else {
+        return;
+    };
+    match basis.trim().to_ascii_lowercase().as_str() {
+        "min-content" => *target = Length::MinContent,
+        "max-content" => *target = Length::MaxContent,
+        "fit-content" => *target = Length::FitContent(None),
+        "auto" | "any" => {
+            *target = Length::Auto;
+        }
+        "stretch" | "-webkit-fill-available" | "-moz-available" => {
+            *target = Length::Percent(100.0);
+        }
+        _ => {}
     }
 }
 
@@ -45,6 +70,7 @@ pub(super) fn apply_calc_size_declaration(
             16.0
         };
         if canonicalize_calc_size(v, font_px, root_px).is_some() {
+            sync_calc_size_axis_len(style, phys, v);
             style
                 .computed_colors
                 .get_or_insert_with(Box::default)
@@ -657,5 +683,29 @@ mod tests {
         approx("calc-size(max-content, 60px + size * 0.4)", 125.0, 110.0);
         approx("calc-size(max-content, 150px + size * -0.5)", 125.0, 87.5);
         approx("calc-size(100px, size * 0.5 + 10px)", 999.0, 60.0);
+    }
+
+    #[test]
+    fn calc_size_declaration_syncs_keyword_basis_axis_length() {
+        let mut style = ComputedStyle {
+            width: Length::Px(100.0),
+            ..ComputedStyle::default()
+        };
+        let ctx = LengthContext::default();
+        assert!(apply_calc_size_declaration(
+            &mut style,
+            "inline-size",
+            "calc-size(max-content, -30px + size * 1.3)",
+            &ctx,
+        ));
+        assert_eq!(style.width, Length::MaxContent);
+        assert_eq!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("width"))
+                .map(String::as_str),
+            Some("calc-size(max-content, -30px + size * 1.3)")
+        );
     }
 }
