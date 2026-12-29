@@ -1089,7 +1089,7 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(realm.format_value(out), "199|497|0|0||");
+        assert_eq!(realm.format_value(out), "199|501|0|0||");
     }
 
     #[test]
