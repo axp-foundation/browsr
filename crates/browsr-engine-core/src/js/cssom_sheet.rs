@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::dom::SlabDom;
 use crate::js::doc_layout_runtime::invalidate_doc_layout_cache;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
@@ -196,19 +195,6 @@ pub(crate) fn active_shadow_adopted_css_for_doc(
 fn adopted_gc_root(vm: &Vm) -> Option<&AdoptedSheetsGcRoot> {
     let root = get_vm_data::<AdoptedSheetsState>(vm)?.gc_root?;
     vm.host_data::<AdoptedSheetsGcRoot>(root)
-}
-
-pub(super) fn slot_to_el_handle(
-    dom: &SlabDom,
-    slot: u32,
-    doc_id: Option<u32>,
-) -> Option<ElementHandle> {
-    let node = dom.get(slot)?;
-    Some(ElementHandle {
-        slot: node.slot_index,
-        generation: node.generation,
-        doc_id,
-    })
 }
 
 /// Remove adopted stylesheets and cached layout tree belonging to child iframe `doc_id`.
@@ -800,7 +786,7 @@ mod tests {
     use ecmar::Realm;
 
     use crate::css::ColorScheme;
-    use crate::dom::parse_html_chunked;
+    use crate::dom::{SlabDom, parse_html_chunked};
     use crate::js::backend::JsLimits;
     use crate::js::dom_bridge::{DomBridgeState, install_dom_globals};
     use crate::js::dom_extras::{notify_media_query_changes, set_viewport_media};

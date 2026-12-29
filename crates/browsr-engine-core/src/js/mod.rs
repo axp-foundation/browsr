@@ -91,7 +91,7 @@ mod frame_promise_tests;
 pub(crate) mod frame_tree;
 pub(crate) mod gc_roots;
 mod history;
-mod hit_test_3d;
+pub(crate) mod hit_style_bridge;
 mod host_layout_queries;
 mod html_serialize;
 pub(crate) mod http_cache;

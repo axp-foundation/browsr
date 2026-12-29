@@ -5,10 +5,6 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
-use crate::css::{
-    Display, InteractionState, PseudoElementKind, Transform2D, compute_pseudo_styles,
-};
-use crate::js::doc_layout_cache::compute_doc_layout_and_styles;
 use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_stateless_accessor, define_stateless_method,
@@ -18,8 +14,8 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{
     ElementHandle, dom_prototypes, read_handle_from_value, require_live_handle,
 };
+use crate::js::hit_style_bridge::{el_box_origin, pseudo_box_origin, pseudo_box_quad};
 use crate::js::internal_roots::{get_realm_state, pin_realm_gc_root, set_realm_state};
-use crate::layout::{LayoutBox, LayoutTree, Rect};
 
 /// Host data attached to each `CSSPseudoElement` instance.
 struct CssPseudoElementData {
@@ -78,12 +74,15 @@ enum BoxModelKind {
     Margin,
 }
 
-#[derive(Clone, Copy)]
-struct BoxQuadPoints {
-    p1: (f64, f64),
-    p2: (f64, f64),
-    p3: (f64, f64),
-    p4: (f64, f64),
+impl BoxModelKind {
+    fn code(self) -> u8 {
+        match self {
+            Self::Content => 0,
+            Self::Padding => 1,
+            Self::Border => 2,
+            Self::Margin => 3,
+        }
+    }
 }
 
 /// Install `CSSPseudoElement` and `Element.prototype.pseudo(type)` onto the realm.
@@ -145,15 +144,6 @@ fn canonicalize_pseudo_type(raw: &str) -> Option<&'static str> {
         "::after" => Some("::after"),
         "::marker" => Some("::marker"),
         "::backdrop" => Some("::backdrop"),
-        _ => None,
-    }
-}
-
-fn pseudo_kind_for_type(pseudo_type: &str) -> Option<PseudoElementKind> {
-    match pseudo_type {
-        "::before" => Some(PseudoElementKind::Before),
-        "::after" => Some(PseudoElementKind::After),
-        "::marker" => Some(PseudoElementKind::Marker),
         _ => None,
     }
 }
@@ -249,127 +239,6 @@ fn parse_geometry_source(vm: &mut Vm, val: JsValue) -> Option<GeometrySource> {
     None
 }
 
-fn find_pseudo_layout_box<'a>(
-    layout: &'a LayoutTree,
-    dom: &crate::dom::SlabDom,
-    styles: &crate::css::StyleMap,
-    env: &crate::css::MediaEnv,
-    handle: ElementHandle,
-    pseudo_type: &str,
-) -> Option<(&'a LayoutBox, crate::css::ComputedStyle)> {
-    let want_kind = pseudo_kind_for_type(pseudo_type)?;
-    let pseudo_styles = compute_pseudo_styles(dom, styles, env, &InteractionState::default());
-    let target_style = pseudo_styles
-        .get(&(handle.slot, want_kind))
-        .filter(|s| s.display != Display::None)?
-        .clone();
-
-    let mut active_kinds = Vec::with_capacity(3);
-    for kind in [
-        PseudoElementKind::Marker,
-        PseudoElementKind::Before,
-        PseudoElementKind::After,
-    ] {
-        if pseudo_styles
-            .get(&(handle.slot, kind))
-            .is_some_and(|s| s.display != Display::None)
-        {
-            active_kinds.push(kind);
-        }
-    }
-    let kind_idx = active_kinds.iter().position(|&k| k == want_kind)?;
-    let mut matching_boxes = layout
-        .boxes()
-        .iter()
-        .filter(|b| b.is_pseudo && !b.is_text && b.slot_index == handle.slot);
-    let chosen = matching_boxes.nth(kind_idx).or_else(|| {
-        layout
-            .boxes()
-            .iter()
-            .find(|b| b.is_pseudo && !b.is_text && b.slot_index == handle.slot)
-    })?;
-    Some((chosen, target_style))
-}
-
-fn adjusted_box_rect(
-    lbox: &LayoutBox,
-    style: &crate::css::ComputedStyle,
-    kind: BoxModelKind,
-) -> Rect {
-    let rect = lbox.bounds;
-    let (bt, br, bb, bl) = match lbox.effects.as_deref() {
-        Some(e) => (
-            e.border_sides.top.width,
-            e.border_sides.right.width,
-            e.border_sides.bottom.width,
-            e.border_sides.left.width,
-        ),
-        None => (
-            style.border_width,
-            style.border_width,
-            style.border_width,
-            style.border_width,
-        ),
-    };
-    let (pt, pr, pb, pl) = (
-        style.padding.top,
-        style.padding.right,
-        style.padding.bottom,
-        style.padding.left,
-    );
-    match kind {
-        BoxModelKind::Border => rect,
-        BoxModelKind::Padding => Rect {
-            x: rect.x + bl,
-            y: rect.y + bt,
-            width: (rect.width - bl - br).max(0.0),
-            height: (rect.height - bt - bb).max(0.0),
-        },
-        BoxModelKind::Content => Rect {
-            x: rect.x + bl + pl,
-            y: rect.y + bt + pt,
-            width: (rect.width - bl - br - pl - pr).max(0.0),
-            height: (rect.height - bt - bb - pt - pb).max(0.0),
-        },
-        BoxModelKind::Margin => Rect {
-            x: rect.x - style.margin.left,
-            y: rect.y - style.margin.top,
-            width: (rect.width + style.margin.left + style.margin.right).max(0.0),
-            height: (rect.height + style.margin.top + style.margin.bottom).max(0.0),
-        },
-    }
-}
-
-fn transform_rect_to_quad(rect: Rect, transform: Option<Transform2D>) -> BoxQuadPoints {
-    let (x, y, w, h) = (
-        f64::from(rect.x),
-        f64::from(rect.y),
-        f64::from(rect.width),
-        f64::from(rect.height),
-    );
-    let Some(t) = transform else {
-        return BoxQuadPoints {
-            p1: (x, y),
-            p2: (x + w, y),
-            p3: (x + w, y + h),
-            p4: (x, y + h),
-        };
-    };
-    let cx = x + w * 0.5;
-    let cy = y + h * 0.5;
-    let tx = f64::from(t.translate_x) + w * f64::from(t.translate_pct_x) / 100.0;
-    let ty = f64::from(t.translate_y) + h * f64::from(t.translate_pct_y) / 100.0;
-    let sx = f64::from(t.scale_x);
-    let sy = f64::from(t.scale_y);
-    let apply = |px: f64, py: f64| ((px - cx) * sx + cx + tx, (py - cy) * sy + cy + ty);
-    BoxQuadPoints {
-        p1: apply(x, y),
-        p2: apply(x + w, y),
-        p3: apply(x + w, y + h),
-        p4: apply(x, y + h),
-    }
-}
-
 fn resolve_source_origin(
     vm: &mut Vm,
     default_doc: Option<u32>,
@@ -377,20 +246,11 @@ fn resolve_source_origin(
 ) -> EcmaResult<Option<(f64, f64)>> {
     match source {
         GeometrySource::Document(_) => Ok(Some((0.0, 0.0))),
-        GeometrySource::Element(el) => {
-            compute_doc_layout_and_styles(vm, el.doc_id, |_d, layout, _s| {
-                layout
-                    .box_for_slot(el.slot)
-                    .map(|b| (f64::from(b.bounds.x), f64::from(b.bounds.y)))
-            })
-        }
+        GeometrySource::Element(el) => el_box_origin(vm, el.doc_id, el.slot),
         GeometrySource::Pseudo(el, pseudo_type) => {
             let doc_id = el.doc_id.or(default_doc);
             let env = media_env_for_doc(vm, doc_id);
-            compute_doc_layout_and_styles(vm, doc_id, |dom, layout, styles| {
-                find_pseudo_layout_box(layout, dom, styles, &env, el, pseudo_type)
-                    .map(|(b, _)| (f64::from(b.bounds.x), f64::from(b.bounds.y)))
-            })
+            pseudo_box_origin(vm, doc_id, el.slot, pseudo_type, &env)
         }
     }
 }
@@ -469,28 +329,29 @@ fn pseudo_get_box_quads(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRes
         .and_then(|v| parse_geometry_source(vm, v));
 
     let env = media_env_for_doc(vm, handle.doc_id);
-    let quad_opt = compute_doc_layout_and_styles(vm, handle.doc_id, |dom, layout, styles| {
-        let (lbox, pstyle) =
-            find_pseudo_layout_box(layout, dom, styles, &env, handle.clone(), pseudo_type)?;
-        let rect = adjusted_box_rect(lbox, &pstyle, box_kind);
-        let transform = lbox.effects.as_deref().map(|e| e.transform);
-        Some(transform_rect_to_quad(rect, transform))
-    })?;
+    let quad_opt = pseudo_box_quad(
+        vm,
+        handle.doc_id,
+        handle.slot,
+        pseudo_type,
+        box_kind.code(),
+        &env,
+    )?;
     let Some(mut quad) = quad_opt else {
         return Ok(JsValue::from_handle(alloc_array(vm, Vec::new())?));
     };
     if let Some(src) = rel_source
         && let Some((rx, ry)) = resolve_source_origin(vm, handle.doc_id, src)?
     {
-        for p in [&mut quad.p1, &mut quad.p2, &mut quad.p3, &mut quad.p4] {
+        for p in &mut quad {
             p.0 -= rx;
             p.1 -= ry;
         }
     }
-    let p1 = make_dom_point(vm, quad.p1.0, quad.p1.1, 0.0, 1.0)?;
-    let p2 = make_dom_point(vm, quad.p2.0, quad.p2.1, 0.0, 1.0)?;
-    let p3 = make_dom_point(vm, quad.p3.0, quad.p3.1, 0.0, 1.0)?;
-    let p4 = make_dom_point(vm, quad.p4.0, quad.p4.1, 0.0, 1.0)?;
+    let p1 = make_dom_point(vm, quad[0].0, quad[0].1, 0.0, 1.0)?;
+    let p2 = make_dom_point(vm, quad[1].0, quad[1].1, 0.0, 1.0)?;
+    let p3 = make_dom_point(vm, quad[2].0, quad[2].1, 0.0, 1.0)?;
+    let p4 = make_dom_point(vm, quad[3].0, quad[3].1, 0.0, 1.0)?;
     let dom_quad = make_dom_quad(vm, [p1, p2, p3, p4])?;
     Ok(JsValue::from_handle(alloc_array(vm, vec![dom_quad])?))
 }

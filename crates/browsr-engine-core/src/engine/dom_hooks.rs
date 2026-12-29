@@ -59,6 +59,9 @@ pub(crate) fn ensure_dom_hooks() {
         crate::js::layout_queries_bridge::register_layout_queries_bridge(
             &super::layout_queries_impl::EngineLayoutQueriesBridge,
         );
+        crate::js::hit_style_bridge::register_hit_style_bridge(
+            &super::hit_style_impl::EngineHitStyleBridge,
+        );
         #[cfg(feature = "bench-cpu-clock")]
         crate::js::register_cpu_clock_hook(browsr_ipc::current_thread_cpu_time_ns);
     });

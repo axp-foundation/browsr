@@ -45,6 +45,8 @@ mod frame_state_scripts;
 mod history_steps;
 #[cfg(test)]
 mod history_steps_tests;
+mod hit_style_impl;
+mod hit_test_3d;
 mod iframe_ingest;
 #[cfg(test)]
 mod iframe_input_tests;

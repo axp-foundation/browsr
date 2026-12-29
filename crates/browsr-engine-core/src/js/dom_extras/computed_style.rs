@@ -596,10 +596,8 @@ fn resolve_generated_pseudo_snapshot(
     u64,
     Option<Box<PendingLayout>>,
 ) {
-    let pseudo_data = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
-        vm,
-        handle.doc_id,
-        |dom, _, styles| {
+    let pseudo_data =
+        crate::js::doc_layout_runtime::with_doc_styles(vm, handle.doc_id, |dom, styles| {
             dom.get_checked(handle.slot, handle.generation)?;
             let ps = match pseudo {
                 "::before" => styles.pseudo_before(handle.slot),
@@ -607,10 +605,10 @@ fn resolve_generated_pseudo_snapshot(
                 _ => None,
             }?;
             Some(serialize_for_node(ps, None))
-        },
-    )
-    .ok()
-    .flatten();
+        })
+        .ok()
+        .flatten()
+        .flatten();
     if let Some(data) = pseudo_data
         && let Some((key, epoch)) = current_snapshot_state(vm, handle)
     {

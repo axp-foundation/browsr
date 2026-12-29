@@ -202,14 +202,13 @@ fn target_node_at_point(
     let doc_id = read_doc_id(vm, this);
     let x = arg_f64(vm, args, 0).unwrap_or(0.0) as f32;
     let y = arg_f64(vm, args, 1).unwrap_or(0.0) as f32;
-    let hit = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
-        vm,
-        doc_id,
-        |dom, tree, styles| {
-            let slot = crate::js::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
-            crate::js::web_apis::slot_to_handle(dom, slot, doc_id)
+    let hit = crate::js::hit_style_bridge::element_from_point_3d(vm, doc_id, x, y)?.map(
+        |(slot, generation)| ElementHandle {
+            slot,
+            generation,
+            doc_id,
         },
-    )?;
+    );
     if let Some(h) = hit {
         return Ok(Some(h));
     }
@@ -359,35 +358,7 @@ fn textarea_caret_offset_at_point(
     if val_str.is_empty() {
         return 0;
     }
-    let metrics = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
-        vm,
-        h.doc_id,
-        |_dom, tree, styles| {
-            let rect = tree.bounding_client_rect(h.slot, 0.0, 0.0)?;
-            let style = styles.get(&h.slot)?;
-            let pad_l = f64::from(style.padding.left.max(0.0));
-            let pad_t = f64::from(style.padding.top.max(0.0));
-            let pad_r = f64::from(style.padding.right.max(0.0));
-            let borders = style.border_sides.used_widths();
-            let font_size = f64::from(style.font_size.max(1.0));
-            let line_h = f64::from(
-                style
-                    .line_height
-                    .resolve_px(style.font_size, style.font_size * 1.2),
-            )
-            .max(1.0);
-            Some((
-                f64::from(rect.x) + f64::from(borders[3]) + pad_l,
-                f64::from(rect.y) + f64::from(borders[0]) + pad_t,
-                (f64::from(rect.width) - f64::from(borders[3] + borders[1]) - pad_l - pad_r)
-                    .max(1.0),
-                font_size,
-                line_h,
-            ))
-        },
-    )
-    .ok()
-    .flatten();
+    let metrics = crate::js::hit_style_bridge::textarea_caret_metrics(vm, h.doc_id, h.slot);
     let Some((origin_x, origin_y, content_w, font_size, line_h)) = metrics else {
         return 0;
     };
