@@ -13,7 +13,7 @@ use crate::js::ecmar_rt::{
     make_dom_exception_obj, make_pending_promise, make_resolved_promise, pin_internal_gc_root,
     set_vm_data,
 };
-use crate::js::element::{ElementHandle, require_live_handle};
+use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::event_ctors::build_event_object;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 
@@ -125,6 +125,7 @@ struct AnimationState {
     props: Vec<String>,
     underlying: HashMap<String, String>,
     original_inline: HashMap<String, String>,
+    writing_mode: String,
     allow_keyword_size: bool,
     opts: AnimationOptions,
     play_state: String,
@@ -193,6 +194,43 @@ fn is_callable(vm: &Vm, val: JsValue) -> bool {
     })
 }
 
+fn is_logical_prop(prop: &str) -> bool {
+    const P: &[&str] = &["margin-block", "margin-inline", "padding-block", "padding-inline"];
+    const Q: &[&str] = &["inset-block", "inset-inline", "border-block", "border-inline"];
+    matches!(prop, "block-size" | "inline-size" | "min-block-size" | "min-inline-size")
+        || matches!(prop, "max-block-size" | "max-inline-size")
+        || P.iter().chain(Q.iter()).any(|p| prop.starts_with(p))
+}
+
+fn read_computed_writing_mode(vm: &mut Vm, target_val: JsValue, target: &ElementHandle) -> String {
+    let key = "writing-mode".to_owned();
+    let (_, map) = capture_underlying_styles(vm, target_val, target, std::slice::from_ref(&key));
+    map.get(&key).cloned().unwrap_or_default()
+}
+
+fn refresh_if_writing_mode_changed(vm: &mut Vm, anim: Handle) {
+    let Some((target, prev_wm, props, orig)) = vm
+        .host_data::<AnimationState>(anim)
+        .filter(|st| st.props.iter().any(|p| is_logical_prop(p)))
+        .map(|st| (st.target.clone(), st.writing_mode.clone(), st.props.clone(), st.original_inline.clone()))
+    else {
+        return;
+    };
+    let Ok(target_h) = make_element_object(target.clone(), vm) else { return };
+    let target_val = JsValue::from_handle(target_h);
+    let cur_wm = read_computed_writing_mode(vm, target_val, &target);
+    if cur_wm.is_empty() || cur_wm == prev_wm {
+        return;
+    }
+    restore_inline_styles(vm, &target, &orig);
+    let (_, new_underlying) = capture_underlying_styles(vm, target_val, &target, &props);
+    if let Some(st) = vm.host_data_mut::<AnimationState>(anim) {
+        st.writing_mode = cur_wm;
+        st.underlying = new_underlying;
+    }
+    apply_animation_at_current_time(vm, anim);
+}
+
 fn apply_animation_at_current_time(vm: &Vm, anim: Handle) {
     let update = vm.host_data::<AnimationState>(anim).map(|st| {
         let styles = st
@@ -242,6 +280,7 @@ fn dispatch_animation_event(vm: &mut Vm, anim: Handle, event_type: &str) {
 }
 
 fn finish_animation(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
+    refresh_if_writing_mode_changed(vm, anim);
     let anim_val = JsValue::from_handle(anim);
     let (reg_id, resolve, should_settle, target, styles_to_apply) =
         match vm.host_data_mut::<AnimationState>(anim) {
@@ -385,6 +424,7 @@ fn attach_animation_timing_props(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                 st.current_time = next;
             }
             if let Some(h) = this.as_handle() {
+                refresh_if_writing_mode_changed(vm, h);
                 apply_animation_at_current_time(vm, h);
             }
             Ok(js_undef())
@@ -513,28 +553,14 @@ fn attach_animation_props(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
 }
 
 fn attach_animation_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
-    define_method(
-        vm,
-        anim,
-        "finish",
-        Box::new(|vm, this, _| {
-            if let Some(h) = this.as_handle() {
-                finish_animation(vm, h)?;
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    define_method(
-        vm,
-        anim,
-        "cancel",
-        Box::new(|vm, this, _| {
-            if let Some(h) = this.as_handle() {
-                cancel_animation(vm, h)?;
-            }
-            Ok(js_undef())
-        }),
-    )?;
+    define_method(vm, anim, "finish", Box::new(|vm, this, _| {
+        if let Some(h) = this.as_handle() { finish_animation(vm, h)?; }
+        Ok(js_undef())
+    }))?;
+    define_method(vm, anim, "cancel", Box::new(|vm, this, _| {
+        if let Some(h) = this.as_handle() { cancel_animation(vm, h)?; }
+        Ok(js_undef())
+    }))?;
     define_method(
         vm,
         anim,
@@ -597,6 +623,9 @@ fn attach_animation_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         anim,
         "commitStyles",
         Box::new(|vm, this, _| {
+            if let Some(h) = this.as_handle() {
+                refresh_if_writing_mode_changed(vm, h);
+            }
             let target_and_styles = get_this_data::<AnimationState>(vm, this)
                 .map(|st| (st.target.clone(), st.final_styles()));
             if let Some((target, styles)) = target_and_styles {
@@ -678,6 +707,11 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
     let opts = parse_options(vm, arg(args, 1));
     expand_font_shorthand_keyframes(vm, this, &target, &mut keyframes, &mut props);
     let (original_inline, underlying) = capture_underlying_styles(vm, this, &target, &props);
+    let writing_mode = if props.iter().any(|p| is_logical_prop(p)) {
+        read_computed_writing_mode(vm, this, &target)
+    } else {
+        String::new()
+    };
     let allow_keyword_size = target_allows_keyword_size(vm, this);
     resolve_keyframe_keywords(vm, this, &target, &original_inline, &mut keyframes);
     let doc_id = target.doc_id;
@@ -693,6 +727,7 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
         props,
         underlying,
         original_inline,
+        writing_mode,
         allow_keyword_size,
         opts,
         play_state: "running".to_owned(),
@@ -877,5 +912,23 @@ mod tests {
                 "cc-bg:rgba(0, 153, 102, 0.627)",
             ]
         );
+    }
+
+    #[test]
+    fn implicit_logical_animation_refreshes_on_writing_mode_change() {
+        let logs = run(
+            r#"<html><body><div id="d" style="width: 100px; height: 200px;"></div></body></html>"#,
+            r#"
+            const d = document.getElementById("d");
+            const anim = d.animate({ blockSize: "300px" }, { duration: 1000, fill: "forwards" });
+            anim.pause();
+            anim.currentTime = 500;
+            console.log("before:" + d.style.blockSize);
+            d.style.writingMode = "vertical-rl";
+            anim.currentTime = 500;
+            console.log("after:" + d.style.blockSize);
+            "#,
+        );
+        assert_eq!(logs, vec!["before:250px", "after:200px"]);
     }
 }
