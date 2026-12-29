@@ -89,7 +89,9 @@ impl Editor {
             let frame = &self.renderer.frames[&self.page];
             (frame.viewport.width as u32, frame.viewport.height as u32)
         };
-        let reply = self.renderer.capture_page(self.page, size.0, size.1, false);
+        let reply = self
+            .renderer
+            .capture_page(self.page, size.0, size.1, false, true);
         let RendererToHost::CaptureFrame {
             width,
             height,

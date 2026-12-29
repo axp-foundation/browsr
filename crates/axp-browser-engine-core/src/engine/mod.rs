@@ -29,6 +29,8 @@ mod ecmar_runner;
 mod editor_tests;
 #[cfg(test)]
 mod element_scroll_tests;
+#[cfg(test)]
+mod embedded_paint_tests;
 mod fetch_hints;
 mod field_view;
 mod find_in_page;
@@ -96,6 +98,7 @@ mod save_link_tests;
 #[cfg(test)]
 mod script_layout_tests;
 mod script_manifest;
+mod scroll_bar_input;
 mod srcset;
 #[cfg(test)]
 mod sticky_tests;

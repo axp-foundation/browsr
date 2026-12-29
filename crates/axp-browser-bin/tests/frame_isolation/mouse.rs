@@ -1,7 +1,7 @@
 //! Mouse buttons in pages with one renderer process for each site.
 #![allow(clippy::expect_used)]
 
-use axp_browser_host::InputResult;
+use axp_browser_host::{EngineAdapter, InputResult};
 use axp_browser_ipc::{WireInputEvent, WireInputFollowUp, WireModifiers};
 
 use super::windows::{Browser, page};
@@ -163,6 +163,90 @@ async fn the_tab_key_goes_through_an_iframe_of_another_process() {
             count += 1;
             let text = format!("{count} focus {id}");
             browser.expect_text(page, "trail", &text).await;
+        }
+    }
+    browser.stop().await;
+}
+
+/// Like [`PAGE`], with a menu over the iframe.
+const PAGE_WITH_MENU: &str = r"
+    document.documentElement.style.background = 'lime';
+    document.getElementById('press').style.height = '50px';
+    var frame = document.createElement('iframe');
+    frame.style.cssText = 'border:0;width:300px;height:150px;display:block';
+    frame.src = OTHER + '/frame';
+    document.body.appendChild(frame);
+    var menu = document.createElement('div');
+    menu.style.cssText = 'position:absolute;left:0;top:50px;width:60px;height:60px;background:red';
+    menu.onmousedown = function () { put('menu', 'hit'); };
+    document.body.appendChild(menu);
+    window.addEventListener('message', function (e) { put(e.data, 'yes'); });";
+
+/// A blue box, and nothing behind the rest. An iframe of the first site is inside.
+const CLEAR_FRAME: &str = r"
+    var box = document.getElementById('press');
+    if (location.pathname === '/frame') {
+      box.style.cssText = 'width:150px;height:75px;background:blue';
+      box.textContent = '';
+      var inner = document.createElement('iframe');
+      inner.style.cssText = 'border:0;width:40px;height:40px;position:absolute;left:200px;top:100px';
+      inner.src = 'http://127.0.0.1:' + location.port + '/inner';
+      document.body.appendChild(inner);
+      window.addEventListener('mousedown', function () { parent.postMessage('frame', '*'); });
+      parent.postMessage('ready', '*');
+    } else {
+      box.style.cssText = 'width:100px;height:100px;background:black';
+      box.textContent = '';
+    }";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_menu_lies_over_an_iframe_of_another_site_and_takes_the_click() {
+    let browser = Browser::start(PAGE_WITH_MENU, CLEAR_FRAME).await;
+    let page = browser.first_tab;
+    browser.expect_text(page, "ready", "yes").await;
+    let root = browser.state.get_tab(page).await.expect("tab");
+    let root = root.root_frame_id;
+    let adapter = browser.state.adapter();
+    let expected = [
+        ((20, 60), [255, 0, 0, 255], "the menu"),
+        ((100, 60), [0, 0, 255, 255], "the iframe"),
+        ((200, 60), [0, 255, 0, 255], "the page behind the iframe"),
+        ((220, 170), [0, 0, 0, 255], "the iframe in the iframe"),
+        ((400, 400), [0, 255, 0, 255], "the page"),
+    ];
+    for redacted in [false, true] {
+        let mut seen = Vec::new();
+        for _ in 0..200 {
+            let picture = if redacted {
+                adapter.capture_redacted(root, 1280, 720).await
+            } else {
+                adapter.capture(root, 1280, 720).await
+            };
+            let picture = picture.expect("capture");
+            seen = expected
+                .iter()
+                .map(|((x, y), _, what)| {
+                    let at = (y * picture.width as usize + x) * 4;
+                    (picture.rgba[at..at + 4].to_vec(), *what)
+                })
+                .collect();
+            if seen.iter().zip(&expected).all(|(s, e)| s.0 == e.1) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        for (seen, expected) in seen.iter().zip(&expected) {
+            assert_eq!(seen.0, expected.1, "{}", expected.2);
+        }
+    }
+    let button = 0;
+    for (x, y, id, text) in [(20, 60, "menu", "hit"), (100, 60, "frame", "yes")] {
+        send(&browser, WireInputEvent::PointerDown { x, y, button }).await;
+        send(&browser, WireInputEvent::PointerUp { x, y, button }).await;
+        browser.expect_text(page, id, text).await;
+        if id == "menu" {
+            let texts = browser.texts(page).await;
+            assert!(!texts.contains(&"frame=yes".to_owned()), "{texts:?}");
         }
     }
     browser.stop().await;

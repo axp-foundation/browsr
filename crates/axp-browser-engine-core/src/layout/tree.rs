@@ -444,6 +444,20 @@ pub(crate) struct ScrollArea {
 }
 
 impl ScrollArea {
+    /// Return what the area shows when its border box stands at `(x, y)`.
+    pub(crate) fn scrolled_at(&self, (x, y): (f32, f32)) -> super::scroll_bars::Scrolled {
+        super::scroll_bars::Scrolled {
+            port: Rect {
+                x: x + self.port.x,
+                y: y + self.port.y,
+                ..self.port
+            },
+            offset: self.offset,
+            min: (self.min_x, 0.0),
+            max: self.max,
+        }
+    }
+
     /// Return `to` within the limits.
     pub(crate) fn clamp(&self, to: (f32, f32)) -> (f32, f32) {
         (
@@ -516,6 +530,11 @@ impl LayoutTree {
     /// Return the scroll limits of the element `slot`. Return `None` when it never scrolls.
     pub(crate) fn scroll_area(&self, slot: u32) -> Option<&ScrollArea> {
         self.scroll_areas.get(&slot)
+    }
+
+    /// Return all elements that scroll.
+    pub(crate) fn scroll_areas(&self) -> impl Iterator<Item = (u32, &ScrollArea)> {
+        self.scroll_areas.iter().map(|(&slot, area)| (slot, area))
     }
 
     /// Return the right and bottom edge of the visible boxes in the page.

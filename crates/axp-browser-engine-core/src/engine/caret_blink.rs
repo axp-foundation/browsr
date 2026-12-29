@@ -147,7 +147,7 @@ mod tests {
 
         fn picture(&mut self) -> RendererToHost {
             self.0
-                .capture_page(self.1, 400, 200, false)
+                .capture_page(self.1, 400, 200, false, true)
                 .expect("capture")
         }
 

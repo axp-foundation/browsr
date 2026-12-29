@@ -141,6 +141,7 @@ impl CoreRenderer {
                 self.deliver_cross_process_message(frame_id, message)
             }
             HostToRenderer::QueryOopifRects { frame_id } => self.query_oopif_rects(frame_id),
+            HostToRenderer::QueryOopifAt { frame_id, x, y } => self.query_oopif_at(frame_id, x, y),
             HostToRenderer::ReadPageFile {
                 frame_id,
                 url,
@@ -235,7 +236,13 @@ impl CoreRenderer {
                 frame_id,
                 max_width,
                 max_height,
-            } => self.capture_page(frame_id, max_width, max_height, true),
+            } => self.capture_page(frame_id, max_width, max_height, true, true),
+            HostToRenderer::CaptureBehindFrames {
+                frame_id,
+                max_width,
+                max_height,
+                redact,
+            } => self.capture_page(frame_id, max_width, max_height, redact, false),
             HostToRenderer::QueryDevTools { frame_id } => self.query_devtools_json(frame_id),
             HostToRenderer::SetCosmeticRules {
                 frame_id,

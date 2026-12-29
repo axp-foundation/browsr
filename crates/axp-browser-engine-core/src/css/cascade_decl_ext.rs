@@ -113,6 +113,7 @@ pub(super) fn inherit_text_decor_props(
         "initial-letters-wrap",
         "line-break",
         "color-interpolation-filters",
+        "scrollbar-color",
     ] {
         let child_has = style
             .computed_colors

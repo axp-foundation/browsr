@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireNodeRef, WireProjectionPatch, WireRect};
+use axp_browser_ipc::{
+    MAX_NODES_PER_PATCH, WireNodeRef, WireOopifRect, WireProjectionPatch, WireRect,
+};
 
 use crate::css::{ComputedStyle, StyleMap, compute_styles};
 use crate::dom::{SlabDom, parse_html_chunked};
@@ -12,9 +14,12 @@ use crate::project::{
     collect_sensitive_wire_rects, find_wire_refs_with_layout,
     project_snapshot_with_layout_and_focus,
 };
-use crate::raster::{PaintContext, render_rgba_with_text_font_resolver_inner};
+use crate::raster::{
+    EmbeddedContent, EmbeddedFrame, EmbeddedFrames, MAX_CAPTURE_DIM, PaintContext, RasterFrame,
+    ShownScrollBars, paint_page_bars, render_rgba_with_text_font_resolver_inner,
+};
 
-use super::child_frames::{ChildRef, child_at, child_view};
+use super::child_frames::{ChildRef, child_at, child_view, user_scroll_limit};
 use super::frame_state::FrameState;
 use super::frame_tree::EngineFrameTree;
 use super::viewport::styles_in_viewport;
@@ -151,15 +156,73 @@ pub(super) fn iframe_attr_viewport_size(dom: &SlabDom, iframe_slot: u32) -> (u32
     (parse_dim("width", 300), parse_dim("height", 150))
 }
 
-/// Render `frame` at `(max_width, max_height)` CSS pixels, composite all visible child iframes,
-/// and return [`axp_browser_ipc::RendererToHost::CaptureFrame`].
+/// Render `frame` at `(max_width, max_height)` CSS pixels with all visible child iframes, and
+/// return [`axp_browser_ipc::RendererToHost::CaptureFrame`].
 ///
-/// With `redact`, sensitive content is never painted, also in child iframes.
-#[allow(clippy::too_many_arguments)]
+/// With `redact`, sensitive content is never painted, also in child iframes. The picture has a
+/// transparent hole for each iframe of another process when `has_holes` is set.
 pub(super) fn capture_frame_with_iframes<'f, F>(
     frame: &FrameState,
-    max_width: u32,
-    max_height: u32,
+    (max_width, max_height): (u32, u32),
+    redact: bool,
+    has_holes: bool,
+    paint_ctx: &PaintContext<'_>,
+    resolve_font: F,
+) -> Result<axp_browser_ipc::RendererToHost, crate::error::CoreEngineError>
+where
+    F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
+{
+    let layout = &frame.layout;
+    let painter = Painter {
+        frame,
+        redact,
+        page: paint_ctx,
+        resolve_font: &resolve_font,
+    };
+    let size = (
+        max_width.clamp(1, MAX_CAPTURE_DIM),
+        max_height.clamp(1, MAX_CAPTURE_DIM),
+    );
+    let mut sensitive_rects =
+        collect_sensitive_wire_rects(&frame.dom, layout, &frame.styles, size.0, size.1);
+    let page = Document {
+        dom: &frame.dom,
+        layout,
+        styles: &frame.styles,
+    };
+    let mut embedded = painter.embedded_frames(None, page, size, &mut sensitive_rects, 0);
+    let mut oopif_rects = super::oopif_routing::collect_oopif_rects(frame);
+    let sx = size.0 as f32 / frame.viewport.width.max(1.0);
+    let sy = size.1 as f32 / frame.viewport.height.max(1.0);
+    for rect in &mut oopif_rects {
+        rect.x = (rect.x as f32 * sx).round() as i32;
+        rect.y = (rect.y as f32 * sy).round() as i32;
+        rect.width = (rect.width as f32 * sx).round().max(1.0) as u32;
+        rect.height = (rect.height as f32 * sy).round().max(1.0) as u32;
+    }
+    if has_holes {
+        add_holes(frame, &oopif_rects, (sx, sy), &mut embedded);
+    }
+    let paint_ctx = PaintContext {
+        embedded: Some(&embedded),
+        is_transparent: frame.frame_tree.is_embedded(),
+        ..*paint_ctx
+    };
+    let raster = painter.paint(page, &paint_ctx, size)?;
+    Ok(axp_browser_ipc::RendererToHost::CaptureFrame {
+        width: raster.width,
+        height: raster.height,
+        rgba: raster.rgba,
+        sensitive_rects,
+        oopif_rects,
+    })
+}
+
+/// Render the document `child` of `frame`, whose iframe is in a page of another process.
+pub(super) fn capture_child_document<'f, F>(
+    frame: &FrameState,
+    child: &ChildRef,
+    size: (u32, u32),
     redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: F,
@@ -167,80 +230,77 @@ pub(super) fn capture_frame_with_iframes<'f, F>(
 where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
-    let capture_layout = &frame.layout;
-    let mut raster = render_rgba_with_text_font_resolver_inner(
-        &frame.dom,
-        capture_layout,
-        &frame.styles,
-        paint_ctx,
-        &resolve_font,
-        max_width,
-        max_height,
-        redact,
-    )?;
-    let (width, height) = (raster.width, raster.height);
-    let mut sensitive_rects =
-        collect_sensitive_wire_rects(&frame.dom, capture_layout, &frame.styles, width, height);
-    composite_child_iframes(
+    let painter = Painter {
         frame,
-        capture_layout,
-        &mut raster.rgba,
-        width,
-        height,
-        &mut sensitive_rects,
         redact,
-        paint_ctx,
-        &resolve_font,
+        page: paint_ctx,
+        resolve_font: &resolve_font,
+    };
+    let size = (
+        size.0.clamp(1, MAX_CAPTURE_DIM),
+        size.1.clamp(1, MAX_CAPTURE_DIM),
     );
-    let mut oopif_rects = super::oopif_routing::collect_oopif_rects(frame);
-    let sx = width as f32 / frame.viewport.width.max(1.0);
-    let sy = height as f32 / frame.viewport.height.max(1.0);
-    for rect in &mut oopif_rects {
-        rect.x = (rect.x as f32 * sx).round() as i32;
-        rect.y = (rect.y as f32 * sy).round() as i32;
-        rect.width = (rect.width as f32 * sx).round().max(1.0) as u32;
-        rect.height = (rect.height as f32 * sy).round().max(1.0) as u32;
-    }
+    let css_size = (size.0 as f32, size.1 as f32);
+    let mut sensitive_rects = Vec::new();
+    let raster = painter
+        .paint_child(child, css_size, size, &mut sensitive_rects, 0)
+        .ok_or(crate::error::CoreEngineError::UnknownFrame(child.frame_id))?;
     Ok(axp_browser_ipc::RendererToHost::CaptureFrame {
-        width,
-        height,
+        width: raster.width,
+        height: raster.height,
         rgba: raster.rgba,
         sensitive_rects,
-        oopif_rects,
+        oopif_rects: Vec::new(),
     })
 }
 
-/// Composite every visible loaded `<iframe>` child surface into the parent capture RGBA buffer,
-/// and append translated child redaction rects into `sensitive_rects`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn composite_child_iframes<'f, F>(
+/// Add a hole at each place in `rects`, where the host paints a document of another process.
+fn add_holes(
     frame: &FrameState,
-    parent_layout: &LayoutTree,
-    parent_rgba: &mut [u8],
-    parent_w: u32,
-    parent_h: u32,
-    sensitive_rects: &mut Vec<WireRect>,
-    redact: bool,
-    paint_ctx: &PaintContext<'_>,
-    resolve_font: &F,
-) where
-    F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
-{
-    composite_child_iframes_inner(
-        frame,
-        None,
-        &frame.dom,
-        parent_layout,
-        &frame.styles,
-        parent_rgba,
-        parent_w,
-        parent_h,
-        sensitive_rects,
-        redact,
-        paint_ctx,
-        resolve_font,
-        0,
-    );
+    rects: &[WireOopifRect],
+    (sx, sy): (f32, f32),
+    embedded: &mut EmbeddedFrames,
+) {
+    let tree = &frame.frame_tree;
+    let slots: HashMap<u64, u32> = tree
+        .remote_children_of(tree.current_doc_frame_id())
+        .into_iter()
+        .collect();
+    let vp = frame.viewport;
+    for rect in rects {
+        let Some(&slot) = slots.get(&rect.child_frame_id) else {
+            continue;
+        };
+        let Some(b) = frame.layout.get(slot) else {
+            continue;
+        };
+        let hole = EmbeddedFrame {
+            offset: (
+                f64::from(rect.x) - f64::from((b.bounds.x - vp.scroll_x) * sx),
+                f64::from(rect.y) - f64::from((b.bounds.y - vp.scroll_y) * sy),
+            ),
+            width: rect.width,
+            height: rect.height,
+            content: EmbeddedContent::OtherProcess,
+        };
+        embedded.insert(slot, hole);
+    }
+}
+
+/// Paint the scroll bars of a whole document over its picture and over the iframes in it.
+fn paint_document_bars(
+    rgba: &mut [u8],
+    size: (u32, u32),
+    dom: &SlabDom,
+    layout: &LayoutTree,
+    styles: &StyleMap,
+    shown: Option<ShownScrollBars>,
+) {
+    if let Some(shown) = shown {
+        let view = layout.viewport();
+        let limit = user_scroll_limit(layout, view.width, view.height);
+        paint_page_bars(rgba, size, dom, layout, styles, limit, shown);
+    }
 }
 
 /// Paint resources of `child`: those of the page, with the videos of its own document.
@@ -262,128 +322,172 @@ fn child_paint_context<'a>(
             .map(|element| element.slot),
         hides_caret: page.hides_caret,
         selection_bg: page.selection_bg,
+        scroll_bars: page
+            .scroll_bars
+            .map(|_| frame.buttons.scroll_bars.shown_in(Some(child.frame_id))),
+        embedded: None,
+        is_transparent: true,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn composite_child_iframes_inner<'f, F>(
-    frame: &FrameState,
-    parent: Option<&ChildRef>,
-    parent_dom: &SlabDom,
-    parent_layout: &LayoutTree,
-    parent_styles: &StyleMap,
-    parent_rgba: &mut [u8],
-    parent_w: u32,
-    parent_h: u32,
-    sensitive_rects: &mut Vec<WireRect>,
+/// One document with its layout.
+#[derive(Clone, Copy)]
+struct Document<'a> {
+    dom: &'a SlabDom,
+    layout: &'a LayoutTree,
+    styles: &'a StyleMap,
+}
+
+/// Painter of a page and of the documents in it.
+struct Painter<'a, F> {
+    frame: &'a FrameState,
     redact: bool,
-    paint_ctx: &PaintContext<'_>,
-    resolve_font: &F,
-    depth: usize,
-) where
+    page: &'a PaintContext<'a>,
+    resolve_font: &'a F,
+}
+
+impl<'f, F> Painter<'_, F>
+where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
-    if depth >= MAX_IFRAME_PAINT_DEPTH || parent_w == 0 || parent_h == 0 {
-        return;
-    }
-    let vp = parent_layout.viewport();
-    let sx = parent_w as f32 / vp.width.max(1.0);
-    let sy = parent_h as f32 / vp.height.max(1.0);
-
-    for b in parent_layout.boxes() {
-        if !b.visible {
-            continue;
-        }
-        let Some(slot) = parent_dom.get(b.slot_index) else {
-            continue;
-        };
-        if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("iframe")) {
-            continue;
-        }
-        let content = iframe_content_box(b, parent_styles.get(&b.slot_index));
-        if content.width < 1.0 || content.height < 1.0 {
-            continue;
-        }
-        let Some(child) = child_at(frame, parent, b.slot_index, b.slot_generation) else {
-            continue;
-        };
-        let Some((child_dom, (child_scroll_x, child_scroll_y))) = child_view(frame, &child) else {
-            continue;
-        };
-
-        let dst_x0 = ((content.x - vp.scroll_x) * sx).round();
-        let dst_y0 = ((content.y - vp.scroll_y) * sy).round();
-        let dst_w = (content.width * sx).round().max(1.0) as u32;
-        let dst_h = (content.height * sy).round().max(1.0) as u32;
-        let Some(clip_rect) = compute_clip_bounds(b, vp, sx, sy, parent_w, parent_h) else {
-            continue;
-        };
-
-        let child_vp = Viewport {
-            width: content.width,
-            height: content.height,
-            scroll_x: child_scroll_x,
-            scroll_y: child_scroll_y,
-        };
-        let child_styles = styles_in_viewport(child_dom, child_vp);
-        let child_layout = compute_layout(child_dom, &child_styles, child_vp);
-        let child_paint = child_paint_context(frame, &child, paint_ctx);
-        let Ok(mut child_raster) = render_rgba_with_text_font_resolver_inner(
-            child_dom,
-            &child_layout,
-            &child_styles,
-            &child_paint,
-            resolve_font,
-            dst_w,
-            dst_h,
-            redact,
-        ) else {
-            continue;
-        };
-
-        let mut child_sensitive = collect_sensitive_wire_rects(
-            child_dom,
-            &child_layout,
-            &child_styles,
-            child_raster.width,
-            child_raster.height,
-        );
-        composite_child_iframes_inner(
-            frame,
-            Some(&child),
-            child_dom,
-            &child_layout,
-            &child_styles,
-            &mut child_raster.rgba,
-            child_raster.width,
-            child_raster.height,
-            &mut child_sensitive,
-            redact,
+    /// Paint one document and its scroll bars.
+    fn paint(
+        &self,
+        document: Document<'_>,
+        paint_ctx: &PaintContext<'_>,
+        size: (u32, u32),
+    ) -> Result<RasterFrame, crate::error::CoreEngineError> {
+        let Document {
+            dom,
+            layout,
+            styles,
+        } = document;
+        let (width, height) = size;
+        let mut raster = render_rgba_with_text_font_resolver_inner(
+            dom,
+            layout,
+            styles,
             paint_ctx,
-            resolve_font,
-            depth.saturating_add(1),
-        );
+            self.resolve_font,
+            width,
+            height,
+            self.redact,
+        )?;
+        let size = (raster.width, raster.height);
+        let shown = paint_ctx.scroll_bars;
+        paint_document_bars(&mut raster.rgba, size, dom, layout, styles, shown);
+        Ok(raster)
+    }
 
-        let origin_x = dst_x0 as i32;
-        let origin_y = dst_y0 as i32;
-        blit_rgba_clipped(
-            parent_rgba,
-            parent_w,
-            parent_h,
-            &child_raster.rgba,
-            child_raster.width,
-            child_raster.height,
-            origin_x,
-            origin_y,
-            clip_rect,
-            b.opacity,
-        );
-
-        for rect in child_sensitive {
-            if let Some(translated) = translate_and_clip_rect(rect, origin_x, origin_y, clip_rect) {
-                sensitive_rects.push(translated);
+    /// Paint the documents of all visible iframes in `document`, whose picture has `size`. Add
+    /// their sensitive areas to `sensitive_rects`.
+    fn embedded_frames(
+        &self,
+        parent: Option<&ChildRef>,
+        document: Document<'_>,
+        size: (u32, u32),
+        sensitive_rects: &mut Vec<WireRect>,
+        depth: usize,
+    ) -> EmbeddedFrames {
+        let mut embedded = EmbeddedFrames::new();
+        if depth >= MAX_IFRAME_PAINT_DEPTH {
+            return embedded;
+        }
+        for b in document.layout.boxes().iter().filter(|b| b.visible) {
+            let is_iframe = document
+                .dom
+                .get(b.slot_index)
+                .and_then(|node| node.tag())
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("iframe"));
+            if is_iframe
+                && let Some(child) = child_at(self.frame, parent, b.slot_index, b.slot_generation)
+                && let Some(content) =
+                    self.embedded_frame(&child, b, document, size, sensitive_rects, depth)
+            {
+                embedded.insert(b.slot_index, content);
             }
         }
+        embedded
+    }
+
+    /// Paint the document `child` in a viewport of `css_size`, as a picture of `size` pixels.
+    fn paint_child(
+        &self,
+        child: &ChildRef,
+        css_size: (f32, f32),
+        size: (u32, u32),
+        sensitive_rects: &mut Vec<WireRect>,
+        depth: usize,
+    ) -> Option<RasterFrame> {
+        let (dom, (scroll_x, scroll_y)) = child_view(self.frame, child)?;
+        let child_vp = Viewport {
+            width: css_size.0,
+            height: css_size.1,
+            scroll_x,
+            scroll_y,
+        };
+        let styles = styles_in_viewport(dom, child_vp);
+        let layout = compute_layout(dom, &styles, child_vp);
+        let document = Document {
+            dom,
+            layout: &layout,
+            styles: &styles,
+        };
+        *sensitive_rects = collect_sensitive_wire_rects(dom, &layout, &styles, size.0, size.1);
+        let depth = depth.saturating_add(1);
+        let embedded = self.embedded_frames(Some(child), document, size, sensitive_rects, depth);
+        let paint_ctx = PaintContext {
+            embedded: Some(&embedded),
+            is_transparent: true,
+            ..child_paint_context(self.frame, child, self.page)
+        };
+        self.paint(document, &paint_ctx, size).ok()
+    }
+
+    /// Paint the document `child` of the iframe `b` in `parent`, whose picture has `size`.
+    fn embedded_frame(
+        &self,
+        child: &ChildRef,
+        b: &LayoutBox,
+        parent: Document<'_>,
+        size: (u32, u32),
+        sensitive_rects: &mut Vec<WireRect>,
+        depth: usize,
+    ) -> Option<EmbeddedFrame> {
+        let content = iframe_content_box(b, parent.styles.get(&b.slot_index));
+        if content.width < 1.0 || content.height < 1.0 {
+            return None;
+        }
+        let vp = parent.layout.viewport();
+        let sx = size.0 as f32 / vp.width.max(1.0);
+        let sy = size.1 as f32 / vp.height.max(1.0);
+        let clip = compute_clip_bounds(b, vp, sx, sy, size.0, size.1)?;
+        let origin = (
+            ((content.x - vp.scroll_x) * sx).round(),
+            ((content.y - vp.scroll_y) * sy).round(),
+        );
+        let size = (
+            ((content.width * sx).round().max(1.0) as u32).min(MAX_CAPTURE_DIM),
+            ((content.height * sy).round().max(1.0) as u32).min(MAX_CAPTURE_DIM),
+        );
+        let mut sensitive = Vec::new();
+        let css_size = (content.width, content.height);
+        let raster = self.paint_child(child, css_size, size, &mut sensitive, depth)?;
+        let at = (origin.0 as i32, origin.1 as i32);
+        sensitive_rects.extend(
+            sensitive
+                .into_iter()
+                .filter_map(|rect| translate_and_clip_rect(rect, at.0, at.1, clip)),
+        );
+        Some(EmbeddedFrame {
+            offset: (
+                f64::from(origin.0) - f64::from((b.bounds.x - vp.scroll_x) * sx),
+                f64::from(origin.1) - f64::from((b.bounds.y - vp.scroll_y) * sy),
+            ),
+            width: raster.width,
+            height: raster.height,
+            content: EmbeddedContent::Picture(raster.rgba),
+        })
     }
 }
 
@@ -522,66 +626,6 @@ fn compute_clip_bounds(
         .ceil()
         .clamp(0.0, parent_h as f32) as u32;
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn blit_rgba_clipped(
-    dst: &mut [u8],
-    dst_w: u32,
-    dst_h: u32,
-    src: &[u8],
-    src_w: u32,
-    src_h: u32,
-    origin_x: i32,
-    origin_y: i32,
-    clip: (u32, u32, u32, u32),
-    opacity: f32,
-) {
-    if !opacity.is_finite() || opacity <= 0.001 {
-        return;
-    }
-    let alpha_scale = opacity.clamp(0.0, 1.0);
-    let (cx0, cy0, cx1, cy1) = clip;
-    let dx_start = origin_x.max(cx0 as i32).max(0) as u32;
-    let dy_start = origin_y.max(cy0 as i32).max(0) as u32;
-    let dx_end = (origin_x.saturating_add(src_w as i32))
-        .min(cx1 as i32)
-        .min(dst_w as i32)
-        .max(0) as u32;
-    let dy_end = (origin_y.saturating_add(src_h as i32))
-        .min(cy1 as i32)
-        .min(dst_h as i32)
-        .max(0) as u32;
-
-    for dy in dy_start..dy_end {
-        let sy = (dy as i32 - origin_y) as u32;
-        if sy >= src_h {
-            continue;
-        }
-        for dx in dx_start..dx_end {
-            let sx = (dx as i32 - origin_x) as u32;
-            if sx >= src_w {
-                continue;
-            }
-            let s_idx = ((sy as usize) * (src_w as usize) + (sx as usize)) * 4;
-            let d_idx = ((dy as usize) * (dst_w as usize) + (dx as usize)) * 4;
-            if s_idx + 4 > src.len() || d_idx + 4 > dst.len() {
-                continue;
-            }
-            let sa = (f32::from(src[s_idx + 3]) / 255.0) * alpha_scale;
-            if sa >= 0.999 {
-                dst[d_idx..d_idx + 4].copy_from_slice(&src[s_idx..s_idx + 4]);
-            } else if sa > 0.001 {
-                let inv = 1.0 - sa;
-                for c in 0..3 {
-                    let blended = f32::from(src[s_idx + c]) * sa + f32::from(dst[d_idx + c]) * inv;
-                    dst[d_idx + c] = blended.round().clamp(0.0, 255.0) as u8;
-                }
-                let out_a = sa + (f32::from(dst[d_idx + 3]) / 255.0) * inv;
-                dst[d_idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
 }
 
 fn translate_and_clip_rect(

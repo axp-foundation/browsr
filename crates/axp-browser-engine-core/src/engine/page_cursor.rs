@@ -63,7 +63,11 @@ impl InputContext<'_> {
 
     /// Choose the cursor for `target`. The host gets it with the outcome of the input.
     pub(super) fn show_cursor(&mut self, target: Option<&Target>) {
-        let cursor = target.map_or(WireCursor::Default, |target| self.cursor_at(target));
+        let cursor = if self.hover_scroll_bar(target) {
+            WireCursor::Default
+        } else {
+            target.map_or(WireCursor::Default, |target| self.cursor_at(target))
+        };
         self.frame.buttons.cursor = Some(cursor);
     }
 

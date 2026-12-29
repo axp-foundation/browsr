@@ -31,7 +31,7 @@ fn way_out(rect: Rect, at: (f32, f32)) -> (f32, f32) {
 }
 
 /// Part of the page that scrolls, with its place in the viewport of the page.
-type Port = (Scroller, Rect);
+pub(super) type Port = (Scroller, Rect);
 
 /// Add the elements around `slot` that scroll, from inner to outer. `offset` turns places in
 /// `layout` into places in the viewport of the page.
@@ -62,6 +62,9 @@ impl InputContext<'_> {
     /// Scroll toward the pointer at `(x, y)` when it is outside what shows the selection.
     pub(super) fn drag_step(&mut self, x: i32, y: i32) -> WireInputOutcome {
         let at = (x as f32, y as f32);
+        if let Some(outcome) = self.drag_scroll_bar(at) {
+            return outcome;
+        }
         let Some(ports) = self.drag_ports() else {
             return self.outcome(false);
         };
@@ -105,14 +108,23 @@ impl InputContext<'_> {
 
     /// Return what scrolls the start of the selection, from inner to outer, without the page.
     fn drag_ports(&mut self) -> Option<Vec<Port>> {
-        let (frame_id, mut slot) = self.drag_start()?;
+        let (frame_id, slot) = self.drag_start()?;
         self.frame.ensure_layout_fresh();
-        let frame = &*self.frame;
         let child = match frame_id {
-            Some(id) => Some(child_by_frame(frame, id)?),
+            Some(id) => Some(child_by_frame(self.frame, id)?),
             None => None,
         };
-        let path = path_to(frame, child.as_ref())?;
+        self.ports_around(child.as_ref(), slot)
+    }
+
+    /// Return what scrolls the element `slot` of `child`, from inner to outer, without the page.
+    pub(super) fn ports_around(
+        &self,
+        child: Option<&ChildRef>,
+        mut slot: u32,
+    ) -> Option<Vec<Port>> {
+        let frame = &*self.frame;
+        let path = path_to(frame, child)?;
         // How far places in each document are from their places in the viewport of the page.
         let mut offsets = vec![(-frame.viewport.scroll_x, -frame.viewport.scroll_y)];
         let mut origins = Vec::with_capacity(path.len());

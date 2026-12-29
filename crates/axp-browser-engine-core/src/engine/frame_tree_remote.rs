@@ -196,6 +196,14 @@ impl EngineFrameTree {
         self.nodes.get(&frame_id).is_some_and(|n| n.remote_process)
     }
 
+    /// Return whether the document of this process is in an iframe of another process.
+    #[must_use]
+    pub fn is_embedded(&self) -> bool {
+        self.nodes
+            .get(&self.current_doc_frame_id())
+            .is_some_and(|node| node.parent.is_some())
+    }
+
     /// Return `(child_frame_id, iframe_slot)` pairs for all remote children of `parent_frame_id`.
     #[must_use]
     pub fn remote_children_of(&self, parent_frame_id: u64) -> Vec<(u64, u32)> {

@@ -258,22 +258,25 @@ impl CoreRenderer {
         max_width: u32,
         max_height: u32,
     ) -> Result<RendererToHost, CoreEngineError> {
-        self.capture_page(frame_id, max_width, max_height, false)
+        self.capture_page(frame_id, max_width, max_height, false, true)
     }
 
-    /// Paint `frame_id`. With `redact`, sensitive content is never painted.
+    /// Paint `frame_id`. With `redact`, sensitive content is never painted. With `has_holes`, the
+    /// places of iframes of other processes are transparent.
     pub(super) fn capture_page(
         &mut self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
         redact: bool,
+        has_holes: bool,
     ) -> Result<RendererToHost, CoreEngineError> {
-        self.refresh_frame_layout_with_resources(frame_id)?;
+        let page_id = self.page_with_document(frame_id);
+        self.refresh_frame_layout_with_resources(page_id)?;
         let frame = self
             .frames
-            .get(&frame_id)
-            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+            .get(&page_id)
+            .ok_or(CoreEngineError::UnknownFrame(page_id))?;
         let doc_font_style = primary_document_font_style(&frame.dom);
         let resolve_font = |fam: Option<&str>, weight: u16, italic: bool, text: Option<&str>| {
             let effective_fam = fam.or(doc_font_style.family.as_deref());
@@ -296,15 +299,42 @@ impl CoreRenderer {
             focused_slot: frame.focused_slot.map(|(s, _)| s),
             hides_caret: frame.frame_tree.focused_window().is_none() || frame.is_caret_off(),
             selection_bg: None,
+            scroll_bars: (!redact).then(|| frame.buttons.scroll_bars.shown_in(None)),
+            embedded: None,
+            is_transparent: false,
         };
+        if page_id != frame_id
+            && let Some(child) = super::child_frames::child_by_frame(frame, frame_id)
+        {
+            let size = (max_width, max_height);
+            return super::iframe_paint::capture_child_document(
+                frame,
+                &child,
+                size,
+                redact,
+                &paint_ctx,
+                resolve_font,
+            );
+        }
         super::iframe_paint::capture_frame_with_iframes(
             frame,
-            max_width,
-            max_height,
+            (max_width, max_height),
             redact,
+            has_holes,
             &paint_ctx,
             resolve_font,
         )
+    }
+
+    /// Return the page that has the document `frame_id`: its own, or that of an iframe.
+    fn page_with_document(&self, frame_id: u64) -> u64 {
+        if self.frames.contains_key(&frame_id) {
+            return frame_id;
+        }
+        self.frames
+            .iter()
+            .find(|(_, page)| super::child_frames::child_by_frame(page, frame_id).is_some())
+            .map_or(frame_id, |(&id, _)| id)
     }
 
     pub(super) fn handle_subresource_headers(

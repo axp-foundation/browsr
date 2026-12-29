@@ -268,6 +268,16 @@ pub enum HostToRenderer {
         /// Parent frame identifier.
         frame_id: u64,
     },
+    /// Query the remote child iframe that takes the mouse at a point. The reply is `OopifRects`
+    /// with one rectangle, or none when a part of the page is on top.
+    QueryOopifAt {
+        /// Parent frame identifier.
+        frame_id: u64,
+        /// Horizontal place in the viewport of the frame.
+        x: u32,
+        /// Vertical place in the viewport of the frame.
+        y: u32,
+    },
     /// Take the history steps that the page `frame_id` did not report yet.
     PageHistory {
         /// Root frame of the page.
@@ -391,6 +401,19 @@ pub enum HostToRenderer {
         max_width: u32,
         /// Maximum capture height in pixels.
         max_height: u32,
+    },
+    /// Request a capture of a frame that shows what is behind its iframes of other processes.
+    ///
+    /// The other captures have a transparent hole there.
+    CaptureBehindFrames {
+        /// Target frame identifier.
+        frame_id: u64,
+        /// Maximum capture width in pixels.
+        max_width: u32,
+        /// Maximum capture height in pixels.
+        max_height: u32,
+        /// Leave out sensitive content.
+        redact: bool,
     },
     /// Query live DevTools telemetry snapshot for a frame as JSON.
     QueryDevTools {

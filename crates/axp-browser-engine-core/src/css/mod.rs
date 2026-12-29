@@ -71,6 +71,7 @@ mod pseudo_cascade;
 mod pseudo_props;
 mod rare_style;
 mod rule_index;
+mod scroll_bar_style;
 mod selector;
 mod selector_match;
 mod selector_pseudo;
@@ -198,6 +199,7 @@ pub use pseudo_props::{
     PseudoElementKind, QuotesSpec, format_css_string, format_list_style,
 };
 pub use rare_style::{format_color, format_num, format_px};
+pub(crate) use scroll_bar_style::{ScrollBarStyle, ScrollBarStyles};
 pub(crate) use selector::{
     Selector, SelectorList, parse_selector_list_strict, selector_list_matches,
     selector_list_matches_with_scope,

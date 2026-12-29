@@ -694,30 +694,26 @@ impl OopifProcessPoolBridge {
     pub async fn capture_child(
         &self,
         child_frame_id: u64,
-        width: u32,
-        height: u32,
+        size: (u32, u32),
         redact: bool,
+        depth: usize,
     ) -> Result<Option<CaptureResult>, HostError> {
         let target = {
             let state = self.state.lock().await;
-            let Some(binding) = state.bindings.get(&child_frame_id).filter(|b| !b.crashed) else {
+            let binding = state.bindings.get(&child_frame_id);
+            let is_shared = binding.is_some_and(|b| b.shared_host_frame_id.is_some());
+            let target = binding.and_then(|_| state.adapter_for_frame(child_frame_id));
+            let Some((adapter, frame_id)) = target else {
                 return Ok(None);
             };
-            let Some(proc) = state.processes.get(&binding.slot_id) else {
-                return Ok(None);
-            };
-            let fid = if binding.remote_frame_id != 0 {
-                binding.remote_frame_id
-            } else {
-                binding.child_frame_id
-            };
-            (proc.adapter().clone(), fid)
+            // The process of the page keeps a document of its own site under the id of the iframe.
+            (adapter, if is_shared { child_frame_id } else { frame_id })
         };
         target
             .0
-            .capture_own_process(target.1, width, height, redact)
+            .capture_with_frames(self, target.1, size, redact, depth)
             .await
-            .map(|(capture, _)| Some(capture))
+            .map(Some)
     }
 
     /// Return whether the iframe `child_frame_id` is in the document `parent_frame_id`.

@@ -24,6 +24,10 @@ pub enum PseudoElementKind {
     FirstLine,
     /// `::selection` highlighted text range.
     Selection,
+    /// `::-webkit-scrollbar` scroll bars of an element.
+    ScrollBar,
+    /// `::-webkit-scrollbar-thumb` moving part of a scroll bar.
+    ScrollBarThumb,
 }
 
 impl PseudoElementKind {
@@ -37,6 +41,8 @@ impl PseudoElementKind {
             "placeholder" => Some(Self::Placeholder),
             "first-line" => Some(Self::FirstLine),
             "selection" => Some(Self::Selection),
+            "-webkit-scrollbar" => Some(Self::ScrollBar),
+            "-webkit-scrollbar-thumb" => Some(Self::ScrollBarThumb),
             _ => None,
         }
     }
@@ -57,6 +63,8 @@ impl PseudoElementKind {
             Self::Placeholder => "::placeholder",
             Self::FirstLine => "::first-line",
             Self::Selection => "::selection",
+            Self::ScrollBar => "::-webkit-scrollbar",
+            Self::ScrollBarThumb => "::-webkit-scrollbar-thumb",
         }
     }
 

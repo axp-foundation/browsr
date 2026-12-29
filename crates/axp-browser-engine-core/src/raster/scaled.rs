@@ -16,10 +16,18 @@ use super::backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, VideoFrameMap, render_scene,
 };
 
+use super::embedded_frame::EmbeddedFrames;
+use super::scroll_bar_paint::{BarsByBox, element_bars};
+
 pub(super) type FontResolver<'a, 'f> =
     &'a dyn Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>;
 
+#[derive(Default)]
 pub(super) struct SceneResources<'a, 'b, 'f> {
+    /// Scroll bars of the elements.
+    pub(super) bars: BarsByBox,
+    pub(super) embedded: Option<&'a EmbeddedFrames>,
+    pub(super) is_transparent: bool,
     pub(super) dom: Option<&'a SlabDom>,
     pub(super) styles: Option<&'a StyleMap>,
     pub(super) font: Option<&'a FontRef<'b>>,
@@ -118,7 +126,13 @@ pub fn render_rgba_with_resources_scaled(
         None => None,
     };
     let resolve_font = |_: Option<&str>, _: u16, _: bool, _: Option<&str>| paint_ctx.font_bytes;
+    let shown = paint_ctx.scroll_bars;
     let mut resources = SceneResources {
+        bars: shown.map_or_else(BarsByBox::new, |shown| {
+            element_bars(dom, layout, styles, shown)
+        }),
+        embedded: paint_ctx.embedded,
+        is_transparent: paint_ctx.is_transparent,
         dom: Some(dom),
         styles: Some(styles),
         font: font.as_ref(),
@@ -180,7 +194,13 @@ where
         Some(bytes) => FontRef::new(bytes).ok(),
         None => None,
     };
+    let shown = paint_ctx.scroll_bars;
     let mut resources = SceneResources {
+        bars: shown.map_or_else(BarsByBox::new, |shown| {
+            element_bars(dom, layout, styles, shown)
+        }),
+        embedded: paint_ctx.embedded,
+        is_transparent: paint_ctx.is_transparent,
         dom: Some(dom),
         styles: Some(styles),
         font: font.as_ref(),

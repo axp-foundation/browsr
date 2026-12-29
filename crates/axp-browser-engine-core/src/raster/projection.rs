@@ -2,7 +2,7 @@
 
 use vello_cpu::kurbo::Rect as KRect;
 
-use crate::layout::{LayoutBox, Viewport};
+use crate::layout::{LayoutBox, Rect, Viewport};
 
 /// Return whether the painter draws `b` in an image of `viewport`.
 pub(crate) fn is_on_screen(b: &LayoutBox, viewport: Viewport) -> bool {
@@ -11,6 +11,18 @@ pub(crate) fn is_on_screen(b: &LayoutBox, viewport: Viewport) -> bool {
     b.visible && b.opacity > 0.0 && project_box_rect(b, viewport, 1.0, 1.0, width, height).is_some()
 }
 
+/// Return the place of `r` in the image, also the parts that the image does not show.
+pub(super) fn project_rect(r: Rect, viewport: Viewport, sx: f32, sy: f32) -> KRect {
+    let place = |at: f32, scroll: f32, scale: f32| f64::from((at - scroll) * scale);
+    KRect::new(
+        place(r.x, viewport.scroll_x, sx),
+        place(r.y, viewport.scroll_y, sy),
+        place(r.x + r.width, viewport.scroll_x, sx),
+        place(r.y + r.height, viewport.scroll_y, sy),
+    )
+}
+
+/// Return the visible part of `b` in the image.
 pub(super) fn project_box_rect(
     b: &LayoutBox,
     viewport: Viewport,

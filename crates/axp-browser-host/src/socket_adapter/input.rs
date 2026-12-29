@@ -36,10 +36,10 @@ impl SocketPairAdapter {
         };
         let input = self.child_input(frame_id).await;
         if let Some((x, y)) = pointer_coords(&event) {
-            let rects = self.query_oopif_rects(frame_id).await.unwrap_or_default();
             let hit = if input.held == 0 {
-                child_at(rects, x, y)
+                self.oopif_at(frame_id, x, y).await
             } else {
+                let rects = self.query_oopif_rects(frame_id).await.unwrap_or_default();
                 find_child(rects, input.under_pointer)
             };
             let under_pointer = hit.map(|rect| rect.child_frame_id);
@@ -304,18 +304,6 @@ fn held_after(held: u32, event: &WireInputEvent) -> u32 {
         WireInputEvent::PointerUp { button, .. } => held & !button_bit(button),
         _ => held,
     }
-}
-
-/// Return the iframe of another process at `(x, y)` in the viewport of the page.
-fn child_at(rects: Vec<WireOopifRect>, x: u32, y: u32) -> Option<WireOopifRect> {
-    let inside = |at: u32, start: i32, size: u32| {
-        let offset = i64::from(at) - i64::from(start);
-        (0..i64::from(size)).contains(&offset)
-    };
-    rects
-        .into_iter()
-        .rev()
-        .find(|r| inside(x, r.x, r.width) && inside(y, r.y, r.height))
 }
 
 fn find_child(rects: Vec<WireOopifRect>, child: Option<u64>) -> Option<WireOopifRect> {

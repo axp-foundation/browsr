@@ -27,6 +27,8 @@ pub(super) struct PressedAt {
 pub(super) struct MouseButtons {
     /// Cursor that the next outcome of an input reports.
     pub(super) cursor: Option<axp_browser_ipc::WireCursor>,
+    /// Scroll bars that the mouse uses.
+    pub(super) scroll_bars: super::scroll_bar_input::ScrollBarMouse,
     held: u8,
     /// The last input came from the mouse, not from the keyboard.
     pub(super) last_used: bool,

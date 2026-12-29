@@ -628,6 +628,12 @@ pub(super) fn validate_wave7_property(name: &str, lower: &str) -> bool {
             lower,
             "content-box" | "border-box" | "fill-box" | "stroke-box" | "view-box"
         ),
+        "scrollbar-width" => matches!(lower, "auto" | "thin" | "none"),
+        "scrollbar-gutter" => matches!(
+            lower,
+            "auto" | "stable" | "stable both-edges" | "both-edges stable"
+        ),
+        "scrollbar-color" => super::scroll_bar_style::is_valid_scrollbar_color(lower),
         "caret-shape" => matches!(lower, "auto" | "bar" | "block" | "underscore"),
         "font-size-adjust" => {
             matches!(lower, "none" | "from-font") || super::units::parse_number(lower).is_some()

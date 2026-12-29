@@ -120,14 +120,7 @@ fn build_effect_object(
 }
 
 fn pseudo_element_name(pseudo: Option<PseudoElementKind>) -> Option<&'static str> {
-    pseudo.map(|p| match p {
-        PseudoElementKind::Before => "::before",
-        PseudoElementKind::After => "::after",
-        PseudoElementKind::Marker => "::marker",
-        PseudoElementKind::Placeholder => "::placeholder",
-        PseudoElementKind::FirstLine => "::first-line",
-        PseudoElementKind::Selection => "::selection",
-    })
+    pseudo.map(PseudoElementKind::as_str)
 }
 
 fn dispatch_transition_end(

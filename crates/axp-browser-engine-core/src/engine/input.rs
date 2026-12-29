@@ -139,6 +139,9 @@ impl InputContext<'_> {
     }
 
     fn pointer_move(&mut self, x: u32, y: u32) -> WireInputOutcome {
+        if let Some(outcome) = self.drag_scroll_bar((x as f32, y as f32)) {
+            return outcome;
+        }
         let over_page = page_slot_at(self.frame, x, y)
             .and_then(|slot| Some((slot, self.frame.dom.get(slot)?.generation)));
         let inside = over_page.and_then(|_| locate(self.frame, x, y));
@@ -206,6 +209,7 @@ impl InputContext<'_> {
     fn pointer_leave(&mut self) -> WireInputOutcome {
         let (x, y) = self.frame.last_pointer_xy.unwrap_or_default();
         let at = (x as f32, y as f32);
+        self.leave_scroll_bar();
         self.leave_child(None, at);
         let Some((slot, generation)) = self.frame.hovered_slot.take() else {
             return self.outcome(false);
@@ -220,6 +224,9 @@ impl InputContext<'_> {
     }
 
     fn pointer_down(&mut self, x: u32, y: u32) -> WireInputOutcome {
+        if self.press_scroll_bar(x, y) {
+            return self.outcome(true);
+        }
         let before = (
             self.frame.focused_slot,
             self.frame.pointer_down_slot.take(),
@@ -311,6 +318,9 @@ impl InputContext<'_> {
     }
 
     fn pointer_up(&mut self, x: u32, y: u32) -> WireInputOutcome {
+        if self.frame.buttons.scroll_bars.release() {
+            return self.outcome(true);
+        }
         let page_down = self.frame.pointer_down_slot.take();
         let child_down = self.frame.child_input.pressed.take();
         self.end_drag();

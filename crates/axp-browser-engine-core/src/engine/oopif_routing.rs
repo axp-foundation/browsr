@@ -21,6 +21,7 @@ use super::frame_state::{
 };
 use super::frame_tree::EngineFrameTree;
 use super::iframe_paint::iframe_content_box;
+use super::input_context::InputContext;
 pub(super) use super::oopif_wire::{cross_agent_to_wire, maybe_queue_remote_cross_agent_msg};
 use super::renderer::CoreRenderer;
 
@@ -234,6 +235,46 @@ impl CoreRenderer {
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         frame.ensure_layout_fresh();
         let rects = collect_oopif_rects(frame);
+        Ok(RendererToHost::OopifRects { frame_id, rects })
+    }
+
+    /// Return the iframe of another process that takes the mouse at `(x, y)`, if there is one.
+    ///
+    /// A part of the page can lie over the iframe.
+    pub(super) fn query_oopif_at(
+        &mut self,
+        frame_id: u64,
+        x: u32,
+        y: u32,
+    ) -> Result<RendererToHost, CoreEngineError> {
+        self.refresh_frame_layout_with_resources(frame_id)?;
+        let mut input = InputContext {
+            frame: self
+                .frames
+                .get_mut(&frame_id)
+                .ok_or(CoreEngineError::UnknownFrame(frame_id))?,
+            fetch_cache: &self.fetch_cache,
+            storage: &mut self.local_storage_by_origin,
+            fetch_meta: &mut self.pending_fetch_meta,
+        };
+        let slot = input.uncovered_slot_at(x, y);
+        let frame = &*input.frame;
+        let tree = &frame.frame_tree;
+        let on_top: Vec<u64> = tree
+            .remote_children_of(tree.current_doc_frame_id())
+            .into_iter()
+            .filter_map(|(id, iframe)| (Some(iframe) == slot).then_some(id))
+            .collect();
+        let inside = |at: u32, start: i32, size: u32| {
+            let offset = i64::from(at) - i64::from(start);
+            (0..i64::from(size)).contains(&offset)
+        };
+        let mut rects = collect_oopif_rects(frame);
+        rects.retain(|r| {
+            on_top.contains(&r.child_frame_id)
+                && inside(x, r.x, r.width)
+                && inside(y, r.y, r.height)
+        });
         Ok(RendererToHost::OopifRects { frame_id, rects })
     }
 

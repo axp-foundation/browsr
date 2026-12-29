@@ -11,7 +11,11 @@ use super::adapter::SocketPairAdapter;
 use super::wire_codec::{expect_navigated, unexpected_or_error};
 use crate::adapter::{CaptureResult, InputResult, NavigatedState};
 use crate::error::HostError;
+use crate::oopif_bridge::OopifProcessPoolBridge;
 use crate::oopif_bridge::{CRASHED_SITE_ERROR_HTML, crashed_doc_headers};
+
+/// Deepest iframe that a picture shows.
+const MAX_FRAME_DEPTH: usize = 8;
 
 impl SocketPairAdapter {
     /// Commit `html` for a cross-site child `<iframe>` in a dedicated site process
@@ -93,6 +97,15 @@ impl SocketPairAdapter {
         }
     }
 
+    /// Return the iframe of another process that takes the mouse at `(x, y)` in `frame_id`.
+    pub(super) async fn oopif_at(&self, frame_id: u64, x: u32, y: u32) -> Option<WireOopifRect> {
+        let query = HostToRenderer::QueryOopifAt { frame_id, x, y };
+        match self.call(query).await {
+            Ok(RendererToHost::OopifRects { rects, .. }) => rects.into_iter().next(),
+            _ => None,
+        }
+    }
+
     /// Capture `frame_id` with the iframes that run in other processes.
     pub(super) async fn capture_page(
         &self,
@@ -101,35 +114,70 @@ impl SocketPairAdapter {
         max_height: u32,
         redact: bool,
     ) -> Result<CaptureResult, HostError> {
-        let (mut page, oopif_rects) = self
-            .capture_own_process(frame_id, max_width, max_height, redact)
-            .await?;
         let Some(bridge) = self.oopif_bridge.as_ref() else {
-            return Ok(page);
+            let capture = self.capture_own_process(frame_id, max_width, max_height, redact);
+            return capture.await.map(|(page, _)| page);
         };
-        for rect in oopif_rects {
-            let Ok(Some(child)) = bridge
-                .capture_child(rect.child_frame_id, rect.width, rect.height, redact)
-                .await
-            else {
-                continue;
+        let mut page = self
+            .capture_with_frames(bridge, frame_id, (max_width, max_height), redact, 0)
+            .await?;
+        fill_with_white(&mut page.rgba);
+        Ok(page)
+    }
+
+    /// Capture `frame_id`, and paint the iframes of other processes into the holes of its picture.
+    pub(crate) async fn capture_with_frames(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        size: (u32, u32),
+        redact: bool,
+        depth: usize,
+    ) -> Result<CaptureResult, HostError> {
+        let (mut page, rects) = self
+            .capture_own_process(frame_id, size.0, size.1, redact)
+            .await?;
+        if rects.is_empty() || depth >= MAX_FRAME_DEPTH {
+            return Ok(page);
+        }
+        let mut children = Vec::with_capacity(rects.len());
+        for rect in &rects {
+            let size = (rect.width, rect.height);
+            let capture =
+                bridge.capture_child(rect.child_frame_id, size, redact, depth.saturating_add(1));
+            children.push(Box::pin(capture).await.ok().flatten());
+        }
+        let is_clear =
+            |child: &CaptureResult| child.rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255);
+        let behind = if children
+            .iter()
+            .any(|child| child.as_ref().is_none_or(is_clear))
+        {
+            let command = HostToRenderer::CaptureBehindFrames {
+                frame_id,
+                max_width: size.0,
+                max_height: size.1,
+                redact,
             };
-            blit_rgba_rect(
-                &mut page.rgba,
-                page.width,
-                page.height,
-                rect.x,
-                rect.y,
-                &child.rgba,
-                child.width,
-                child.height,
-            );
-            push_child_rects(
-                &mut page.sensitive_rects,
-                (page.width, page.height),
-                (rect.x, rect.y),
-                &child.sensitive_rects,
-            );
+            // Without it, white shows behind the iframes.
+            let behind = self.capture_with(command).await.ok();
+            behind
+                .map(|(behind, _)| behind)
+                .filter(|behind| (behind.width, behind.height) == (page.width, page.height))
+        } else {
+            None
+        };
+        // The last iframe is on top. It closes its hole before the iframes under it.
+        for (rect, child) in rects.iter().zip(&children).rev() {
+            fill_hole(&mut page, rect, child.as_ref(), behind.as_ref());
+            if let Some(child) = child {
+                push_child_rects(
+                    &mut page.sensitive_rects,
+                    (page.width, page.height),
+                    (rect.x, rect.y),
+                    &child.sensitive_rects,
+                );
+            }
         }
         Ok(page)
     }
@@ -157,6 +205,13 @@ impl SocketPairAdapter {
                 max_height,
             }
         };
+        self.capture_with(command).await
+    }
+
+    async fn capture_with(
+        &self,
+        command: HostToRenderer,
+    ) -> Result<(CaptureResult, Vec<WireOopifRect>), HostError> {
         match self.call(command).await? {
             RendererToHost::CaptureFrame {
                 width,
@@ -424,48 +479,85 @@ impl SocketPairAdapter {
     }
 }
 
-/// Draw a child RGBA8 image onto a parent RGBA8 buffer at `(dst_x, dst_y)`.
+/// Paint `child` into the hole of `page` at `rect`, under what the page painted over it.
 ///
-/// Parts outside the parent are cut off.
-#[allow(clippy::too_many_arguments)]
-fn blit_rgba_rect(
-    parent_rgba: &mut [u8],
-    parent_w: u32,
-    parent_h: u32,
-    dst_x: i32,
-    dst_y: i32,
-    child_rgba: &[u8],
-    child_w: u32,
-    child_h: u32,
+/// `behind` is the page without holes. It shows through a transparent child.
+fn fill_hole(
+    page: &mut CaptureResult,
+    rect: &WireOopifRect,
+    child: Option<&CaptureResult>,
+    behind: Option<&CaptureResult>,
 ) {
-    // `(first source pixel, first destination pixel, count)` along one axis.
-    let clip = |dst: i32, child: u32, parent: u32| {
-        let skipped = if dst < 0 { dst.unsigned_abs() } else { 0 };
-        let start = u32::try_from(dst).unwrap_or(0);
-        let count = child
-            .saturating_sub(skipped)
-            .min(parent.saturating_sub(start));
-        (skipped as usize, start as usize, count as usize)
+    // First and last pixel of the page along one axis.
+    let span = |start: i32, size: u32, page: u32| {
+        let end = i64::from(start) + i64::from(size);
+        let clip = |at: i64| at.clamp(0, i64::from(page)) as usize;
+        clip(i64::from(start))..clip(end)
     };
-    let (src_x, dst_x, cols) = clip(dst_x, child_w, parent_w);
-    let (src_y, dst_y, rows) = clip(dst_y, child_h, parent_h);
-    let row_bytes = cols.saturating_mul(4);
-    if row_bytes == 0 {
+    let index = |x: usize, y: usize, width: u32| (y * width as usize + x) * 4;
+    let width = page.width;
+    let columns = span(rect.x, rect.width, width);
+    for y in span(rect.y, rect.height, page.height) {
+        for x in columns.clone() {
+            let at = index(x, y, width);
+            let Some(pixel) = page.rgba.get_mut(at..at + 4) else {
+                return;
+            };
+            if pixel[3] == 255 {
+                continue;
+            }
+            let inside = (
+                (x as i64 - i64::from(rect.x)) as usize,
+                (y as i64 - i64::from(rect.y)) as usize,
+            );
+            let new = child
+                .filter(|child| inside.0 < child.width as usize && inside.1 < child.height as usize)
+                .and_then(|child| {
+                    let at = index(inside.0, inside.1, child.width);
+                    child.rgba.get(at..at + 4)
+                });
+            let old = behind.map_or(Some([255; 4].as_slice()), |b| b.rgba.get(at..at + 4));
+            blend_into_hole(pixel, new.unwrap_or(&[0; 4]), old.unwrap_or(&[255; 4]));
+        }
+    }
+}
+
+/// Fill the transparent part of `pixel` with `new`, and with `old` where `new` is transparent.
+/// `old` is the pixel of the same page without the hole.
+fn blend_into_hole(pixel: &mut [u8], new: &[u8], old: &[u8]) {
+    let part = |px: &[u8]| px.get(3).map_or(0.0, |a| f32::from(*a) / 255.0);
+    let (over, new_part, old_part) = (part(pixel), part(new), part(old));
+    let shown_new = (1.0 - over) * new_part;
+    // `old` has the part over the hole too.
+    let shown_old = (old_part - over).max(0.0) * (1.0 - new_part);
+    let all = over + shown_new + shown_old;
+    if all <= 0.0 {
         return;
     }
-    let offset = |x: usize, y: usize, width: u32| {
-        y.saturating_mul(width as usize)
-            .saturating_add(x)
-            .saturating_mul(4)
-    };
-    for row in 0..rows {
-        let src = offset(src_x, src_y + row, child_w);
-        let dst = offset(dst_x, dst_y + row, parent_w);
-        if let Some(from) = child_rgba.get(src..src.saturating_add(row_bytes))
-            && let Some(to) = parent_rgba.get_mut(dst..dst.saturating_add(row_bytes))
-        {
-            to.copy_from_slice(from);
+    for channel in 0..3 {
+        let value = |px: &[u8]| px.get(channel).map_or(0.0, |v| f32::from(*v));
+        let own = value(pixel) * over;
+        let under = (value(old) * old_part - own).max(0.0) * (1.0 - new_part);
+        let sum = own + value(new) * shown_new + under;
+        if let Some(out) = pixel.get_mut(channel) {
+            *out = (sum / all).round().clamp(0.0, 255.0) as u8;
         }
+    }
+    if let Some(alpha) = pixel.get_mut(3) {
+        *alpha = (all * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Put `rgba` on white where no iframe filled a hole.
+fn fill_with_white(rgba: &mut [u8]) {
+    for pixel in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .filter(|pixel| pixel[3] != 255)
+    {
+        blend_into_hole(pixel, &[0; 4], &[255; 4]);
+        pixel[3] = 255;
     }
 }
 
@@ -501,9 +593,10 @@ fn push_child_rects(
 
 #[cfg(test)]
 mod tests {
-    use axp_browser_ipc::WireRect;
+    use axp_browser_ipc::{WireOopifRect, WireRect};
 
-    use super::{blit_rgba_rect, push_child_rects};
+    use super::{fill_hole, fill_with_white, push_child_rects};
+    use crate::adapter::CaptureResult;
 
     #[test]
     fn sensitive_areas_of_a_child_move_to_its_place_and_stay_inside_the_parent() {
@@ -522,19 +615,59 @@ mod tests {
         );
     }
 
+    fn picture(width: u32, height: u32, pixels: &[[u8; 4]]) -> CaptureResult {
+        CaptureResult {
+            width,
+            height,
+            rgba: pixels.concat(),
+            sensitive_rects: Vec::new(),
+        }
+    }
+
+    fn place(x: i32, y: i32, width: u32, height: u32) -> WireOopifRect {
+        WireOopifRect {
+            child_frame_id: 1,
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     #[test]
     fn a_child_image_that_is_partly_scrolled_out_keeps_its_place() {
         // 2x2 child with one value per pixel, on a 3x3 parent.
-        let child: Vec<u8> = [1u8, 2, 3, 4].iter().flat_map(|&v| [v; 4]).collect();
+        let child = picture(2, 2, &[1_u8, 2, 3, 4].map(|v| [v, v, v, 255]));
         let draw = |x, y| {
-            let mut parent = vec![0u8; 3 * 3 * 4];
-            blit_rgba_rect(&mut parent, 3, 3, x, y, &child, 2, 2);
-            parent.chunks(4).map(|p| p[0]).collect::<Vec<_>>()
+            let mut parent = picture(3, 3, &[[0; 4]; 9]);
+            fill_hole(&mut parent, &place(x, y, 2, 2), Some(&child), None);
+            parent.rgba.chunks(4).map(|p| p[0]).collect::<Vec<_>>()
         };
         assert_eq!(draw(1, 1), [0, 0, 0, 0, 1, 2, 0, 3, 4]);
         assert_eq!(draw(-1, -1), [4, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(draw(2, 0), [0, 0, 1, 0, 0, 3, 0, 0, 0]);
         assert_eq!(draw(-2, 0), [0; 9]);
         assert_eq!(draw(0, 5), [0; 9]);
+    }
+
+    #[test]
+    fn the_page_shows_over_an_iframe_and_behind_a_transparent_one() {
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        // Full cover, no cover, and a black shadow of one half.
+        let holes = picture(3, 1, &[red, [0; 4], [0, 0, 0, 128]]);
+        let behind = picture(3, 1, &[red, red, [127, 0, 0, 255]]);
+        let fill = |child: Option<[u8; 4]>| {
+            let child = child.map(|color| picture(3, 1, &[color; 3]));
+            let mut page = holes.clone();
+            fill_hole(&mut page, &place(0, 0, 3, 1), child.as_ref(), Some(&behind));
+            page.rgba.chunks(4).map(<[u8]>::to_vec).collect::<Vec<_>>()
+        };
+        assert_eq!(fill(Some(blue)), [red, blue, [0, 0, 127, 255]]);
+        assert_eq!(fill(Some([0; 4])), [red, red, [127, 0, 0, 255]]);
+        assert_eq!(fill(None), [red, red, [127, 0, 0, 255]]);
+        assert_eq!(fill(Some([0, 0, 255, 128]))[1], [127, 0, 128, 255]);
+        let mut rgba = vec![9, 9, 9, 255, 0, 0, 0, 0];
+        fill_with_white(&mut rgba);
+        assert_eq!(rgba, [9, 9, 9, 255, 255, 255, 255, 255]);
     }
 }
