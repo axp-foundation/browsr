@@ -31,6 +31,8 @@ mod referrer;
 mod settings;
 mod shell_control;
 mod svg;
+mod webapi_wire;
+mod webapi_wire_media;
 mod zoom;
 
 pub use ai::{AiCapabilityKind, AiMode, AiProviderKind};
@@ -320,6 +322,17 @@ pub use svg::{
     SvgClipRect, SvgDisplayList, SvgDrawCmd, SvgFillRule, SvgGradientStop, SvgLineCap, SvgLineJoin,
     SvgLinearGradient, SvgPaint, SvgPathSegment, SvgRadialGradient, SvgStyle, SvgTransform,
     SvgViewBox, sample_gradient_stops,
+};
+pub use webapi_wire::{
+    MAX_COPIED_TEXT_BYTES, MAX_IDB_OPS_PER_REPLY, MAX_MEDIA_PICTURE_BYTES,
+    MAX_REALTIME_COMMANDS_PER_TICK, WireCredentialsMode, WireDialogEvent, WireDialogKind,
+    WireFormPost, WireGeolocationResult, WireHistoryContext, WireHistoryEntry, WireHistoryStep,
+    WireModifiers, WireNavigation, WirePageAttention, WireReferrer, WireWindowMessage,
+    is_window_id, window_id,
+};
+pub use webapi_wire_media::{
+    WireIdbDbSeed, WireIdbOp, WireMediaInfo, WireMediaPicture, WireMediaSource,
+    WireRealtimeCommand, WireRealtimeEvent,
 };
 pub use zoom::{
     DEFAULT_PAGE_ZOOM_MILLI, MAX_PAGE_ZOOM_MILLI, MIN_PAGE_ZOOM_MILLI, ZoomMilli,
