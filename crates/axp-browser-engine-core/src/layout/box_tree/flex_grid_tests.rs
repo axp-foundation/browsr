@@ -647,20 +647,7 @@ fn probe_flex_basis_013_canvas_cross_size() {
     let placed = layout_box_tree(&tree, &styles, ConstraintSpace::from_viewport(vp)).unwrap();
     let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
     let ri = layout.get(slot_by_id(&dom, "ri")).unwrap().bounds;
-    let rc = layout.get(slot_by_id(&dom, "rc")).unwrap().bounds;
     let ci = layout.get(slot_by_id(&dom, "ci")).unwrap().bounds;
-    let cc = layout.get(slot_by_id(&dom, "cc")).unwrap().bounds;
-    eprintln!("ri={ri:?} rc={rc:?} ci={ci:?} cc={cc:?}");
-    let rc_s = styles.get(&slot_by_id(&dom, "rc")).unwrap();
-    let cc_s = styles.get(&slot_by_id(&dom, "cc")).unwrap();
-    eprintln!(
-        "rc_s w={:?} h={:?} disp={:?}",
-        rc_s.width, rc_s.height, rc_s.display
-    );
-    eprintln!(
-        "cc_s w={:?} h={:?} disp={:?}",
-        cc_s.width, cc_s.height, cc_s.display
-    );
     assert_eq!(ri.width.round(), 50.0);
     assert_eq!(ci.height.round(), 50.0);
 }
