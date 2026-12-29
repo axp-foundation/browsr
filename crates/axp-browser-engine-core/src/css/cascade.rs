@@ -507,6 +507,7 @@ fn collect_matching_rules(
         &mut scratch.rule_scratch,
     );
     let slot_idx = slot.slot_index;
+    let mut _style_query_guard = None;
     for &rule_idx in candidates {
         let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
             continue;
@@ -540,10 +541,9 @@ fn collect_matching_rules(
                 super::intern_match::ShadowRuleAction::Proceed => {}
             }
         }
-        if let Some(ref cq) = rule.container_query
-            && !eval_container_query_full(cq, containers, Some(style_metrics), parent_props)
-        {
-            continue;
+        if let Some(ref cq) = rule.container_query {
+            _style_query_guard.get_or_insert_with(|| super::container_style::enter_style_query_color_ctx(super::color_value::is_dark_color_scheme(parent_style), parent_style.color, cctx.properties));
+            if !eval_container_query_full(cq, containers, Some(style_metrics), parent_props) { continue; }
         }
         let mut scope_proximity = usize::MAX;
         if let Some(ref scope) = rule.scope {
@@ -1437,6 +1437,44 @@ mod tests {
                 b: 30,
                 a: 255
             })
+        );
+    }
+
+    #[test]
+    fn container_style_query_matches_registered_light_dark_color() {
+        let html = r#"<!doctype html><html><head><style>
+            @property --c {
+                syntax: "<color>";
+                inherits: true;
+                initial-value: light-dark(white, black);
+            }
+            #light { color-scheme: light; }
+            #dark { color-scheme: dark; }
+            @container style(--c: white) { #lc { color: green; } }
+            @container style(--c: black) { #dc { color: green; } }
+        </style></head><body>
+            <div id="light"><span id="lc">l</span></div>
+            <div id="dark"><span id="dc">d</span></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let green = Some(super::super::types::Color {
+            r: 0,
+            g: 128,
+            b: 0,
+            a: 255,
+        });
+        assert_eq!(
+            styles
+                .get(&find_slot_by_id(&dom, "lc"))
+                .and_then(|s| s.color),
+            green
+        );
+        assert_eq!(
+            styles
+                .get(&find_slot_by_id(&dom, "dc"))
+                .and_then(|s| s.color),
+            green
         );
     }
 }

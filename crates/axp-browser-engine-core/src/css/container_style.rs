@@ -1,5 +1,7 @@
 //! Helpers for `@container style()` range queries, axis checks, and layered cascade rollback.
 
+use std::cell::RefCell;
+
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{ContainerSize, cmp_range, split_double_range};
 use super::cascade::VarResolveCache;
@@ -7,8 +9,79 @@ use super::cascade_decl::{
     CascadeOrigins, apply_container_filters, apply_with_vars, resolves_first,
 };
 use super::custom_props::CustomPropScope;
-use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags, Length};
+use super::property_registry::{PropertyRegistry, PropertySyntax};
+use super::types::{Color, ComputedStyle, DeclFlags, Declaration, InheritedFlags, Length};
 use super::units::LengthContext;
+
+struct StyleQueryColorCtx {
+    is_dark: bool,
+    current_color: Option<Color>,
+    color_props: Vec<String>,
+}
+
+thread_local! {
+    static STYLE_QUERY_COLOR_CTX: RefCell<Option<StyleQueryColorCtx>> =
+        const { RefCell::new(None) };
+}
+
+/// RAII guard restoring the previous thread-local color context on drop.
+pub(super) struct StyleQueryColorGuard {
+    prev: Option<StyleQueryColorCtx>,
+}
+
+impl Drop for StyleQueryColorGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        STYLE_QUERY_COLOR_CTX.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+/// Install the ancestor `color-scheme`, `currentcolor`, and registered `<color>` names
+/// for evaluating `@container style(--prop: value)` queries.
+pub(super) fn enter_style_query_color_ctx(
+    is_dark: bool,
+    current_color: Option<Color>,
+    registry: &PropertyRegistry,
+) -> StyleQueryColorGuard {
+    let color_props: Vec<String> = registry
+        .iter()
+        .filter(|(_, def)| def.syntax == PropertySyntax::Color)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let prev = STYLE_QUERY_COLOR_CTX.with(|cell| {
+        cell.borrow_mut().replace(StyleQueryColorCtx {
+            is_dark,
+            current_color,
+            color_props,
+        })
+    });
+    StyleQueryColorGuard { prev }
+}
+
+fn colors_equal_in_style_query_ctx(prop_name: &str, actual: &str, expected: &str) -> bool {
+    STYLE_QUERY_COLOR_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return false;
+        };
+        if !ctx.color_props.iter().any(|n| n == prop_name) {
+            return false;
+        }
+        let color_ctx = super::color_spaces::ColorParseContext {
+            current_color: ctx.current_color,
+            is_dark: ctx.is_dark,
+        };
+        let Some(a) = super::color_spaces::parse_color_ext_with_context(actual, color_ctx) else {
+            return false;
+        };
+        let Some(b) = super::color_spaces::parse_color_ext_with_context(expected, color_ctx) else {
+            return false;
+        };
+        a == b
+    })
+}
 
 /// Cascade layer identity tuple `(importance, layer_kind, rank)`.
 pub(super) type LayerKey = (u8, u8, usize);
@@ -73,7 +146,15 @@ pub(super) fn eval_style_custom_prop(inner: &str, props: Option<&CustomPropScope
         let Some(resolved) = super::custom_props::resolve_var_references(expected, props) else {
             return Some(false);
         };
-        return Some(actual == resolved.trim());
+        let resolved_trimmed = resolved.trim();
+        if actual == resolved_trimmed {
+            return Some(true);
+        }
+        return Some(colors_equal_in_style_query_ctx(
+            name,
+            actual,
+            resolved_trimmed,
+        ));
     }
     if trimmed.starts_with("--") && trimmed.len() > 2 {
         return Some(props.and_then(|p| p.get(trimmed)).is_some());
@@ -297,5 +378,55 @@ mod tests {
             eval_style_custom_prop("--my-container-var", Some(&scope)),
             Some(true)
         );
+    }
+
+    #[test]
+    fn eval_style_custom_prop_resolves_registered_light_dark_color() {
+        let mut reg = PropertyRegistry::new();
+        assert!(reg.parse_and_register(
+            "--color",
+            r#"syntax: "<color>"; inherits: true; initial-value: light-dark(white, black);"#
+        ));
+        let mut own = FxHashMap::default();
+        own.insert(
+            Arc::from("--color"),
+            Some(Arc::from("light-dark(white, black)")),
+        );
+        own.insert(
+            Arc::from("--unreg"),
+            Some(Arc::from("light-dark(white, black)")),
+        );
+        let scope = CustomPropScope::new(None, own);
+
+        {
+            let _g = enter_style_query_color_ctx(false, None, &reg);
+            assert_eq!(
+                eval_style_custom_prop("--color: white", Some(&scope)),
+                Some(true)
+            );
+            assert_eq!(
+                eval_style_custom_prop("--color: black", Some(&scope)),
+                Some(false)
+            );
+            assert_eq!(
+                eval_style_custom_prop("--unreg: white", Some(&scope)),
+                Some(false)
+            );
+        }
+        {
+            let _g = enter_style_query_color_ctx(true, None, &reg);
+            assert_eq!(
+                eval_style_custom_prop("--color: black", Some(&scope)),
+                Some(true)
+            );
+            assert_eq!(
+                eval_style_custom_prop("--color: white", Some(&scope)),
+                Some(false)
+            );
+            assert_eq!(
+                eval_style_custom_prop("--color: rgb(0, 0, 0)", Some(&scope)),
+                Some(true)
+            );
+        }
     }
 }
