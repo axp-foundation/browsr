@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::desktop::{DESKTOP_WINDOW_ID, active_tab_frame};
 use crate::desktop_downloads::{self, DesktopDownloads};
-use crate::desktop_settings::{DesktopExtraSettings, load_extra_settings};
+use crate::desktop_settings::DesktopExtraSettings;
 use crate::desktop_transport::DesktopTransportConfig;
 use crate::page_engine::{PageEngine, PageEngineOptions, StartedPageEngine, start_page_engine};
 
@@ -138,7 +138,7 @@ async fn open_first_tab(
         .fit_page_area_to_window()
         .await
         .map_err(|err| err.to_string())?;
-    let extra = profile_dir.map(load_extra_settings).unwrap_or_default();
+    let extra = DesktopExtraSettings::from_host_state(&state);
     let first = if config.explicit_url {
         FirstTab::New
     } else if extra.open_on_startup == CONTINUE_SESSION {

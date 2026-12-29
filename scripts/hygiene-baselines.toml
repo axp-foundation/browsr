@@ -4,13 +4,13 @@
 
 [caps]
 max_total_file_lines = 1500
-browsr_bin_non_test_loc = 13912
+browsr_bin_non_test_loc = 13666
 clippy_allow_non_test_total = 588
 
 # Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).
 # Each value is the maximum allowed total line count.
 [total_file_lines_legacy]
-"crates/browsr-bin/src/desktop.rs" = 5962
+"crates/browsr-bin/src/desktop.rs" = 5954
 "crates/browsr-bin/src/desktop_control.rs" = 1589
 "crates/browsr-engine-core/src/css/anim_eval.rs" = 2046
 "crates/browsr-engine-core/src/css/cascade.rs" = 1529
@@ -37,30 +37,20 @@ clippy_allow_non_test_total = 588
 
 # Legacy durable persistence writers in shell/bin scheduled for removal (shrink-only counts).
 [persistence_legacy]
-"crates/browsr-bin/src/desktop_settings.rs" = 2
-"crates/browsr-shell/src/session_journal.rs" = 2
-"crates/browsr-shell/src/settings_writer.rs" = 2
 
 # Legacy zoom/settings mutation sites in shell/ui/bin scheduled for removal (shrink-only counts).
 [mutation_legacy]
-"crates/browsr-bin/src/desktop_settings.rs" = 22
+"crates/browsr-bin/src/desktop_settings.rs" = 2
 "crates/browsr-bin/src/shell_chrome_renderer.rs" = 2
-"crates/browsr-shell/src/app/file_dialogs.rs" = 2
-"crates/browsr-shell/src/app/handler.rs" = 1
-"crates/browsr-shell/src/app_events.rs" = 2
 "crates/browsr-shell/src/app_input/shortcuts.rs" = 2
-"crates/browsr-shell/src/app_windows.rs" = 2
-"crates/browsr-shell/src/internal_pages/actions.rs" = 3
 "crates/browsr-shell/src/internal_pages/actions_control.rs" = 11
 "crates/browsr-shell/src/internal_pages/onboarding.rs" = 2
-"crates/browsr-shell/src/internal_pages/pending.rs" = 1
 "crates/browsr-shell/src/internal_pages/settings_specs.rs" = 22
 "crates/browsr-shell/src/model_sync.rs" = 4
 "crates/browsr-shell/src/screenshots/scenes.rs" = 6
 "crates/browsr-shell/src/screenshots/scenes_devtools.rs" = 3
 "crates/browsr-shell/src/screenshots/scenes_extended.rs" = 5
 "crates/browsr-shell/src/screenshots/scenes_surfaces.rs" = 3
-"crates/browsr-shell/src/settings_writer.rs" = 2
 "crates/browsr-shell/src/shell/control_hit/actions.rs" = 1
 "crates/browsr-shell/src/shell/layout.rs" = 1
 

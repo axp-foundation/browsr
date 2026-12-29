@@ -13,8 +13,8 @@ use crate::desktop_downloads::{self, DesktopDownloads};
 use crate::desktop_pages::{PageReport, PageWorkers};
 use crate::desktop_permissions;
 use crate::desktop_settings::{
-    DesktopControlState, HOME_URL, NormalizedSetting, apply_bookmark_setting, apply_tab_mute,
-    normalize_setting_for_host, resolve_default_tab_url,
+    DesktopControlState, DesktopExtraSettings, HOME_URL, NormalizedSetting, apply_bookmark_setting,
+    apply_tab_mute, next_sidebar_mode, normalize_setting_for_host, resolve_default_tab_url,
 };
 use crate::desktop_view_source::{is_view_source_url, resolve_create_tab_url};
 
@@ -368,6 +368,28 @@ async fn apply_switch_workspace<A: EngineAdapter + 'static>(
     select_tab(state, tab_id?).await
 }
 
+async fn commit_host_setting<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    control_state: &mut DesktopControlState,
+    event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
+    key: &str,
+    value: serde_json::Value,
+) {
+    if let Err(err) =
+        state
+            .commands()
+            .set_setting(&ActorContext::Human, key, value, &ExecOptions::default())
+    {
+        eprintln!("browsr desktop: set_setting({key}) failed: {err}");
+        return;
+    }
+    control_state.refresh_from_host(state);
+    let rev = state.revision();
+    if let Some(payload) = state.build_state_snapshot("state://browser/settings").await {
+        emit_state_snapshot(state, event_tx, "state://browser/settings", rev, payload);
+    }
+}
+
 async fn apply_settings_update<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     control_state: &mut DesktopControlState,
@@ -383,26 +405,22 @@ async fn apply_settings_update<A: EngineAdapter + 'static>(
         }
     };
     match normalized {
-        NormalizedSetting::HostCommand {
-            key: host_key,
-            value: host_val,
-        } => {
-            if let Err(err) = state.commands().set_setting(
-                &ActorContext::Human,
-                host_key,
-                host_val.clone(),
-                &ExecOptions::default(),
-            ) {
-                eprintln!("browsr desktop: set_setting({host_key}) failed: {err}");
-                return;
-            }
-            control_state.sync_host_setting(host_key, &host_val);
+        NormalizedSetting::HostCommand { key, value } => {
+            commit_host_setting(state, control_state, event_tx, &key, value).await;
         }
-        NormalizedSetting::Desktop(mutation) => {
-            control_state.apply_desktop_mutation(&mutation);
-            let rev = state.next_rev();
-            let payload = control_state.settings_snapshot_json(state);
-            emit_state_snapshot(state, event_tx, "state://browser/settings", rev, payload);
+        NormalizedSetting::ToggleExtraBool(key) => {
+            let cur = state
+                .commands()
+                .get_settings()
+                .ok()
+                .and_then(|s| s.extra.get(key).and_then(serde_json::Value::as_bool))
+                .unwrap_or(false);
+            commit_host_setting(state, control_state, event_tx, key, (!cur).into()).await;
+        }
+        NormalizedSetting::ToggleSidebarMode => {
+            let extra = DesktopExtraSettings::from_host_state(state);
+            let next = next_sidebar_mode(&extra.sidebar_mode).to_owned();
+            commit_host_setting(state, control_state, event_tx, "sidebar_mode", next.into()).await;
         }
         NormalizedSetting::TabMute(val) => apply_tab_mute(state, DESKTOP_WINDOW_ID, val).await,
         NormalizedSetting::Bookmark { add, value } => {
@@ -776,18 +794,7 @@ mod tests {
     #[tokio::test]
     async fn browsr_settings_keys_apply_persist_and_broadcast_snapshot() {
         let (state, tx, mut rx) = test_state();
-        let temp_dir = std::env::temp_dir().join(format!(
-            "axp-desktop-settings-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        std::fs::create_dir_all(&temp_dir).expect("create settings temp dir");
-        let mut control_state = DesktopControlState {
-            settings_dir: Some(temp_dir.clone()),
-            ..DesktopControlState::default()
-        };
+        let mut control_state = DesktopControlState::default();
 
         let updates = [
             ("search_engine", "Kagi"),
@@ -847,8 +854,8 @@ mod tests {
             Some("https://crashes.example/upload")
         );
 
-        let persisted = browsr_proto::load_settings(&temp_dir).expect("load persisted");
-        assert_eq!(persisted, control_state.settings);
+        let host_snap = state.commands().get_settings().expect("get_settings");
+        assert_eq!(host_snap.settings, control_state.settings);
 
         let mut last_snapshot = None;
         while let Ok(ev) = rx.try_recv() {
@@ -868,8 +875,6 @@ mod tests {
         assert_eq!(parsed["settings"]["search_engine"], "Kagi");
         assert_eq!(parsed["settings"]["layout"], "UnifiedSidebar");
         assert_eq!(parsed["settings"]["theme"], "System");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]
@@ -1320,18 +1325,7 @@ mod tests {
     #[tokio::test]
     async fn extra_desktop_settings_apply_persist_and_broadcast_snapshot() {
         let (state, tx, mut rx) = test_state();
-        let temp_dir = std::env::temp_dir().join(format!(
-            "axp-desktop-extra-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
-        let mut control_state = DesktopControlState {
-            settings_dir: Some(temp_dir.clone()),
-            ..DesktopControlState::default()
-        };
+        let mut control_state = DesktopControlState::default();
 
         let updates = [
             ("last_tab_close_behavior", "close_window"),
@@ -1394,7 +1388,7 @@ mod tests {
             LastTabCloseBehavior::ShowHomePage
         );
 
-        let reloaded = DesktopControlState::from_host_state(&state, Some(&temp_dir));
+        let reloaded = DesktopControlState::from_host_state(&state, None);
         assert_eq!(
             reloaded.settings.last_tab_close_behavior,
             LastTabCloseBehavior::ShowHomePage
@@ -1421,8 +1415,6 @@ mod tests {
         assert_eq!(parsed["open_on_startup"], "continue_session");
         assert_eq!(parsed["toolbar_density"], "comfortable");
         assert_eq!(parsed["settings"]["sidebar_mode"], "expanded");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]

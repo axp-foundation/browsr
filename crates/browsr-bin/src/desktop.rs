@@ -22,7 +22,7 @@ use crate::desktop_session::{
     CrashLog, DesktopSessionConfig, RendererWatch, end_tabs, start_desktop_session,
 };
 use crate::desktop_settings::{
-    DesktopControlState, PageTitle, enrich_tabs_snapshot_json, load_extra_settings,
+    DesktopControlState, DesktopExtraSettings, PageTitle, enrich_tabs_snapshot_json,
     resolve_default_tab_url,
 };
 use crate::desktop_transport::{
@@ -290,11 +290,7 @@ async fn host_session_loop(
 
     ctrl_task.abort();
     let _ = ctrl_task.await;
-    let extra = session
-        .profile_dir
-        .as_deref()
-        .map(load_extra_settings)
-        .unwrap_or_default();
+    let extra = DesktopExtraSettings::from_host_state(&session.state);
     end_tabs(&session.state, &extra).await;
     drop(session.state);
     session.renderer.shutdown().await;
@@ -699,11 +695,7 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
             }
             return self.send_tabs(revision).await;
         }
-        let payload = if uri == "state://browser/settings" {
-            Some(self.control_state.settings_snapshot_json(self.state))
-        } else {
-            self.state.build_state_snapshot(&uri).await
-        };
+        let payload = self.state.build_state_snapshot(&uri).await;
         let event = match payload {
             Some(payload) => state_snapshot_bounded(uri, revision, payload),
             None => HostEvent::StateChanged { uri, revision },
