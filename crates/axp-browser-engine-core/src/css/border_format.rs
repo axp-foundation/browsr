@@ -119,6 +119,19 @@ pub(crate) fn apply_border_radius_property(
     })
 }
 
+fn parse_outline_width(val: &str, len_fn: &dyn Fn(&str) -> Option<f32>) -> Option<f32> {
+    if let Some(w) = parse_border_width(val, len_fn) {
+        return Some(w);
+    }
+    let trimmed = val.trim();
+    if trimmed.contains('(') {
+        return len_fn(trimmed)
+            .filter(|px| px.is_finite())
+            .map(|px| px.max(0.0));
+    }
+    None
+}
+
 /// Apply an `outline` shorthand or longhand declaration onto `out`.
 pub(crate) fn apply_outline_property(
     out: &mut Outline,
@@ -136,7 +149,7 @@ pub(crate) fn apply_outline_property(
             out.color = o.color;
             true
         }),
-        "outline-width" => parse_border_width(val, &pl).is_some_and(|w| {
+        "outline-width" => parse_outline_width(val, &pl).is_some_and(|w| {
             out.width = w;
             true
         }),
@@ -409,4 +422,41 @@ pub(super) fn format_text_shadows(
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_width_clamps_negative_calc_and_preserves_fractional_px() {
+        let ctx = LengthContext {
+            font_size: 40.0,
+            ..LengthContext::default()
+        };
+        let mut out = Outline::default();
+        assert!(apply_outline_property(
+            &mut out,
+            "outline-width",
+            "calc(10px - 0.5em)",
+            None,
+            &ctx,
+        ));
+        assert_eq!(out.width, 0.0);
+        assert!(apply_outline_property(
+            &mut out,
+            "outline-width",
+            "2.5px",
+            None,
+            &ctx,
+        ));
+        assert_eq!(out.width, 2.5);
+        assert!(!apply_outline_property(
+            &mut out,
+            "outline-width",
+            "-2px",
+            None,
+            &ctx,
+        ));
+    }
 }

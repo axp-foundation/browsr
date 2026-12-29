@@ -1,7 +1,6 @@
 //! CSSOM property serialization helpers for `window.getComputedStyle`.
 
 use std::collections::HashMap;
-
 use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
@@ -11,7 +10,6 @@ use crate::css::{
     format_object_position, format_outline, format_outline_offset,
     format_single_background_image_with_scheme, format_transform_matrix, format_transform_origin,
 };
-
 use super::computed_style::ComputedStyleData;
 use super::computed_style_logical::{
     is_dark_color_scheme, lookup_wave1_background_props, populate_logical_properties,
@@ -323,7 +321,11 @@ fn lookup_wave1_border_and_outline_props(s: &ComputedStyle, push: &mut impl FnMu
         format_corner_radius(s.border_radii.bottom_left),
     );
     push("outline", format_outline(s.outline, cur));
-    push("outline-width", format_px(s.outline.used_width()));
+    let ow = s.outline.width;
+    push(
+        "outline-width",
+        format_px(if ow <= 0.0 { 0.0 } else { ow.floor().max(1.0) }),
+    );
     push("outline-style", s.outline.style.as_str().to_owned());
     push(
         "outline-color",
