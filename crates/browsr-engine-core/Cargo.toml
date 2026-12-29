@@ -21,6 +21,7 @@ site-replay = ["browsr-ipc/site-replay"]
 [dependencies]
 browsr-engine-dom = { workspace = true }
 browsr-engine-style = { workspace = true }
+browsr-engine-layout = { workspace = true }
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
 rastr = { workspace = true, default-features = false, features = ["cpu"] }

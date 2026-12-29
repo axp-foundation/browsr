@@ -1,0 +1,25 @@
+[package]
+name = "browsr-engine-layout"
+description = "Layout box tree, formatting contexts, selection, innerText, and SVG geometry for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+browsr-engine-dom = { workspace = true }
+browsr-engine-style = { workspace = true }
+browsr-proto = { workspace = true }
+markup5ever = { workspace = true }
+shapr = { workspace = true, features = ["bundled-fonts"] }
+skrifa = { workspace = true }
+taffy = { workspace = true }
+unicode-segmentation = { workspace = true }
+
+[lints]
+workspace = true

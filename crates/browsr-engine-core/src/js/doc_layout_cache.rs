@@ -951,7 +951,7 @@ mod tests {
                 scroll_x: 0.0,
                 scroll_y: 0.0,
             },
-            Some(&images),
+            Some(&*images as &dyn crate::layout::ImageDimensions),
             st.base_url.as_deref(),
             None,
         );

@@ -69,6 +69,13 @@ impl PartialEq for DecodedImage {
 
 impl Eq for DecodedImage {}
 
+impl browsr_engine_layout::ImageDimensions for DecodedImageCache {
+    fn peek_resolved_dimensions(&self, base_url: Option<&str>, url: &str) -> Option<(u32, u32)> {
+        self.peek_resolved(base_url, url)
+            .map(|img| (img.width, img.height))
+    }
+}
+
 /// Probe image dimensions from header bytes only, rejecting zero or oversized dimensions.
 ///
 /// Supports PNG, JPEG, GIF, WebP, and SVG documents (`<svg ...>`).

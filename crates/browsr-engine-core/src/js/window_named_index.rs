@@ -189,6 +189,14 @@ pub(crate) fn ensure_dom_hooks() {
                 dom.note_attr_changed_for_named(slot, is_id, old_val);
             },
         });
+        crate::layout::register_system_fallback_hook(
+            crate::font_fallback_cache::resolve_system_fallback_with_id_for_char,
+        );
+        crate::layout::register_image_dimension_probe_hook(|bytes| {
+            crate::images::probe_image_dimensions(bytes)
+                .ok()
+                .map(|dims| (dims.width, dims.height))
+        });
     });
 }
 

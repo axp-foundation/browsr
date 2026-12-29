@@ -15,16 +15,16 @@ mod fonts;
 mod fonts_slab;
 mod frame_tree;
 mod images;
-mod inner_text;
+pub use browsr_engine_layout::inner_text;
 mod js;
-mod layout;
+pub use browsr_engine_layout as layout;
 mod multipart;
 mod page_text;
 mod pdf_viewer;
 mod project;
 mod project_budget;
 mod raster;
-mod selection;
+pub use browsr_engine_layout::selection;
 mod storage_engine;
 mod subresource;
 mod svg;
@@ -32,6 +32,11 @@ mod url_pattern;
 mod webgl2;
 mod webgl2_commands;
 mod webgl2_raster;
+
+#[cfg(test)]
+mod layout_basics_tests;
+#[cfg(test)]
+mod layout_integration_tests;
 
 pub(crate) use shapr::{
     font_decode, font_face, font_fallback, line_break, opentype_cache, opentype_font_meta,

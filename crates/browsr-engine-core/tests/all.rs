@@ -416,7 +416,18 @@ fn sticky_header_clamps_on_scroll_and_emits_bounded_geometry_deltas() {
     let y1 = layout_scrolled.bounds(bar).map_or(0.0, |b| b[1]);
     assert!((y1 - 310.0).abs() < 0.01);
 
-    let deltas = layout_scrolled.geometry_scroll_deltas(0.0, 300.0);
+    let deltas: Vec<browsr_ipc::WireGeometryScrollDelta> = layout_scrolled
+        .boxes()
+        .iter()
+        .take(MAX_NODES_PER_PATCH)
+        .map(|b| browsr_ipc::WireGeometryScrollDelta {
+            slot_index: b.slot_index,
+            slot_generation: b.slot_generation,
+            scroll_x: 0.0,
+            scroll_y: 300.0,
+            bounds: b.bounds.to_array(),
+        })
+        .collect();
     assert!(!deltas.is_empty());
     assert!(deltas.len() <= MAX_NODES_PER_PATCH);
     assert!(

@@ -50,7 +50,7 @@ fn rebuild_and_layout_box_tree(
             &state.dom,
             styles,
             pseudos,
-            images,
+            images.map(|c| c as &dyn crate::layout::ImageDimensions),
             base_url,
             self_roots,
             child_list_roots,
@@ -65,8 +65,13 @@ fn rebuild_and_layout_box_tree(
             );
             return (entry.cached_box_tree, placed, true);
         }
-        let mut cbt =
-            CachedBoxTree::build_with_resources(&state.dom, styles, pseudos, images, base_url);
+        let mut cbt = CachedBoxTree::build_with_resources(
+            &state.dom,
+            styles,
+            pseudos,
+            images.map(|c| c as &dyn crate::layout::ImageDimensions),
+            base_url,
+        );
         let _ = cbt.transfer_clean_fragments_split(
             &entry.cached_box_tree,
             &state.dom,
@@ -76,8 +81,13 @@ fn rebuild_and_layout_box_tree(
         let placed = run_cached_layout(doc_id, state, styles, vm_font_faces, vp, &mut cbt);
         return (cbt, placed, true);
     }
-    let mut cbt =
-        CachedBoxTree::build_with_resources(&state.dom, styles, pseudos, images, base_url);
+    let mut cbt = CachedBoxTree::build_with_resources(
+        &state.dom,
+        styles,
+        pseudos,
+        images.map(|c| c as &dyn crate::layout::ImageDimensions),
+        base_url,
+    );
     let placed = run_cached_layout(doc_id, state, styles, vm_font_faces, vp, &mut cbt);
     (cbt, placed, false)
 }
@@ -466,7 +476,7 @@ fn run_cis_layout(
         &state.dom,
         effective_styles,
         pseudos,
-        images,
+        images.map(|c| c as &dyn crate::layout::ImageDimensions),
         base_url,
     );
     let placed = run_cached_layout(doc_id, state, effective_styles, vm_font_faces, vp, &mut cbt);

@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use browsr_ipc::{
-    MAX_NODES_PER_PATCH, MAX_TREE_DEPTH, NO_PARENT_SLOT, WireNodeEntry, WireNodeRef,
-    WireProjectionPatch, WireRect,
+    MAX_NODES_PER_PATCH, MAX_TREE_DEPTH, NO_PARENT_SLOT, WireGeometryScrollDelta, WireNodeEntry,
+    WireNodeRef, WireProjectionPatch, WireRect,
 };
 
 use crate::css::{Display, StyleMap, Visibility};
@@ -233,7 +233,18 @@ pub fn project_snapshot_with_layout_and_focus(
 
     let (nodes, _dropped) = crate::project_budget::apply_head_tail_budget(nodes, cap);
     let vp = layout.viewport();
-    let geometry_scroll_deltas = layout.geometry_scroll_deltas(vp.scroll_x, vp.scroll_y);
+    let geometry_scroll_deltas = layout
+        .boxes()
+        .iter()
+        .take(MAX_NODES_PER_PATCH)
+        .map(|b| WireGeometryScrollDelta {
+            slot_index: b.slot_index,
+            slot_generation: b.slot_generation,
+            scroll_x: vp.scroll_x,
+            scroll_y: vp.scroll_y,
+            bounds: b.bounds.to_array(),
+        })
+        .collect();
 
     WireProjectionPatch {
         frame_id,

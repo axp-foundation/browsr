@@ -72,7 +72,8 @@ impl CoreRenderer {
             &frame.dom,
             styles,
             frame.viewport,
-            (!self.image_cache.is_empty()).then_some(&self.image_cache),
+            (!self.image_cache.is_empty())
+                .then_some(&self.image_cache as &dyn crate::layout::ImageDimensions),
             Some(&frame.url),
             Some(&layout_resolve_font),
         )
