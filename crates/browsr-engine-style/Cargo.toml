@@ -1,0 +1,23 @@
+[package]
+name = "browsr-engine-style"
+description = "CSS parser, selector matching, style cascade, and animation evaluation for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+browsr-engine-dom = { workspace = true }
+cssparser = { workspace = true }
+markup5ever = { workspace = true }
+shapr = { workspace = true }
+stylr = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

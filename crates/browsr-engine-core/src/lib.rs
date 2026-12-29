@@ -7,7 +7,7 @@ pub use browsr_engine_dom::{
 };
 
 mod canvas2d;
-mod css;
+pub use browsr_engine_style as css;
 mod engine;
 mod error;
 mod font_fallback_cache;
@@ -34,8 +34,8 @@ mod webgl2_commands;
 mod webgl2_raster;
 
 pub(crate) use shapr::{
-    font_decode, font_face, font_fallback, font_weight, line_break, opentype_cache,
-    opentype_font_meta, opentype_shaper, shaping_metrics, text_shaping,
+    font_decode, font_face, font_fallback, line_break, opentype_cache, opentype_font_meta,
+    opentype_shaper, shaping_metrics, text_shaping,
 };
 
 #[cfg(test)]

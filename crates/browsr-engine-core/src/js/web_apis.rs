@@ -91,7 +91,7 @@ pub(crate) fn parse_selector_cached(selector: &str) -> Result<SelectorList, ()> 
     if let Some(cached) = SELECTOR_CACHE.with(|cache| cache.borrow().get(selector).cloned()) {
         return Ok(cached);
     }
-    let parsed = parse_selector_list_strict(selector)?;
+    let parsed = parse_selector_list_strict(selector).map_err(|_| ())?;
     SELECTOR_CACHE.with(|cache| {
         let mut map = cache.borrow_mut();
         if map.len() >= MAX_SELECTOR_CACHE_ENTRIES {

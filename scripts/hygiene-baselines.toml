@@ -11,9 +11,8 @@ clippy_allow_non_test_total = 588
 # Each value is the maximum allowed total line count.
 [total_file_lines_legacy]
 "crates/browsr-bin/src/desktop_control.rs" = 1560
-"crates/browsr-engine-core/src/css/anim_eval.rs" = 2046
-"crates/browsr-engine-core/src/css/cascade.rs" = 1529
-"crates/browsr-engine-core/src/css/cascade_decl.rs" = 1741
+"crates/browsr-engine-style/src/anim_eval.rs" = 2046
+"crates/browsr-engine-style/src/cascade_decl.rs" = 1741
 "crates/browsr-engine-core/src/engine/renderer.rs" = 2863
 "crates/browsr-engine-core/src/engine/subresource_ingest.rs" = 2871
 "crates/browsr-host/src/socket_adapter/adapter.rs" = 1781

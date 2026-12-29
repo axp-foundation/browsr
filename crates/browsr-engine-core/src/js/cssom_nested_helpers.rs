@@ -126,7 +126,7 @@ pub(super) fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String,
     if sel.is_empty() || sel.starts_with('@') {
         return Ok(rule.to_owned());
     }
-    crate::css::parse_selector_list_strict(sel)?;
+    crate::css::parse_selector_list_strict(sel).map_err(|_| ())?;
     let canon = canonicalize_universal_pseudo(sel);
     if canon == sel {
         return Ok(rule.to_owned());

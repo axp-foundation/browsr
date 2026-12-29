@@ -20,6 +20,8 @@ mod class_list_proxy;
 mod cross_origin;
 mod crypto;
 mod css_api;
+#[cfg(test)]
+mod css_cascade_tests;
 mod cssom_at_rules;
 mod cssom_font_feature_values;
 mod cssom_fonts;

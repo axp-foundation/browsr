@@ -570,7 +570,7 @@ fn shadow_query_selector(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&selector, max_bytes, "selector")?;
     let list = parse_selector_list_strict(&selector)
-        .map_err(|()| throw_dom_exception(vm, "SyntaxError", "invalid selector"))?;
+        .map_err(|_| throw_dom_exception(vm, "SyntaxError", "invalid selector"))?;
     let found = with_doc_dom(vm, handle.doc_id, |state| {
         find_in_subtree(
             &state.dom,
@@ -594,7 +594,7 @@ fn shadow_query_selector_all(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&selector, max_bytes, "selector")?;
     let list = parse_selector_list_strict(&selector)
-        .map_err(|()| throw_dom_exception(vm, "SyntaxError", "invalid selector"))?;
+        .map_err(|_| throw_dom_exception(vm, "SyntaxError", "invalid selector"))?;
     let handles = with_doc_dom(vm, handle.doc_id, |state| {
         find_in_subtree(
             &state.dom,

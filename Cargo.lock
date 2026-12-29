@@ -924,6 +924,7 @@ version = "0.0.0-alpha.1"
 dependencies = [
  "brotli",
  "browsr-engine-dom",
+ "browsr-engine-style",
  "browsr-ipc",
  "browsr-proto",
  "cssparser",
@@ -958,6 +959,18 @@ dependencies = [
  "html5ever",
  "markup5ever",
  "tendril",
+]
+
+[[package]]
+name = "browsr-engine-style"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "browsr-engine-dom",
+ "cssparser",
+ "markup5ever",
+ "shapr",
+ "stylr",
+ "url",
 ]
 
 [[package]]
