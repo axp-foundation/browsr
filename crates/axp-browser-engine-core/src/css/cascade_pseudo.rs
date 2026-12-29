@@ -263,6 +263,91 @@ pub(super) fn filter_reverted_rules<'a>(
         .collect()
 }
 
+pub(super) type PseudoUpdateMap =
+    super::style_map::FxHashMap<u32, (Option<ComputedStyle>, Option<ComputedStyle>)>;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refresh_slot_pseudos(
+    dom: &crate::dom::SlabDom,
+    cctx: &CascadeContext<'_>,
+    pseudo_updates: &std::cell::RefCell<PseudoUpdateMap>,
+    slot: &crate::dom::NodeSlot,
+    style: &mut ComputedStyle,
+    after_change: &ComputedStyle,
+    props: Option<&CustomPropScope>,
+    containers: &[ContainerSize],
+    scratch: &mut CascadeScratch,
+    out: &super::style_map::StyleMap,
+    damage_slots: Option<&mut Vec<u32>>,
+    box_tree_changed: &mut bool,
+) {
+    let slot_idx = slot.slot_index;
+    if style.display == Display::None {
+        super::anim_eval::mark_pseudo_transition_cache_hidden(dom, slot);
+    }
+    let had = out.pseudo_before(slot_idx).is_some() || out.pseudo_after(slot_idx).is_some();
+    let matched = scratch.matched_rules.iter().any(|&(r, _)| {
+        cctx.rules
+            .get(r)
+            .is_some_and(|rule| rule.selector.pseudo_element.is_some())
+    });
+    if !had && !matched {
+        return;
+    }
+    let mut tmp = StyleInterner::with_capacity(0);
+    insert_pseudo_boxes(
+        dom,
+        slot,
+        style,
+        after_change,
+        props,
+        cctx,
+        containers,
+        scratch,
+        &mut tmp,
+    );
+    let tmp = tmp.into_map();
+    let opt_eq = |a: Option<&ComputedStyle>, b: Option<&ComputedStyle>| match (a, b) {
+        (Some(x), Some(y)) => super::style_eq::style_eq_bits(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    let (new_b, new_a) = (tmp.pseudo_before(slot_idx), tmp.pseudo_after(slot_idx));
+    if !opt_eq(out.pseudo_before(slot_idx), new_b) || !opt_eq(out.pseudo_after(slot_idx), new_a) {
+        *box_tree_changed = true;
+        if let Some(dmg) = damage_slots {
+            dmg.push(slot_idx);
+        }
+        pseudo_updates
+            .borrow_mut()
+            .insert(slot_idx, (new_b.cloned(), new_a.cloned()));
+    }
+}
+
+pub(super) fn apply_pseudo_updates(
+    dom: &crate::dom::SlabDom,
+    styles: &mut super::style_map::StyleMap,
+    updates: &PseudoUpdateMap,
+) {
+    let mut merged = StyleInterner::with_capacity(styles.len());
+    for (slot, style) in styles.iter() {
+        merged.insert(slot, style.clone());
+    }
+    for slot in 0..dom.len() as u32 {
+        let (b, a) = match updates.get(&slot) {
+            Some((b, a)) => (b.as_ref(), a.as_ref()),
+            None => (styles.pseudo_before(slot), styles.pseudo_after(slot)),
+        };
+        if let Some(s) = b {
+            merged.insert_pseudo_before(slot, s.clone());
+        }
+        if let Some(s) = a {
+            merged.insert_pseudo_after(slot, s.clone());
+        }
+    }
+    *styles = merged.into_map();
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::cascade::compute_styles;

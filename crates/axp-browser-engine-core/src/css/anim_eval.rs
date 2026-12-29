@@ -536,6 +536,20 @@ pub(super) fn apply_css_transitions_for_pseudo(
     apply_css_transitions_inner(dom, slot, Some(kind), style, flags, starting);
 }
 
+/// Mark cached pseudo-element styles as `display: none` when their owner is hidden.
+pub(super) fn mark_pseudo_transition_cache_hidden(dom: &SlabDom, slot: &NodeSlot) {
+    let dom_ptr = dom as *const SlabDom as usize;
+    TRANSITION_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        for kind in [PseudoElementKind::Before, PseudoElementKind::After] {
+            let key = (dom_ptr, slot.slot_index, Some(kind));
+            if let Some(e) = cache.entries.get_mut(&key) {
+                e.style.display = super::types::Display::None;
+            }
+        }
+    });
+}
+
 fn apply_css_transitions_inner(
     dom: &SlabDom,
     slot: &NodeSlot,
