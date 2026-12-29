@@ -37,6 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Text in form fields:** Text areas wrap between words, also the text that a page puts there first, and the arrow, Home, and End keys follow the lines that you see. Fields use the line height, alignment, letter spacing, and repeated spaces of their text, so the caret and clicks match it and tall letters are no longer cut off. Scripts can read the first text of a text area.
+- **Form controls:** Fields and buttons stand on the text line around them and no longer take over its color, weight, or spacing. A submit or reset button without a label shows the standard one, and `<input>` buttons are as wide as their label.
+- **Very large windows:** A page shows in a window of 4K size. Before, a picture of more than 16 MiB did not reach the window. Showing any picture of a page or a video also takes less processor time.
 - **Sizes that scripts read:** A script that changes a page after measuring it, and measures again later, now gets the new sizes. Before, text added to an empty box, a changed image size, or an opened details section still gave the old size in some cases.
 - **Downloads that need a sign-in:** A download sends the cookies and the referrer of its page. A link, a form, or an embedded frame that leads to a file saves it, and the page stays. The browser no longer asks the server twice for each address, except for a file that is larger than any page.
 - **Embedded frames that load a new page:** A frame shows its page until the next one arrives, as in other browsers. Before, it went blank at once. A link or a script that opens a page of the same site in a frame now shows that page and sends the `load` event. A file that the sandbox of a frame refuses is no longer shown as text.

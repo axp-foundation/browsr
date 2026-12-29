@@ -252,6 +252,8 @@ pub struct ReplacedMeta {
     pub has_controls: bool,
     /// Whether `<input>` is a checkbox or radio button (`13x13` default).
     pub is_check_or_radio: bool,
+    /// Whether one line of text stands in the middle of the control.
+    pub has_text_line: bool,
     /// HTML `size` / `cols` attribute count, if specified.
     pub text_cols: Option<u32>,
     /// HTML `rows` attribute count, if specified (`<textarea>`).
@@ -286,6 +288,8 @@ pub struct BoxTree {
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
     pub(super) select_options: HashMap<u32, Vec<String>>,
     pub(super) textarea_text: HashMap<u32, String>,
+    /// Text on the buttons that are `<input>` elements.
+    pub(super) button_labels: HashMap<u32, String>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
     pub(super) html_hints: HashMap<u32, HtmlLayoutHint>,
     pub(super) quirks_mode: bool,

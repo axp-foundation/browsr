@@ -4,10 +4,12 @@
 
 #[cfg(test)]
 use crate::css::ObjectFit;
-use crate::css::{ComputedStyle, StyleMap};
+use crate::css::{ComputedStyle, LineHeight, StyleMap};
+use crate::layout::FieldFont;
 
 use super::block_fc::{BoxEdgesResolved, FontContext};
 use super::fc::{ConstraintSpace, Fragment};
+use super::inline_boxes::font_ascent_descent_for_ref;
 use super::memo::LayoutMemo;
 use super::positioned_fc::OutOfFlowEntry;
 pub(super) use super::replaced_fc_helpers::layout_replaced_with_oof;
@@ -173,7 +175,12 @@ pub(super) fn layout_replaced_box(
 
     let width = content_w.max(0.0) + edges.h_bp();
     let height = content_h.max(0.0) + edges.v_bp();
-    let baseline = (height > 0.0).then_some(height);
+    let baseline = if meta.is_some_and(|m| m.has_text_line) {
+        let above = edges.border[0] + edges.padding[0];
+        Some(above + text_line_baseline(style, content_h.max(0.0), fonts))
+    } else {
+        (height > 0.0).then_some(height)
+    };
     let inline_runs = if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
         build_textarea_inline_runs(tree, box_id, style, edges, content_w.max(0.0), fonts)
     } else {
@@ -373,6 +380,16 @@ fn measure_select_intrinsic_width(
     (max_w + chrome_pad).max(chrome_pad)
 }
 
+/// Return the baseline of one text line in the middle of `content_h`.
+fn text_line_baseline(style: &ComputedStyle, content_h: f32, fonts: FontContext<'_>) -> f32 {
+    let axes =
+        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (ascent, descent) = fonts.with_font(style, " ", |font, _| {
+        font_ascent_descent_for_ref(font, style.font_size, axes)
+    });
+    (content_h - ascent - descent) * 0.5 + ascent
+}
+
 fn intrinsic_size_from_meta(
     tree: &BoxTree,
     box_id: BoxId,
@@ -392,22 +409,21 @@ fn intrinsic_size_from_meta(
         m.kind,
         ReplacedKind::Input | ReplacedKind::Button | ReplacedKind::Select | ReplacedKind::Textarea
     );
-    let normal_lh = || {
+    let line_height = |line_height: LineHeight| {
         let axes = crate::shaping_metrics::VariableAxisConfig::from_css(
             style.font_weight,
             style.font_stretch,
         );
-        fonts
-            .with_font(style, " ", |font, _| {
-                crate::layout::text_measure::resolve_line_height_px(
-                    font,
-                    style.font_size,
-                    axes,
-                    crate::css::LineHeight::Normal,
-                )
-            })
-            .max(style.font_size)
+        fonts.with_font(style, " ", |font, _| {
+            crate::layout::text_measure::resolve_line_height_px(
+                font,
+                style.font_size,
+                axes,
+                line_height,
+            )
+        })
     };
+    let normal_lh = || line_height(LineHeight::Normal).max(style.font_size);
     let (nat_w, nat_h) = match m.kind {
         ReplacedKind::Img | ReplacedKind::Svg => {
             let w = m.attr_width.or(m.natural_width);
@@ -431,9 +447,14 @@ fn intrinsic_size_from_meta(
         ReplacedKind::Input => {
             if m.is_check_or_radio {
                 (Some(13.0), Some(13.0))
+            } else if let Some(label) = tree.button_labels.get(&box_id.0) {
+                let width = fonts.with_font(style, label, |font, _| {
+                    FieldFont::new(font, Some(style), style.font_size, 1.0, false).width(label)
+                });
+                (Some(width as f32), Some(line_height(style.line_height)))
             } else {
                 let w = m.text_cols.map_or(170.0, |c| (c as f32 * 8.0).max(24.0));
-                (Some(w), Some(normal_lh()))
+                (Some(w), Some(line_height(style.line_height)))
             }
         }
         ReplacedKind::Button => (Some(64.0), Some(normal_lh())),
@@ -443,7 +464,7 @@ fn intrinsic_size_from_meta(
         ),
         ReplacedKind::Textarea => {
             let w = m.text_cols.map_or(160.0, |c| (c as f32 * 8.0).max(40.0));
-            let h = m.text_rows.map_or(36.0, |r| (r as f32 * 16.0).max(20.0));
+            let h = m.text_rows.unwrap_or(2) as f32 * line_height(style.line_height);
             (Some(w), Some(h))
         }
     };
@@ -583,6 +604,7 @@ mod tests {
             natural_ratio: Some(10.0),
             has_controls: false,
             is_check_or_radio: false,
+            has_text_line: false,
             text_cols: None,
             text_rows: None,
         };
@@ -612,6 +634,7 @@ mod tests {
             natural_ratio: None,
             has_controls: false,
             is_check_or_radio: false,
+            has_text_line: false,
             text_cols: None,
             text_rows: None,
         };
@@ -623,6 +646,41 @@ mod tests {
         let (w, h) = resolve_auto_auto(None, None, None, Some(meta), &style, test_space(), edges);
         assert_eq!(w, 300.0);
         assert_eq!(h, 150.0);
+    }
+
+    #[test]
+    fn controls_have_their_own_text_style_and_stand_on_the_baseline() {
+        let html = r#"<!doctype html><body style="margin:0;font:700 20px/40px serif;color:#fff;text-align:center;letter-spacing:9px;text-transform:uppercase">
+            <div><span id="s">text</span> <input id="i" value="field"> <input id="go" type="submit"> <input id="long" type="button" value="A much longer label"></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        let slot = |id: &str| {
+            dom.iter_slots()
+                .find(|node| node.attr("id") == Some(id))
+                .map(|node| node.slot_index)
+                .expect("element")
+        };
+        let style = styles.get(&slot("i")).expect("style");
+        assert_eq!(style.line_height, LineHeight::Normal);
+        assert_eq!((style.font_weight, style.letter_spacing), (400, 0.0));
+        assert_eq!(style.text_align, crate::css::TextAlign::Start);
+        assert_eq!(style.color.map(|c| (c.r, c.g, c.b)), Some((0, 0, 0)));
+        assert_eq!(
+            styles.get(&slot("go")).expect("style").text_align,
+            crate::css::TextAlign::Center
+        );
+
+        let bounds = |id: &str| layout.get(slot(id)).expect("box").bounds;
+        let (field, submit, long) = (bounds("i"), bounds("go"), bounds("long"));
+        assert!(submit.width > 30.0 && submit.width < 80.0, "{submit:?}");
+        assert!(long.width > submit.width + 30.0, "{long:?}");
+        // The controls have the same font, so their lines have the same middle.
+        let middle = |b: crate::layout::Rect| b.y + b.height * 0.5;
+        assert!((middle(field) - middle(submit)).abs() < 0.6);
+        // The larger text around them stands on the same baseline, so its middle is higher.
+        let text = bounds("s");
+        assert!(middle(text) < middle(field) && middle(field) < text.y + text.height);
     }
 
     #[test]

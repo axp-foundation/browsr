@@ -16,7 +16,7 @@ use super::keyframes::animation_elapsed_ms;
 use super::parser::parse_declaration_list;
 use super::presentational::apply_presentational_attributes;
 use super::types::{ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, StyleRule};
-use super::ua_defaults::ua_default_style_in_dom;
+use super::ua_defaults::{is_form_control, ua_default_style_in_dom};
 
 fn init_element_style(
     dom: &SlabDom,
@@ -34,11 +34,16 @@ fn init_element_style(
     super::ua_dialog::apply_dialog_defaults(dom, slot, tag, parent_style, cctx.env, &mut style);
     style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
     let ua_style = style.clone();
+    let is_control = is_form_control(tag);
     let mut flags = InheritedFlags {
         direction_set,
         color_set: style.color.is_some(),
-        text_align_set: matches!(tag, "center" | "th" | "caption" | "table" | "button"),
-        line_height_set: matches!(tag, "input" | "button" | "select"),
+        text_align_set: is_control || matches!(tag, "center" | "th" | "caption" | "table"),
+        line_height_set: is_control,
+        letter_spacing_set: is_control,
+        word_spacing_set: is_control,
+        text_transform_set: is_control,
+        text_indent_set: is_control,
         font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
         white_space_set: style.white_space != parent_style.white_space,
         ..InheritedFlags::default()

@@ -431,6 +431,23 @@ pub(super) fn press_key(
     result
 }
 
+/// Return the UTF-16 offset of the caret in the field at `slot`.
+pub(super) fn caret_offset(dom: &SlabDom, slot: u32) -> Option<usize> {
+    let field = FieldText::read(dom, slot)?;
+    Some(utf16_of(&field.value, field.caret))
+}
+
+/// Move the caret of the field at `slot` to `offset`. With `extends` the selection grows.
+pub(super) fn move_caret(dom: &mut SlabDom, slot: u32, offset: usize, extends: bool) {
+    if let Some(mut field) = FieldText::read(dom, slot) {
+        field.caret = byte_of(&field.value, offset);
+        if !extends {
+            field.anchor = field.caret;
+        }
+        field.write(dom, slot, false);
+    }
+}
+
 /// Select the text of the field at `slot`, or put the caret at its end.
 pub(super) fn select_field(dom: &mut SlabDom, slot: u32, select_all: bool) {
     if let Some(mut field) = FieldText::read(dom, slot) {

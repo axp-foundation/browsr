@@ -5,6 +5,7 @@ use axp_browser_ipc::{WireEditCommand, WireInputOutcome, WireModifiers};
 use crate::dom::SlabDom;
 use crate::js::activation::{KeyPhase, UserEvent, fires_keypress, single_char};
 use crate::js::rich_edit::{Amount, EditCommand, Format, InputChange, Style};
+use crate::raster::LineMove;
 
 use super::child_frames::document_dom_mut;
 use super::ime::record_ime_sequence;
@@ -12,7 +13,8 @@ use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_i
 use super::input_helpers::{EditableKind, editable_kind, is_text_field};
 use super::input_scroll::ScrollStep;
 use super::text_edit::{
-    EditOutcome, copy_shortcut, insert_text, peek_key, press_key, select_field,
+    EditOutcome, caret_offset, copy_shortcut, insert_text, move_caret, peek_key, press_key,
+    select_field,
 };
 
 /// Distance of one arrow key step in CSS pixels.
@@ -84,6 +86,7 @@ impl InputContext<'_> {
         }
         record_ime_sequence(self.frame, &filtered);
         let is_typed = !is_pasted;
+        self.frame.selecting.field_goal_x = None;
         let changed = self.edit_dom(&target, |dom, slot| {
             insert_text(dom, slot, &filtered, is_typed)
         });
@@ -311,6 +314,10 @@ impl InputContext<'_> {
     /// Let the focused text field use `key`. Return `None` when no field uses it.
     fn press_in_field(&mut self, key: &str, modifiers: WireModifiers) -> Option<WireInputOutcome> {
         let target = self.focused().filter(|target| self.is_text_field(target))?;
+        if self.step_by_line(&target, key, modifiers) {
+            bump_version(self.frame);
+            return Some(self.outcome(true));
+        }
         let peeked = {
             let dom = self.dom(target.child.as_ref())?;
             peek_key(dom, target.slot, key, modifiers)
@@ -335,6 +342,36 @@ impl InputContext<'_> {
         }
         self.frame.keys.copied_text = pressed.copied_text;
         Some(self.outcome(true))
+    }
+
+    /// Move the caret of a `<textarea>` along the lines that the user sees. Return whether `key`
+    /// does that.
+    fn step_by_line(&mut self, target: &ElementRef, key: &str, modifiers: WireModifiers) -> bool {
+        let goal_x = self.frame.selecting.field_goal_x.take();
+        let step = match key {
+            "ArrowUp" => LineMove::Up,
+            "ArrowDown" => LineMove::Down,
+            "Home" => LineMove::Start,
+            "End" => LineMove::End,
+            _ => return false,
+        };
+        if modifiers.ctrl || modifiers.alt || modifiers.meta || !self.is_text_area(target) {
+            return false;
+        }
+        self.frame.ensure_layout_fresh();
+        let slot = target.slot;
+        let found = self.read_document(target.child.as_ref(), |document| {
+            document.field_step(slot, caret_offset(document.dom, slot)?, step, goal_x)
+        });
+        let Some((offset, x)) = found.flatten() else {
+            return false;
+        };
+        self.edit_dom(target, |dom, slot| {
+            move_caret(dom, slot, offset, modifiers.shift);
+        });
+        let keeps_x = matches!(step, LineMove::Up | LineMove::Down);
+        self.frame.selecting.field_goal_x = keeps_x.then_some(x);
+        true
     }
 
     /// Select the text of the field `target`, or put the caret at its end.

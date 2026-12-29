@@ -619,6 +619,9 @@ pub(super) fn element_get_value(
         if tag == "input" || tag.eq_ignore_ascii_case("input") {
             return Some(raw());
         }
+        if tag.eq_ignore_ascii_case("textarea") {
+            return Some(crate::js::focus_forms::node_value_string(dom, &h));
+        }
         if tag.eq_ignore_ascii_case("option") {
             return Some(crate::js::element_select::option_value_string(
                 dom, h.slot, n,

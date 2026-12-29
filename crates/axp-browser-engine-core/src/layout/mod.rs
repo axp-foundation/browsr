@@ -5,6 +5,7 @@ mod box_model_tests;
 mod box_tree;
 mod cis_cache;
 mod entry;
+mod field_text;
 mod geometry;
 mod intrinsic;
 mod layout_arena;
@@ -34,6 +35,7 @@ pub use entry::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,
 };
+pub(crate) use field_text::FieldFont;
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
 pub(crate) use reveal::Align;

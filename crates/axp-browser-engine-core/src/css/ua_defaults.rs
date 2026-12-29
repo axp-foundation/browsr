@@ -46,6 +46,13 @@ const CONTROL_BG: Color = Color {
     b: 255,
     a: 255,
 };
+const CONTROL_COLOR: Color = Color {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+
 const DISABLED_CONTROL_COLOR: Color = Color {
     r: 16,
     g: 16,
@@ -231,6 +238,11 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
     }
 }
 
+/// Return whether `tag` is a form control, which does not take the text style around it.
+pub(super) fn is_form_control(tag: &str) -> bool {
+    matches!(tag, "button" | "input" | "select" | "textarea")
+}
+
 fn resolve_font_size(tag: &str, parent_font_size: f32) -> f32 {
     match tag {
         "h1" => parent_font_size * 2.0,
@@ -251,6 +263,7 @@ fn resolve_font_family(tag: &str, parent_family: &Option<String>) -> Option<Stri
         "code" | "kbd" | "samp" | "tt" | "pre" | "xmp" | "plaintext" | "listing" | "textarea" => {
             Some("monospace".to_owned())
         }
+        "button" | "input" | "select" => Some("Arial".to_owned()),
         _ => parent_family.clone(),
     }
 }
@@ -418,10 +431,13 @@ fn resolve_ua_color_and_decoration(tag: &str, slot: &NodeSlot) -> (TextDecoratio
         TextDecoration::default()
     };
     let is_disabled_button = tag == "button" && slot.attr("disabled").is_some();
+    let is_control = is_form_control(tag);
     let color = if is_link {
         Some(LINK_COLOR)
     } else if is_disabled_button {
         Some(DISABLED_CONTROL_COLOR)
+    } else if is_control {
+        Some(CONTROL_COLOR)
     } else {
         None
     };
@@ -473,10 +489,12 @@ pub(super) fn ua_default_style(
     let white_space = resolve_white_space(tag, parent_style.white_space);
     let font_weight = match tag {
         "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => 700,
+        _ if is_form_control(tag) => 400,
         _ => parent_style.font_weight,
     };
     let font_italic = match tag {
         "i" | "em" | "cite" | "var" | "dfn" | "address" => true,
+        _ if is_form_control(tag) => false,
         _ => parent_style.font_italic,
     };
     let (text_decoration, color) = resolve_ua_color_and_decoration(tag, slot);

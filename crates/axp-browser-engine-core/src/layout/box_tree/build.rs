@@ -62,6 +62,7 @@ pub(crate) fn build_box_tree_with_resources(
         replaced_meta: HashMap::new(),
         select_options: HashMap::new(),
         textarea_text: HashMap::new(),
+        button_labels: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
         quirks_mode: dom.quirks_mode() == QuirksMode::Quirks,
@@ -304,6 +305,9 @@ fn push_element_box(
     );
     collect_select_options(tree, box_id, dom, slot.slot_index);
     collect_textarea_text(tree, box_id, dom, slot.slot_index);
+    if let Some(label) = crate::engine::input_button_label(slot) {
+        tree.button_labels.insert(box_id.0, label.to_owned());
+    }
     let parent_is_flex_or_grid = matches!(
         node_kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid

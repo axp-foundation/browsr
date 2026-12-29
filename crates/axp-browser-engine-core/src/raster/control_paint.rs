@@ -6,8 +6,8 @@ use vello_cpu::kurbo::{
 };
 
 use crate::css::{
-    BorderRadii, BorderSide, BorderSideStyle, BorderSides, Color, ComputedStyle, Length, ObjectFit,
-    ObjectPosition, WhiteSpace,
+    BorderRadii, BorderSide, BorderSideStyle, BorderSides, Color, ComputedStyle, Length,
+    LineHeight, ObjectFit, ObjectPosition, TextAlign, TextTransform, WhiteSpace,
 };
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::layout::{LayoutBox, is_collapsed_select, line_height_px, normalize_whitespace};
@@ -17,6 +17,7 @@ use super::backend::{
     DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, color_with_opacity, draw_raw_rgba_frame, paint_img_or_alt,
 };
 use super::border_paint::{ScaledRadii, paint_borders};
+use super::field_layout::{FieldBox, FieldGeometry, compute_field_geometry, is_text_field_slot};
 use super::image_paint::{draw_decoded_image_with_fit, draw_raw_rgba_with_fit, paint_border_image};
 use super::scaled::SceneResources;
 use super::text_paint::{TextPaintExtras, TextPaintStyle, paint_text_with_font_and_extras};
@@ -320,46 +321,49 @@ pub(super) fn paint_svg_box(
     let _ = draw_raw_rgba_frame(ctx, target_w, target_h, &rgba, rect, opacity);
 }
 
-pub(super) fn paint_text_box(
+/// Paint the text of a field on the lines of `geom`.
+fn paint_field_lines(
     ctx: &mut RenderContext,
-    text: &str,
+    geom: &FieldGeometry<'_, '_>,
     b: &LayoutBox,
-    rect: KRect,
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let mut text_box = b.clone();
+    if geom.is_placeholder {
+        text_box.color = Some(PLACEHOLDER_TEXT_COLOR);
+    }
     let paint_style = TextPaintStyle {
-        explicit_dir: text_style.and_then(|st| st.direction),
-        weight: text_style.map_or(400, |st| st.font_weight),
-        italic: text_style.is_some_and(|st| st.font_italic),
-        stretch: text_style.map_or(100.0, |st| st.font_stretch),
-        white_space: text_style.map_or(WhiteSpace::Normal, |st| st.white_space),
-        text_overflow_ellipsis: text_style.is_some_and(|st| st.text_overflow_ellipsis),
+        explicit_dir: style.and_then(|st| st.direction),
+        weight: style.map_or(400, |st| st.font_weight),
+        italic: style.is_some_and(|st| st.font_italic),
+        stretch: style.map_or(100.0, |st| st.font_stretch),
+        white_space: WhiteSpace::Pre,
+        text_overflow_ellipsis: false,
     };
-    let extras = text_extras_from_style(text_style, b.bounds.width);
-    if let Some(ref elem_font) = resources.resolve_element_font(b.slot_index, Some(text)) {
-        paint_text_with_font_and_extras(
-            ctx,
-            elem_font,
-            text,
-            b,
-            rect,
-            scale_min,
-            paint_style,
-            &extras,
-        );
-    } else if let Some(default_font) = resources.font {
-        paint_text_with_font_and_extras(
-            ctx,
-            default_font,
-            text,
-            b,
-            rect,
-            scale_min,
-            paint_style,
-            &extras,
-        );
+    // The geometry holds the place and the letters of each line already.
+    let extras = TextPaintExtras {
+        line_height: LineHeight::Normal,
+        text_align: TextAlign::Start,
+        text_transform: TextTransform::None,
+        text_indent: 0.0,
+        ..text_extras_from_style(style, b.bounds.width)
+    };
+    for (text, rect) in geom.shown_lines() {
+        let own_font = resources.resolve_element_font(b.slot_index, Some(&text));
+        if let Some(font) = own_font.as_ref().or(resources.font) {
+            paint_text_with_font_and_extras(
+                ctx,
+                font,
+                &text,
+                &text_box,
+                rect,
+                scale_min,
+                paint_style,
+                &extras,
+            );
+        }
     }
 }
 
@@ -384,20 +388,24 @@ pub(super) fn paint_form_control_text(
                 || ty.eq_ignore_ascii_case("button")
                 || ty.eq_ignore_ascii_case("reset")
         });
-    if !super::field_layout::is_text_field_slot(slot) && !is_input_button {
+    if !is_text_field_slot(slot) && !is_input_button {
         return;
     }
+    let Some(dom) = resources.dom else {
+        return;
+    };
     let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
     let elem_font = resources.resolve_element_font(b.slot_index, None);
     let active_font = elem_font.as_ref().or(resources.font);
-    let geom = super::field_layout::compute_field_geometry(
+    let field = FieldBox {
+        dom,
         slot,
-        b,
-        text_style,
+        layout: b,
+        style: text_style,
         rect,
-        scale_min,
-        active_font,
-    );
+        scale: scale_min,
+    };
+    let geom = compute_field_geometry(field, active_font);
     let is_focused = !is_input_button && resources.focused_slot == Some(b.slot_index);
 
     ctx.push_clip_rect(&geom.text_rect);
@@ -416,26 +424,7 @@ pub(super) fn paint_form_control_text(
             }
         }
     }
-    let base_box = if geom.is_placeholder {
-        let mut ph_box = b.clone();
-        ph_box.color = Some(PLACEHOLDER_TEXT_COLOR);
-        Some(ph_box)
-    } else {
-        None
-    };
-    let text_box = base_box.as_ref().unwrap_or(b);
-    for line in &geom.lines {
-        if line.text.is_empty() {
-            continue;
-        }
-        let line_rect = KRect::new(
-            line.x - geom.scroll_x,
-            line.y - geom.scroll_y,
-            line.x + line.width.max(geom.text_rect.width()) - geom.scroll_x,
-            line.y + line.height - geom.scroll_y,
-        );
-        paint_text_box(ctx, &line.text, text_box, line_rect, scale_min, resources);
-    }
+    paint_field_lines(ctx, &geom, b, scale_min, resources);
     let shows_caret = is_focused
         && !resources.hides_caret
         && geom.selection_rects.is_empty()

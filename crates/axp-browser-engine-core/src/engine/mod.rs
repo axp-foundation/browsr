@@ -129,7 +129,7 @@ pub(crate) use frame_font::{
 };
 pub use frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 pub use ime::ImeTraceEvent;
-pub(crate) use input_helpers::initial_field_value;
+pub(crate) use input_helpers::{initial_field_value, input_button_label};
 #[allow(unused_imports)]
 pub(crate) use port_table::{MessagePortTable, PortEntry, PortOwner};
 pub use renderer::CoreRenderer;

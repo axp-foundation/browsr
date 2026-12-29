@@ -691,16 +691,20 @@ pub(super) fn paint_box_text_and_inline(
     resources: &SceneResources<'_, '_, '_>,
 ) {
     let mut inline_origin = box_origin;
+    let mut is_field = false;
     if !b.is_text
         && !b.is_pseudo
         && let Some(dom) = resources.dom
         && let Some(slot) = dom.get(b.slot_index)
     {
         paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
+        is_field = super::is_text_field_slot(slot);
         inline_origin.0 += paint_summary_disclosure(ctx, slot, b, rect, scale_min, resources);
     }
 
-    if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
+    if is_field {
+        // The text is painted already.
+    } else if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
         paint_inline_runs(ctx, b, inline_origin, rect, sx, sy, scale_min, resources);
     } else {
         super::selection_paint::paint_caret(ctx, b, box_origin, (sx, sy), resources);

@@ -128,3 +128,37 @@ fn a_hovered_element_moves_what_comes_after_it() {
     page.send(WireInputEvent::PointerLeave);
     assert_eq!(page.value(places), plain);
 }
+
+#[test]
+fn a_textarea_has_its_first_text_and_its_keys_follow_the_wrapped_lines() {
+    let mut page = Page::open(
+        "<textarea id=t style='width:120px;height:120px;font:16px sans-serif'>\
+         one two three four five six seven eight</textarea>",
+    );
+    assert_eq!(page.value("t.value.length"), "39");
+    page.click(12, 30);
+    page.press("Home");
+    let caret = "t.selectionStart + '-' + t.selectionEnd";
+    assert_eq!(page.value(caret), "0-0");
+    page.press("ArrowDown");
+    let second: usize = page.value("t.selectionStart").parse().expect("offset");
+    assert!(second > 0 && second < 20, "{second}");
+    page.press("End");
+    let end: usize = page.value("t.selectionStart").parse().expect("offset");
+    assert!(end > second && end < 39, "{end}");
+    page.press("ArrowUp");
+    page.press("ArrowUp");
+    assert_eq!(page.value(caret), "0-0");
+}
+
+#[test]
+fn a_button_grows_with_its_label() {
+    let mut page = Page::open("<input id=b type=button value=a>");
+    let width = |page: &mut Page| -> f32 { page.value("b.offsetWidth").parse().expect("width") };
+    let before = width(&mut page);
+    assert_eq!(
+        page.value("(b.value = 'a much longer label', b.value)"),
+        "a much longer label"
+    );
+    assert!(width(&mut page) > before + 40.0);
+}

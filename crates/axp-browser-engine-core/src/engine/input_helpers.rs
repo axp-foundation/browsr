@@ -78,6 +78,20 @@ pub(crate) fn initial_field_value(dom: &SlabDom, slot: u32) -> String {
     }
 }
 
+/// Return the text on the `<input>` button `node`. `None` when it is no such button.
+pub(crate) fn input_button_label(node: &NodeSlot) -> Option<&str> {
+    if !node.tag()?.eq_ignore_ascii_case("input") {
+        return None;
+    }
+    let kind = node.attr("type")?;
+    let default = [("submit", "Submit"), ("reset", "Reset"), ("button", "")]
+        .iter()
+        .find(|(name, _)| kind.eq_ignore_ascii_case(name))
+        .map(|&(_, label)| label)?;
+    let value = node.value.as_deref().or_else(|| node.attr("value"));
+    Some(value.unwrap_or(default))
+}
+
 /// Return the part of `text` that `maxlength` permits after `value`. The limit counts UTF-16 units.
 pub(super) fn limit_to_max_length(dom: &SlabDom, slot: u32, value: &str, text: &str) -> String {
     let limit = dom

@@ -397,9 +397,24 @@ fn replaced_meta_from_slot(
         natural_ratio,
         has_controls: slot.attr("controls").is_some(),
         is_check_or_radio,
+        has_text_line: kind == ReplacedKind::Select || has_text_line(slot),
         text_cols,
         text_rows,
     })
+}
+
+/// Return whether `slot` is an `<input>` that shows one line of text.
+fn has_text_line(slot: &NodeSlot) -> bool {
+    const WITHOUT_TEXT: &[&str] = &[
+        "hidden", "checkbox", "radio", "range", "color", "image", "file",
+    ];
+    slot.tag()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("input"))
+        && !slot.attr("type").is_some_and(|kind| {
+            WITHOUT_TEXT
+                .iter()
+                .any(|other| kind.trim().eq_ignore_ascii_case(other))
+        })
 }
 
 fn parse_attr_px(raw: Option<&str>) -> Option<f32> {

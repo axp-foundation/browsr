@@ -7,6 +7,7 @@ use crate::css::{StyleMap, WhiteSpace};
 use crate::dom::{NO_NODE, SlabDom, TextSelection};
 use crate::js::activation::UserEvent;
 use crate::layout::{HitTestOutcome, InlineRun, LayoutTree, Rect};
+use crate::raster::{FieldBox, LineMove, field_offset_by_line, field_offset_from_point};
 use crate::selection::{
     CaretPage, Motion, PageSelection, SelectedText, TextPoint, Unit, caret_rect, is_selectable,
     run_font, text_point_at, unit_around, whole_node, word_range,
@@ -63,6 +64,8 @@ pub(super) struct Selecting {
     drag: Option<Drag>,
     /// Horizontal place that moves up and down keep.
     goal_x: Option<f32>,
+    /// The same for moves in a text field.
+    pub(super) field_goal_x: Option<f64>,
     /// Selection whose text the browser has for a middle click.
     pub(super) shared: Option<super::primary_selection::Shared>,
 }
@@ -84,6 +87,7 @@ impl Selecting {
         self.last_press = Some((button, at, now_ms));
         self.drag = None;
         self.goal_x = None;
+        self.field_goal_x = None;
     }
 
     /// Forget the last press, so that the next one is a single click.
@@ -150,40 +154,65 @@ impl<'a> Document<'a> {
 
     /// Return the UTF-16 offset next to `at` in the text field `slot`.
     pub(super) fn field_offset(&self, slot: u32, at: (f32, f32)) -> Option<usize> {
-        let layout_box = self.layout.get(slot)?;
-        // The text of a field that nobody edited is in its content.
-        let mut field = self.dom.get(slot)?.clone();
-        field.value = Some(editable_value(self.dom, slot));
-        let style = self.styles.get(&slot);
-        let bounds = layout_box.bounds;
-        let family = style.and_then(|s| s.font_family.as_deref());
-        let weight = style.map_or(400, |s| s.font_weight);
-        let italic = style.is_some_and(|s| s.font_italic);
-        let bytes = family
-            .and_then(|family| {
-                let text = field.value.as_deref();
-                self.faces
-                    .resolve_family_list_for_text(family, weight, italic, text)
-            })
-            .unwrap_or_else(|| crate::fonts::resolve_bundled_web_font(family, weight, italic));
-        let font = FontRef::new(bytes).ok();
-        Some(crate::raster::field_offset_from_point(
-            &field,
-            layout_box,
-            style,
-            vello_cpu::kurbo::Rect::new(
+        let at = (
+            f64::from(at.0 + self.scroll.0),
+            f64::from(at.1 + self.scroll.1),
+        );
+        let field = self.field(slot)?;
+        let font = self.field_font(slot);
+        Some(field_offset_from_point(field, font.as_ref(), at))
+    }
+
+    /// Return where `step` moves a caret from `from` in the field `slot`, and its horizontal place.
+    pub(super) fn field_step(
+        &self,
+        slot: u32,
+        from: usize,
+        step: LineMove,
+        goal_x: Option<f64>,
+    ) -> Option<(usize, f64)> {
+        let field = self.field(slot)?;
+        let font = self.field_font(slot);
+        Some(field_offset_by_line(
+            field,
+            font.as_ref(),
+            from,
+            step,
+            goal_x,
+        ))
+    }
+
+    fn field(&self, slot: u32) -> Option<FieldBox<'a>> {
+        let layout = self.layout.get(slot)?;
+        let bounds = layout.bounds;
+        Some(FieldBox {
+            dom: self.dom,
+            slot: self.dom.get(slot)?,
+            layout,
+            style: self.styles.get(&slot),
+            rect: vello_cpu::kurbo::Rect::new(
                 f64::from(bounds.x),
                 f64::from(bounds.y),
                 f64::from(bounds.x + bounds.width),
                 f64::from(bounds.y + bounds.height),
             ),
-            1.0,
-            font.as_ref(),
-            (
-                f64::from(at.0 + self.scroll.0),
-                f64::from(at.1 + self.scroll.1),
-            ),
-        ))
+            scale: 1.0,
+        })
+    }
+
+    fn field_font(&self, slot: u32) -> Option<FontRef<'a>> {
+        let style = self.styles.get(&slot);
+        let family = style.and_then(|s| s.font_family.as_deref());
+        let weight = style.map_or(400, |s| s.font_weight);
+        let italic = style.is_some_and(|s| s.font_italic);
+        let text = editable_value(self.dom, slot);
+        let bytes = family
+            .and_then(|family| {
+                self.faces
+                    .resolve_family_list_for_text(family, weight, italic, Some(&text))
+            })
+            .unwrap_or_else(|| crate::fonts::resolve_bundled_web_font(family, weight, italic));
+        FontRef::new(bytes).ok()
     }
 }
 
