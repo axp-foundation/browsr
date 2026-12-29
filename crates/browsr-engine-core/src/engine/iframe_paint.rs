@@ -19,8 +19,8 @@ use crate::raster::{
 
 use super::child_frames::{ChildRef, child_at, child_view, user_scroll_limit};
 use super::frame_state::FrameState;
-use super::frame_tree::EngineFrameTree;
 use super::viewport::styles_in_viewport;
+use crate::frame_tree::EngineFrameTree;
 
 const MAX_IFRAME_PAINT_DEPTH: usize = 4;
 

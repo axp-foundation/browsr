@@ -9,12 +9,12 @@ use url::Url;
 use super::bench::PendingScriptEntry;
 use super::bench_subresources::{is_modulepreload_rel, is_stylesheet_rel};
 use super::frame_state_scripts::elapsed_us;
-use super::frame_tree::EngineFrameTree;
 pub(super) use super::ime::ImeTraceEvent;
 use super::subresource_ingest::resolve_url_against_base;
 use super::subresource_ingest_helpers::{find_element_slot, is_data_url};
 use crate::css::{InteractionState, StyleMap, needs_full_restyle, recompute_styles_incremental};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
+use crate::frame_tree::EngineFrameTree;
 use crate::js::{
     ChildFrameDoc, FarblingSeed, ImportMap, JsLimits, JsPendingFetch, JsRealmActor, JsRunOutcome,
     ModuleFetchResponse, RafMode, TurnState, collect_script_items, needs_script_realm,

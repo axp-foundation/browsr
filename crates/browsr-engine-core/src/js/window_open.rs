@@ -12,7 +12,7 @@ use browsr_ipc::{WireNavigation, WireWindowMessage};
 use ecmar::{EcmaResult, Handle, JsValue, PropertyAttributes, Vm};
 use url::Url;
 
-use crate::engine::CrossAgentMessage;
+use crate::js::CrossAgentMessage;
 use crate::js::activation::{
     Target, find_target, navigate_target, sandbox_allows, target_base_url,
 };

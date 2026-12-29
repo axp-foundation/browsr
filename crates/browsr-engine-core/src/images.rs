@@ -466,6 +466,11 @@ fn decode_svg_image(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
         dims.width,
         dims.height,
         &mut rgba,
+        |bytes| {
+            decode_image_rgba(bytes)
+                .ok()
+                .map(|d| (d.width, d.height, d.rgba))
+        },
     );
     if rgba.len() != expected_len {
         return Err(CoreEngineError::Image(format!(

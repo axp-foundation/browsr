@@ -4,7 +4,7 @@ use browsr_ipc::{WireFormPost, WireNavigation};
 use ecmar::{EcmaResult, Vm};
 
 use crate::dom::{NodeKind, SlabDom};
-use crate::engine::CrossAgentMessage;
+use crate::js::CrossAgentMessage;
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
 use crate::js::iframe::{read_doc_dom, with_doc_dom};
 use crate::js::location::record_navigation;

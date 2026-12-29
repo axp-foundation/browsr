@@ -9,8 +9,8 @@ use crate::js::{ImportMap, ModuleFetchResponse, parse_static_module_imports};
 
 use super::bench::PendingScriptEntry;
 use super::frame_state::FrameState;
-use super::frame_tree::EngineFrameTree;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
+use crate::frame_tree::EngineFrameTree;
 
 /// Slot, generation, document URL and `sandbox` value of an `<iframe>`.
 pub(super) type IframeSlotMatch = (u32, u32, String, Option<String>);

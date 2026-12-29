@@ -9,7 +9,7 @@ use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 use super::editing::{delete_selection, selected_text};
 use super::focus::active_element_for_doc;
 use super::window_env::{data_transfer_text, new_data_transfer};
-use crate::engine::CrossAgentMessage;
+use crate::js::CrossAgentMessage;
 use crate::js::autoplay::AutoplayState;
 use crate::js::blob::make_blob_object;
 use crate::js::dom_bridge::with_bridge;

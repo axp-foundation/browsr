@@ -26,6 +26,7 @@ mod font_fallback;
 mod font_fallback_cache;
 mod font_weight;
 mod fonts;
+mod frame_tree;
 mod geom;
 mod hash;
 mod images;

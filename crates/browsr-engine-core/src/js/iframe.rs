@@ -27,9 +27,9 @@ pub(crate) use crate::js::iframe_lifecycle::{
 };
 use crate::js::iframe_src::{build_child_location, reset_iframe_for_src};
 pub(crate) use crate::js::iframe_store::{
-    ABOUT_BLANK_HTML, ChildFrameDoc, ChildWindowHandle, DocumentHandle, NESTED_DOC_ID_BASE,
-    child_window_store, child_window_store_mut, ensure_child_frame_doc,
-    ensure_child_window_store_root, lookup_frame_origin, resolve_child_doc_id, swap_active_doc,
+    ABOUT_BLANK_HTML, ChildFrameDoc, ChildWindowHandle, DocumentHandle, child_window_store,
+    child_window_store_mut, ensure_child_frame_doc, ensure_child_window_store_root,
+    lookup_frame_origin, resolve_child_doc_id, swap_active_doc,
 };
 use crate::js::realm_document::DETACHED_DOC_ID;
 

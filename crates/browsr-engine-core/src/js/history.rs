@@ -6,7 +6,7 @@ use browsr_ipc::{WireHistoryContext, WireHistoryStep, WireWindowMessage};
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use url::Url;
 
-use crate::engine::CrossAgentMessage;
+use crate::js::CrossAgentMessage;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_str, define_accessor, define_method, get_vm_data, get_vm_data_mut,

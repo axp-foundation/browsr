@@ -19,11 +19,11 @@ use super::frame_state::{
     FrameState, apply_turn_side_effects, collect_pending_fetch_keys, diff_local_storage,
     discover_subresource_hints, normalized_origin, schemeful_site, seed_seen_subresources,
 };
-use super::frame_tree::EngineFrameTree;
 use super::iframe_paint::iframe_content_box;
 use super::input_context::InputContext;
 pub(super) use super::oopif_wire::{cross_agent_to_wire, maybe_queue_remote_cross_agent_msg};
 use super::renderer::CoreRenderer;
+use crate::frame_tree::EngineFrameTree;
 
 /// Parameters for opening a cross-site child `<iframe>` document inside a dedicated site process.
 pub(super) struct OpenChildFrameArgs {

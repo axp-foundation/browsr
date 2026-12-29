@@ -79,3 +79,10 @@ pub(crate) fn editing_host(dom: &SlabDom, slot: u32) -> Option<u32> {
     }
     host
 }
+
+/// Return the `<html>` element of `dom`. It takes the part of the viewport that no box covers.
+pub(crate) fn root_slot(dom: &SlabDom) -> Option<u32> {
+    dom.iter_slots()
+        .find(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("html")))
+        .map(|n| n.slot_index)
+}

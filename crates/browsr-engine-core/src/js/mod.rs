@@ -6,6 +6,7 @@ mod actor_cmds;
 mod actor_epoch;
 mod actor_events;
 mod actor_ops;
+mod agent_messages;
 mod anchor_url;
 mod animations;
 mod autoplay;
@@ -173,6 +174,7 @@ mod xhr_upload;
 mod xpath;
 
 pub(crate) use actor::{JsRealmActor, TurnState};
+pub(crate) use agent_messages::CrossAgentMessage;
 pub(crate) use autoplay::monotonic_now_ms;
 pub use autoplay::{
     AutoplayDecision, AutoplayState, MAX_BLOCKED_NOTICES, USER_ACTIVATION_WINDOW_MS,
@@ -189,9 +191,7 @@ pub use ecmar_dom::{
     EcmarDomOutcome, MAX_DOM_MUTATIONS, MAX_TEXT_BYTES, execute_dom_script_with_ecmar,
 };
 pub use http_cache::FetchCacheMode;
-pub(crate) use iframe::{
-    ChildFrameDoc, NESTED_DOC_ID_BASE, parse_iframe_sandbox_flags, sandbox_blocks_files,
-};
+pub(crate) use iframe::{ChildFrameDoc, parse_iframe_sandbox_flags, sandbox_blocks_files};
 pub(crate) use inline_handlers::has_inline_handler;
 pub use isolated_world::{IsolatedWorldOutcome, execute_isolated_content_scripts};
 pub(crate) use media_playback::child_needs_media_realm;

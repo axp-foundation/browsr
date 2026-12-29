@@ -1056,7 +1056,7 @@ mod tests {
             .outbound_agent_messages
             .iter()
             .filter_map(|message| match message {
-                crate::engine::CrossAgentMessage::Navigate { navigation, .. } => {
+                crate::js::CrossAgentMessage::Navigate { navigation, .. } => {
                     Some(navigation.url.as_str())
                 }
                 _ => None,

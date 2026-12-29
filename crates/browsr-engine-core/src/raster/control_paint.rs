@@ -313,8 +313,19 @@ pub(super) fn paint_svg_box(
         [fg.r, fg.g, fg.b, fg.a],
     );
     let mut rgba = crate::svg::rasterize_svg_display_list_cpu(&list, target_w, target_h);
-    let drew_image =
-        crate::svg::composite_svg_images_cpu(dom, slot_index, &list, target_w, target_h, &mut rgba);
+    let drew_image = crate::svg::composite_svg_images_cpu(
+        dom,
+        slot_index,
+        &list,
+        target_w,
+        target_h,
+        &mut rgba,
+        |bytes| {
+            crate::images::decode_image_rgba(bytes)
+                .ok()
+                .map(|d| (d.width, d.height, d.rgba))
+        },
+    );
     if list.commands.is_empty() && !drew_image {
         return;
     }

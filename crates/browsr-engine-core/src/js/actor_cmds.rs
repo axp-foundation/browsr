@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::dom::SlabDom;
-use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
 use crate::font_face::FontFaceRegistry;
+use crate::frame_tree::EngineFrameTree;
 use crate::images::DecodedImageCache;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};

@@ -41,8 +41,6 @@ mod frame_font;
 mod frame_navigation;
 mod frame_state;
 mod frame_state_scripts;
-mod frame_tree;
-mod frame_tree_remote;
 mod history_steps;
 #[cfg(test)]
 mod history_steps_tests;
@@ -123,19 +121,18 @@ mod viewport_tests;
 #[cfg(feature = "site-replay")]
 mod visible_boxes;
 
+pub use crate::frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 #[allow(unused_imports)]
 pub(crate) use agent_pool::{
     AgentKey, AgentPool, CrossAgentMessage, HostedAgentDoc, MAX_AGENTS_PER_PAGE, OriginAgent,
 };
-pub(crate) use child_frames::root_slot;
 pub use find_in_page::FindInPageResult;
 #[allow(unused_imports)]
 pub(crate) use frame_font::{
     resolve_system_fallback_for_char, resolve_system_fallback_with_id_for_char,
 };
-pub use frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 pub use ime::ImeTraceEvent;
-pub(crate) use input_helpers::{initial_field_value, input_button_label};
+pub(crate) use input_helpers::input_button_label;
 #[allow(unused_imports)]
 pub(crate) use port_table::{MessagePortTable, PortEntry, PortOwner};
 pub use renderer::CoreRenderer;

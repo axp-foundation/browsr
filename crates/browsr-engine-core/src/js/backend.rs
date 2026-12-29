@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use browsr_ipc::{WireDialogEvent, WireIdbOp, WireRealtimeCommand};
 use ecmar::Vm;
 
-use crate::engine::CrossAgentMessage;
 use crate::error::CoreEngineError;
+use crate::js::CrossAgentMessage;
 use crate::js::dom_bridge::JsPendingFetch;
 use crate::js::ecmar_rt::configure_vm_limits;
 

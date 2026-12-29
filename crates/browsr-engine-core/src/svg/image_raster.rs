@@ -5,7 +5,16 @@ use std::collections::HashMap;
 use browsr_proto::{SvgClipRect, SvgDisplayList, SvgFillRule, SvgPathSegment, SvgTransform};
 
 use crate::dom::{NodeSlot, SlabDom};
-use crate::images::{DecodedImage, decode_image_rgba};
+
+/// Decoded RGBA image buffer returned by a caller-supplied raster decoder callback.
+struct DecodedRaster {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+/// Callback decoding raw encoded image bytes into `(width, height, rgba8)`.
+pub type SvgImageDecoder = fn(&[u8]) -> Option<(u32, u32, Vec<u8>)>;
 
 use super::path_parser::parse_svg_path;
 use super::transform_parser::parse_svg_transform;
@@ -43,6 +52,7 @@ pub fn composite_svg_images_cpu(
     target_w: u32,
     target_h: u32,
     rgba: &mut [u8],
+    decode_rgba: SvgImageDecoder,
 ) -> bool {
     let w = target_w.min(MAX_RASTER_DIM);
     let h = target_h.min(MAX_RASTER_DIM);
@@ -86,6 +96,7 @@ pub fn composite_svg_images_cpu(
         svg_w: list.width.max(1.0),
         svg_h: list.height.max(1.0),
         drew_any: false,
+        decode_rgba,
     };
     walk_for_images(dom, svg_slot, &root_state, &clips, &mut target, 0, true);
     target.drew_any
@@ -98,6 +109,7 @@ struct ImageTarget<'a> {
     svg_w: f32,
     svg_h: f32,
     drew_any: bool,
+    decode_rgba: SvgImageDecoder,
 }
 
 fn collect_clip_paths(
@@ -256,8 +268,13 @@ fn draw_svg_image(node: &NodeSlot, state: &ImageGroupState, target: &mut ImageTa
     let Some(raw_bytes) = decode_raster_data_uri(href.trim(), MAX_DATA_IMAGE_BYTES) else {
         return false;
     };
-    let Ok(decoded) = decode_image_rgba(&raw_bytes) else {
+    let Some((width, height, decoded_rgba)) = (target.decode_rgba)(&raw_bytes) else {
         return false;
+    };
+    let decoded = DecodedRaster {
+        width,
+        height,
+        rgba: decoded_rgba,
     };
     if decoded.width == 0 || decoded.height == 0 {
         return false;
@@ -275,7 +292,7 @@ fn draw_svg_image(node: &NodeSlot, state: &ImageGroupState, target: &mut ImageTa
 
 fn blit_transformed_image(
     target: &mut ImageTarget<'_>,
-    img: &DecodedImage,
+    img: &DecodedRaster,
     x: f32,
     y: f32,
     w: f32,
@@ -332,7 +349,7 @@ fn blit_transformed_image(
     }
 }
 
-fn sample_bilinear(img: &DecodedImage, u: f32, v: f32) -> [u8; 4] {
+fn sample_bilinear(img: &DecodedRaster, u: f32, v: f32) -> [u8; 4] {
     let w = img.width as f32;
     let h = img.height as f32;
     let fx = (u * w - 0.5).clamp(0.0, (w - 1.0).max(0.0));
@@ -358,7 +375,7 @@ fn sample_bilinear(img: &DecodedImage, u: f32, v: f32) -> [u8; 4] {
     out
 }
 
-fn read_pixel(img: &DecodedImage, x: u32, y: u32) -> [f32; 4] {
+fn read_pixel(img: &DecodedRaster, x: u32, y: u32) -> [f32; 4] {
     let idx = ((y as usize) * (img.width as usize) + (x as usize)) * 4;
     let Some(px) = img.rgba.get(idx..idx + 4) else {
         return [0.0; 4];
@@ -745,6 +762,12 @@ mod tests {
     use crate::dom::parse_html_chunked;
     use crate::svg::build_svg_display_list;
 
+    fn test_decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        crate::images::decode_image_rgba(bytes)
+            .ok()
+            .map(|d| (d.width, d.height, d.rgba))
+    }
+
     #[test]
     fn composites_data_uri_png_image_inside_clip_path() {
         // 1x1 semi-transparent red PNG (RGBA [255, 0, 0, 127]).
@@ -763,7 +786,13 @@ mod tests {
         let list = build_svg_display_list(&dom, svg_slot, 16.0, 16.0);
         let mut rgba = vec![0u8; 16 * 16 * 4];
         assert!(composite_svg_images_cpu(
-            &dom, svg_slot, &list, 16, 16, &mut rgba
+            &dom,
+            svg_slot,
+            &list,
+            16,
+            16,
+            &mut rgba,
+            test_decode
         ));
         // Outside clip rect remains transparent.
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
@@ -790,7 +819,13 @@ mod tests {
         let list = build_svg_display_list(&dom, svg_slot, 16.0, 16.0);
         let mut rgba = vec![0u8; 16 * 16 * 4];
         assert!(composite_svg_images_cpu(
-            &dom, svg_slot, &list, 16, 16, &mut rgba
+            &dom,
+            svg_slot,
+            &list,
+            16,
+            16,
+            &mut rgba,
+            test_decode
         ));
         // Top-left pixel is outside triangle -> transparent.
         let out_idx = (2 * 16 + 2) * 4;

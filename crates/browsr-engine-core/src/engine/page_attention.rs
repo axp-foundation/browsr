@@ -2,17 +2,9 @@
 
 use browsr_ipc::WirePageAttention;
 
-use super::frame_tree::EngineFrameTree;
 use super::input_context::bump_version;
 use super::renderer::CoreRenderer;
-
-/// Attention that the user gives to a page.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct PageFocus {
-    attention: WirePageAttention,
-    /// Frame of this process with the focus. `None` is the main document.
-    frame: Option<u64>,
-}
+use crate::frame_tree::{EngineFrameTree, PageFocus};
 
 impl EngineFrameTree {
     /// Return what the user sees of the page.
@@ -31,7 +23,7 @@ impl EngineFrameTree {
     }
 
     /// Return the focus for the scripts of one iframe agent.
-    pub(super) fn focus_for_agent(&self) -> PageFocus {
+    pub(crate) fn focus_for_agent(&self) -> PageFocus {
         PageFocus {
             frame: Some(self.focus_holder()),
             ..self.page_focus

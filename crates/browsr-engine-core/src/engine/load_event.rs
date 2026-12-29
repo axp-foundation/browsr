@@ -16,9 +16,9 @@ use super::bench_scripts::dispatch_lifecycle_step;
 use super::frame_state::{
     FetchCacheMap, FrameState, diff_local_storage, normalized_origin, target_frame_id,
 };
-use super::frame_tree::EngineFrameTree;
 use super::renderer::CoreRenderer;
 use super::subresource_ingest::resolve_url_against_base;
+use crate::frame_tree::EngineFrameTree;
 
 impl EngineFrameTree {
     /// Record that the remote document at `(None, iframe_slot)` loaded.

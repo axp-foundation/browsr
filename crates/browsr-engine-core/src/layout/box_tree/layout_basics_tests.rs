@@ -1,5 +1,7 @@
 //! End-to-end verification of `layout-basics.html` (all 64 layout & CSS cases).
 
+#![cfg(test)]
+
 use crate::dom::parse_html_chunked;
 use crate::js::{JsLimits, execute_document_scripts};
 

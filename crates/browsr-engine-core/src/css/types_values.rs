@@ -258,18 +258,7 @@ impl Transform2D {
     }
 }
 
-/// Live pointer and focus state used to match `:hover`, `:focus`, and `:active` pseudo-classes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InteractionState {
-    /// Currently hovered DOM slot index, if any.
-    pub hovered_slot: Option<u32>,
-    /// Currently focused DOM slot index, if any.
-    pub focused_slot: Option<u32>,
-    /// Currently pressed/active DOM slot index, if any.
-    pub active_slot: Option<u32>,
-    /// Whether the focused element shows its focus. A text field always does.
-    pub shows_focus: bool,
-}
+pub use crate::dom_user_state::InteractionState;
 
 /// Four-sided box edge lengths in CSS pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

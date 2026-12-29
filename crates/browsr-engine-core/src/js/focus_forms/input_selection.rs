@@ -102,7 +102,7 @@ pub(crate) fn node_value_string(dom: &SlabDom, h: &ElementHandle) -> String {
     }
     node.value
         .clone()
-        .unwrap_or_else(|| crate::engine::initial_field_value(dom, h.slot))
+        .unwrap_or_else(|| crate::dom_predicates::initial_field_value(dom, h.slot))
 }
 
 pub(crate) fn get_input_selection(

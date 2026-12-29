@@ -3,7 +3,6 @@
 //! Each window is a remote node of the frame tree without a parent, so the same proxy that shows a
 //! frame of another process shows it. The host carries every message to the other tab.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use browsr_ipc::{
@@ -13,31 +12,18 @@ use browsr_ipc::{
 
 use super::agent_pool::CrossAgentMessage;
 use super::frame_state::FrameState;
-use super::frame_tree::EngineFrameTree;
 use super::renderer::CoreRenderer;
 use crate::error::CoreEngineError;
+use crate::frame_tree::EngineFrameTree;
 use crate::js::SerializedValue;
 use crate::js::dom_bridge_doc::origin_from_url_str;
 
 /// Most windows of other tabs that one document keeps track of.
 const MAX_WINDOWS: usize = 256;
 
-/// Links from a page to windows in other tabs.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RelatedWindows {
-    /// Window that opened this page.
-    opener: Option<u64>,
-    /// A page opened this tab, so its own script can close it.
-    opened_by_page: bool,
-    /// Windows that this page opened, and whether they still have this page as opener.
-    opened: HashMap<u64, bool>,
-    /// Place of this page in the session history of its tab.
-    history: Arc<WireHistoryContext>,
-}
-
 impl EngineFrameTree {
     /// Record how the tab of this page came to be.
-    pub(super) fn set_window_context(&mut self, context: WireWindowContext) {
+    pub(crate) fn set_window_context(&mut self, context: WireWindowContext) {
         self.windows.opened_by_page = context.opened_by_page;
         self.windows.history = Arc::new(context.history);
         if !context.name.is_empty() {

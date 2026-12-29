@@ -9,7 +9,7 @@ use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, RealmId, Vm};
 use url::Url;
 
-use crate::engine::CrossAgentMessage;
+use crate::js::CrossAgentMessage;
 use crate::js::cross_origin::{
     is_cross_origin_silent_key, make_accessor_desc, make_data_desc, parse_frame_index,
 };

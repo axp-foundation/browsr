@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::frame_tree::{EngineFrameTree, FrameTreeNode};
-use crate::js::dom_bridge_doc::origin_from_url_str;
+use super::state::origin_from_url_str;
+use super::tree::{EngineFrameTree, FrameTreeNode};
 
 impl EngineFrameTree {
     /// Attach or update a remote out-of-process child `<iframe>` in the parent's frame tree.
@@ -129,13 +129,13 @@ impl EngineFrameTree {
             next_nested_doc_id: 0,
             page_scroll: (0.0, 0.0),
             page_zoom_milli: 1000,
-            windows: super::related_windows::RelatedWindows::default(),
+            windows: super::state::RelatedWindows::default(),
             page_focus: Default::default(),
-            page_files: super::page_files::PageFiles::default(),
+            page_files: super::state::PageFiles::default(),
         }
     }
 
-    pub(super) fn remote_placeholder_node(
+    pub(crate) fn remote_placeholder_node(
         frame_id: u64,
         parent: Option<u64>,
         children: Vec<u64>,
@@ -199,7 +199,7 @@ impl EngineFrameTree {
 
     /// Return the document around `frame_id`, or itself, whose iframe is in a page of another
     /// process. `None` is a document inside the page of this process.
-    pub(super) fn entry_of(&self, frame_id: u64) -> Option<u64> {
+    pub(crate) fn entry_of(&self, frame_id: u64) -> Option<u64> {
         let page = self.current_doc_frame_id();
         let mut at = frame_id;
         // A broken tree with a loop still ends.

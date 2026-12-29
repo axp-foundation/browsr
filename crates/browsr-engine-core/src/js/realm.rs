@@ -11,8 +11,8 @@ use ecmar::Realm;
 use super::realm_turn::{drain_queues, run_turn_no_timers, run_turn_with_watchdog};
 use crate::dom::{NodeSlot, SlabDom};
 use crate::dom_readiness::DocumentReadiness;
-use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
+use crate::frame_tree::EngineFrameTree;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{
     FarblingSeed, JsLimits, JsRunOutcome, RafMode, StoragePair, WatchdogTimer,

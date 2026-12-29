@@ -3,7 +3,7 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::SlabDom;
-use crate::engine::root_slot;
+use crate::dom_predicates::root_slot;
 use crate::js::doc_layout_cache::{
     compute_client_geom, compute_client_layout, compute_doc_geom, compute_doc_layout,
     compute_doc_layout_at,

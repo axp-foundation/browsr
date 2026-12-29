@@ -71,7 +71,7 @@ fn build_agent_local_docs(agent: &OriginAgent) -> HashMap<u64, Option<u32>> {
 
 pub(super) fn take_agent_turn_state(
     agent: &mut OriginAgent,
-    parent_frame_tree: &super::frame_tree::EngineFrameTree,
+    parent_frame_tree: &crate::frame_tree::EngineFrameTree,
 ) -> TurnState {
     let local_docs = build_agent_local_docs(agent);
     let mut agent_tree = parent_frame_tree.for_agent(&local_docs);

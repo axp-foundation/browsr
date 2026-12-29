@@ -5,7 +5,7 @@ use ecmar::{EcmaResult, Vm};
 use url::Url;
 
 use super::frame_nav::{page_request, sandbox_allows};
-use crate::engine::CrossAgentMessage;
+use crate::js::CrossAgentMessage;
 use crate::js::autoplay::AutoplayState;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{get_vm_data_mut, init_vm_data};

@@ -9,7 +9,8 @@ use browsr_ipc::WireCredentialsMode;
 use ecmar::{EcmaError, EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, SlabDom};
-use crate::engine::{CrossAgentMessage, EngineFrameTree};
+use crate::frame_tree::EngineFrameTree;
+use crate::js::CrossAgentMessage;
 use crate::js::backend::{JsFetchResponse, JsLimits};
 pub(crate) use crate::js::dom_bridge_doc::{
     build_document_object_for, find_body_slot_fast, find_title_slot_fast,

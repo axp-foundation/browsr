@@ -2,10 +2,7 @@
 # Measured at HEAD 8d6f4363 using brace-aware non-test import scanning.
 # Never add new cycles. Remove entries immediately when broken.
 
-top_level_dir_cycles = [
-    "engine<->js",
-    "js<->layout",
-]
+top_level_dir_cycles = []
 
 # Logical subsystem cycles documented in the engine-core consolidation audit.
 # Tracked alongside top_level_dir_cycles until files move into sub-crates/dirs.
@@ -13,7 +10,4 @@ logical_subsystem_cycles = [
     "css<->dom",
     "dom<->js",
     "dom<->layout",
-    "engine<->js",
-    "js<->layout",
-    "resource<->svg",
 ]

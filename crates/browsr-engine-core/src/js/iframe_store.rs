@@ -14,9 +14,7 @@ use crate::js::realm_document::DETACHED_DOC_ID;
 /// Minimal HTML document created synchronously for `about:blank` / src-less `<iframe>`s.
 pub(crate) const ABOUT_BLANK_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
 
-/// Base offset for synthetic `doc_id`s assigned to nested `<iframe>` documents
-/// so they never collide with top-level `SlabDom` slot indices.
-pub(crate) const NESTED_DOC_ID_BASE: u32 = 0x8000_0000;
+pub(crate) use crate::frame_tree::NESTED_DOC_ID_BASE;
 
 /// Isolated DOM tree and metadata for one child `<iframe>`.
 #[derive(Debug, Clone)]

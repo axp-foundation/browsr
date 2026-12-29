@@ -1,5 +1,7 @@
 //! Task vs microtask callback ordering tests checked against real Chrome 159.0.8154.107.
 
+#![cfg(test)]
+
 use browsr_ipc::RendererToHost;
 
 use crate::dom::parse_html_chunked;

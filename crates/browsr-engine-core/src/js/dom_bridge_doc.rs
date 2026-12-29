@@ -49,22 +49,7 @@ pub(crate) use super::dom_html_insert::{node_append_html, node_prepend_html};
 #[derive(Clone, Copy)]
 pub(crate) struct MainDocumentHandle(pub(crate) Handle);
 
-pub(crate) fn origin_from_url_str(url: Option<&str>) -> String {
-    let Some(raw) = url else {
-        return "null".to_owned();
-    };
-    url::Url::parse(raw).map_or_else(
-        |_| "null".to_owned(),
-        |u| {
-            let o = u.origin();
-            if o.is_tuple() {
-                o.ascii_serialization()
-            } else {
-                "null".to_owned()
-            }
-        },
-    )
-}
+pub(crate) use crate::frame_tree::origin_from_url_str;
 
 #[derive(Default)]
 struct DocumentTimelineCache {

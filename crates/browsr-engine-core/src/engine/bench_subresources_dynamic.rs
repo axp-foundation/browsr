@@ -464,7 +464,7 @@ fn run_one_agent_script(
     event_type: &str,
     source: Option<&str>,
     child_limits: JsLimits,
-    parent_tree: &super::frame_tree::EngineFrameTree,
+    parent_tree: &crate::frame_tree::EngineFrameTree,
     fetch_cache: &Arc<FetchCacheMap>,
     module_sources: &Arc<HashMap<String, crate::js::ModuleFetchResponse>>,
     raf_mode: crate::js::RafMode,

@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::js::NESTED_DOC_ID_BASE;
-use crate::js::dom_bridge_doc::origin_from_url_str;
+use super::state::{NESTED_DOC_ID_BASE, origin_from_url_str};
 
 /// Metadata for a single browsing context (top-level or nested `<iframe>`) in [`EngineFrameTree`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,21 +63,21 @@ pub struct FrameTreeSnapshot {
 /// Engine-owned tree of frames for a single top-level page, independent of any JS `Vm`.
 #[derive(Debug, Clone)]
 pub struct EngineFrameTree {
-    pub(super) root_frame_id: u64,
-    pub(super) next_frame_id: u64,
-    pub(super) nodes: HashMap<u64, FrameTreeNode>,
-    pub(super) by_doc_id: HashMap<Option<u32>, u64>,
-    pub(super) by_parent_slot: HashMap<(Option<u32>, u32), u64>,
-    pub(super) next_nested_doc_id: u32,
+    pub(crate) root_frame_id: u64,
+    pub(crate) next_frame_id: u64,
+    pub(crate) nodes: HashMap<u64, FrameTreeNode>,
+    pub(crate) by_doc_id: HashMap<Option<u32>, u64>,
+    pub(crate) by_parent_slot: HashMap<(Option<u32>, u32), u64>,
+    pub(crate) next_nested_doc_id: u32,
     /// Scroll position of the main document, in CSS pixels.
     pub(crate) page_scroll: (f32, f32),
     /// Per-frame page zoom factor in thousandths (`1000` = 100%).
     pub(crate) page_zoom_milli: u32,
     /// Windows in other tabs that belong to this page.
-    pub(super) windows: super::related_windows::RelatedWindows,
-    pub(super) page_focus: super::page_attention::PageFocus,
+    pub(crate) windows: super::state::RelatedWindows,
+    pub(crate) page_focus: super::state::PageFocus,
     /// Files that the host reads.
-    pub(crate) page_files: super::page_files::PageFiles,
+    pub(crate) page_files: super::state::PageFiles,
 }
 
 impl Default for EngineFrameTree {
@@ -124,9 +123,9 @@ impl EngineFrameTree {
             next_nested_doc_id: 0,
             page_scroll: (0.0, 0.0),
             page_zoom_milli: 1000,
-            windows: super::related_windows::RelatedWindows::default(),
+            windows: super::state::RelatedWindows::default(),
             page_focus: Default::default(),
-            page_files: super::page_files::PageFiles::default(),
+            page_files: super::state::PageFiles::default(),
         }
     }
 
@@ -503,7 +502,7 @@ impl EngineFrameTree {
     }
 
     /// Record how the document of `frame_id` was requested.
-    pub(super) fn set_document_source(
+    pub(crate) fn set_document_source(
         &mut self,
         frame_id: u64,
         source: browsr_ipc::WireDocumentSource,
