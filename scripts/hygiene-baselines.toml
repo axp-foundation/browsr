@@ -4,14 +4,13 @@
 
 [caps]
 max_total_file_lines = 1500
-browsr_bin_non_test_loc = 13666
+browsr_bin_non_test_loc = 13613
 clippy_allow_non_test_total = 588
 
 # Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).
 # Each value is the maximum allowed total line count.
 [total_file_lines_legacy]
-"crates/browsr-bin/src/desktop.rs" = 5954
-"crates/browsr-bin/src/desktop_control.rs" = 1581
+"crates/browsr-bin/src/desktop_control.rs" = 1570
 "crates/browsr-engine-core/src/css/anim_eval.rs" = 2046
 "crates/browsr-engine-core/src/css/cascade.rs" = 1529
 "crates/browsr-engine-core/src/css/cascade_decl.rs" = 1741
@@ -51,12 +50,10 @@ clippy_allow_non_test_total = 588
 "crates/browsr-shell/src/screenshots/scenes_devtools.rs" = 3
 "crates/browsr-shell/src/screenshots/scenes_extended.rs" = 5
 "crates/browsr-shell/src/screenshots/scenes_surfaces.rs" = 3
-"crates/browsr-shell/src/shell/control_hit/actions.rs" = 1
 "crates/browsr-shell/src/shell/layout.rs" = 1
 
 # Legacy signed zoom_milli field declarations (must shrink to empty).
 [signed_zoom_legacy]
-"crates/browsr-shell/src/model.rs" = 1
 
 # Legacy browsr_store:: / persistent_store() access outside host/src/commands/ & server/persistent_store.rs.
 [host_store_legacy]

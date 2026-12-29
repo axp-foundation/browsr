@@ -29,6 +29,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "browsr-macos-events": set(),
     "browsr-store": set(),
     "browsr-ui": {"browsr-proto"},
+    "browsr-app": {"browsr-proto", "browsr-ui"},
     "browsr-compositor": {
         "browsr-proto",
         "browsr-present",
@@ -54,6 +55,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-projection",
         "browsr-present",
         "browsr-ui",
+        "browsr-app",
         "browsr-compositor",
         "browsr-sync",
         "browsr-ai",
@@ -85,6 +87,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-offscreen",
         "browsr-compositor",
         "browsr-ui",
+        "browsr-app",
     },
 }
 
@@ -280,6 +283,22 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "browsr-present",
         "browsr-projection",
         "browsr-store",
+    },
+    "browsr-app": {
+        "browsr-store",
+        "redb",
+        "browsr-host",
+        "browsr-shell",
+        "browsr-bin",
+        "winit",
+        "wgpu",
+        "rendr",
+        "vello_cpu",
+        "skrifa",
+        "browsr-engine-core",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-sandbox",
     },
     "browsr-compositor": {
         "winit",
@@ -484,10 +503,16 @@ def strip_rust_comments_and_strings(text: str) -> str:
 
 
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+INNER_CFG_TEST_RE = re.compile(r"^\s*#\s*!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
 
 def non_test_lines_brace_aware(cleaned_lines: list[str]) -> list[tuple[int, str]]:
-    """Return (1-based lineno, line) excluding #[cfg(test)] mod/fn/impl/struct blocks."""
+    """Return (1-based lineno, line) excluding #[cfg(test)] blocks and #![cfg(test)] files."""
+    brace_depth = 0
+    for line in cleaned_lines:
+        if brace_depth == 0 and INNER_CFG_TEST_RE.match(line):
+            return []
+        brace_depth += line.count("{") - line.count("}")
     out: list[tuple[int, str]] = []
     i = 0
     n = len(cleaned_lines)
@@ -939,15 +964,18 @@ else:
             f"crates/browsr-bin/src: {bin_nt_loc} non-test lines exceeds ratchet ceiling {bin_loc_cap}"
         )
 
-    # (g3) Durable persistence ban in shell/ui/bin (non-test)
+    # (g3) Durable persistence ban in shell/ui/app/bin (non-test)
     pers_allowed = set(baselines.get("persistence_allowed", {}).keys())
     pers_legacy: dict[str, int] = baselines.get("persistence_legacy", {})
     pers_re = re.compile(
         r"\b(?:fs::write|fs::rename|File::create|OpenOptions::new|redb::|browsr_store::)\b"
     )
     pers_seen: dict[str, int] = {}
-    for cr in ("browsr-shell", "browsr-ui", "browsr-bin"):
-        for rs_file in sorted((CRATES_DIR / cr / "src").rglob("*.rs")):
+    for cr in ("browsr-shell", "browsr-ui", "browsr-app", "browsr-bin"):
+        cr_src = CRATES_DIR / cr / "src"
+        if not cr_src.is_dir():
+            continue
+        for rs_file in sorted(cr_src.rglob("*.rs")):
             rel_str = str(rs_file.relative_to(ROOT))
             if rel_str in pers_allowed:
                 continue
