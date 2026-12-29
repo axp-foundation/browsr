@@ -13,16 +13,27 @@ use crate::js::ecmar_rt::{
 use crate::js::element::unwrap_proxy_target;
 use crate::js::idl_core_ctors::core_iface_proto;
 
+/// Owning CSSOM rule whose condition must stay synchronized with a `MediaList`.
+#[derive(Clone, Copy)]
+pub(super) enum MediaListOwner {
+    /// Top-level `CSSMediaRule` backed by `GroupingRuleData`.
+    GroupingRule(Handle),
+    /// Nested `CSSMediaRule` backed by `SheetRefData`.
+    NestedRule(super::cssom_rules::SheetRefData),
+}
+
 /// Host data attached to each `MediaList` target object.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct MediaListData {
     media: Vec<String>,
+    owner: Option<MediaListOwner>,
 }
 
 impl MediaListData {
-    fn from_text(text: &str) -> Self {
+    fn from_text(text: &str, owner: Option<MediaListOwner>) -> Self {
         Self {
             media: parse_media_list(text),
+            owner,
         }
     }
 
@@ -37,6 +48,13 @@ impl HostData for MediaListData {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
+        match self.owner {
+            Some(MediaListOwner::GroupingRule(h)) => visitor(JsValue::from_handle(h)),
+            Some(MediaListOwner::NestedRule(d)) => visitor(JsValue::from_handle(d.sheet)),
+            None => {}
+        }
     }
 }
 
@@ -87,8 +105,17 @@ pub(super) fn read_media_list_text(vm: &Vm, handle: Handle) -> String {
 
 /// Build a live `MediaList` proxy object inheriting from `MediaList.prototype`.
 pub(super) fn build_media_list(vm: &mut Vm, initial: &str) -> EcmaResult<Handle> {
+    build_media_list_with_owner(vm, initial, None)
+}
+
+/// Build a live `MediaList` proxy synchronized back to `owner` on mutation.
+pub(super) fn build_media_list_with_owner(
+    vm: &mut Vm,
+    initial: &str,
+    owner: Option<MediaListOwner>,
+) -> EcmaResult<Handle> {
     let proto = core_iface_proto(vm, "MediaList").or_else(|| vm.object_proto());
-    let target = install_host_data_object(vm, proto, MediaListData::from_text(initial))?;
+    let target = install_host_data_object(vm, proto, MediaListData::from_text(initial, owner))?;
     define_accessor(
         vm,
         target,
@@ -150,6 +177,35 @@ fn media_list_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
     get_prop(vm, target_obj, &prop)
 }
 
+/// Attach an owning rule to an existing `MediaList` proxy handle.
+pub(super) fn set_media_list_owner(vm: &mut Vm, handle: Handle, owner: MediaListOwner) {
+    let target = unwrap_proxy_target(vm, handle);
+    if let Some(data) = vm.host_data_mut::<MediaListData>(target) {
+        data.owner = Some(owner);
+    }
+}
+
+fn sync_media_list_owner(vm: &mut Vm, val: JsValue) -> EcmaResult<()> {
+    let Some(h) = val.as_handle() else {
+        return Ok(());
+    };
+    let target = unwrap_proxy_target(vm, h);
+    let Some((owner, text)) = vm
+        .host_data::<MediaListData>(target)
+        .and_then(|d| Some((d.owner?, d.serialize())))
+    else {
+        return Ok(());
+    };
+    match owner {
+        MediaListOwner::GroupingRule(rule_h) => {
+            super::cssom_rule_types::write_back_grouping_rule(vm, JsValue::from_handle(rule_h))
+        }
+        MediaListOwner::NestedRule(d) => {
+            super::cssom_nested_helpers::rewrite_nested_media_condition(vm, d, &text)
+        }
+    }
+}
+
 fn media_list_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = arg(args, 0);
     let Some(target_obj) = target.as_handle() else {
@@ -172,6 +228,7 @@ fn media_list_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
         if let Some(data) = vm.host_data_mut::<MediaListData>(target_obj) {
             data.media = parse_media_list(&text);
         }
+        sync_media_list_owner(vm, target)?;
         return Ok(js_bool(true));
     }
     vm.set_property(target, &prop, arg(args, 2))?;
@@ -190,6 +247,7 @@ fn ml_set_media_text(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
     if let Some(data) = media_list_data_mut(vm, this) {
         data.media = parse_media_list(&raw);
     }
+    sync_media_list_owner(vm, this)?;
     Ok(js_undef())
 }
 
@@ -228,6 +286,7 @@ fn ml_append_medium(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
     {
         data.media.push(medium);
     }
+    sync_media_list_owner(vm, this)?;
     Ok(js_undef())
 }
 
@@ -244,6 +303,7 @@ fn ml_delete_medium(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
     if let Some(data) = media_list_data_mut(vm, this) {
         data.media.retain(|m| !m.eq_ignore_ascii_case(&medium));
     }
+    sync_media_list_owner(vm, this)?;
     Ok(js_undef())
 }
 

@@ -15,7 +15,9 @@ use crate::js::idl_core_ctors::{alloc_dom_list, core_iface_proto, set_instance_p
 use super::cssom_at_rules::{
     build_font_face_rule, build_import_rule, build_keyframes_rule, build_namespace_rule,
 };
-use super::cssom_media_list::{build_media_list, read_media_list_text};
+use super::cssom_media_list::{
+    MediaListOwner, build_media_list, read_media_list_text, set_media_list_owner,
+};
 use super::cssom_rule_style::{build_rule_style_decl, read_rule_style_css};
 use super::cssom_sheet::{CssStyleSheetData, MAX_CSS_RULES, split_top_level_rules};
 
@@ -332,6 +334,7 @@ fn build_grouping_rule(
     )?;
     attach_rule_common(vm, obj, iface, rule_type, parent_sheet, parent_rule)?;
     if let Some(media_h) = media {
+        set_media_list_owner(vm, media_h, MediaListOwner::GroupingRule(obj));
         define_readonly_prop(vm, obj, "media", JsValue::from_handle(media_h))?;
     }
     define_accessor(
@@ -380,11 +383,48 @@ fn grouping_get_condition_text(
 
 fn grouping_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let parent_rule = this.as_handle();
-    let (rules, parent_sheet) = get_this_data::<GroupingRuleData>(vm, this)
-        .map(|d| (d.rules.clone(), d.parent_sheet))
+    let (fallback_rules, parent_sheet, sheet_slot) = get_this_data::<GroupingRuleData>(vm, this)
+        .map(|d| (d.rules.clone(), d.parent_sheet, d.sheet_slot.clone()))
         .unwrap_or_default();
-    let list = build_css_rule_list(vm, &rules, parent_sheet, parent_rule)?;
+    if let (Some(sheet), Some((idx, old))) = (parent_sheet, sheet_slot)
+        && let Some((ri, live_rules)) = resolve_grouping_live_rules(vm, sheet, idx, &old)
+    {
+        let mut items = Vec::with_capacity(live_rules.len());
+        for (ni, raw) in live_rules.iter().enumerate() {
+            let obj = super::cssom_rules::build_nested_rule_obj(
+                vm,
+                sheet,
+                ri,
+                ni,
+                None,
+                raw,
+                parent_rule,
+            )?;
+            items.push(JsValue::from_handle(obj));
+        }
+        let list = alloc_dom_list(vm, items, "CSSRuleList")?;
+        return Ok(JsValue::from_handle(list));
+    }
+    let list = build_css_rule_list(vm, &fallback_rules, parent_sheet, parent_rule)?;
     Ok(JsValue::from_handle(list))
+}
+
+fn resolve_grouping_live_rules(
+    vm: &Vm,
+    sheet: Handle,
+    idx: usize,
+    old: &str,
+) -> Option<(usize, Vec<String>)> {
+    let s = vm.host_data::<CssStyleSheetData>(sheet)?;
+    let ri = if s.rules.get(idx).map(String::as_str) == Some(old) {
+        idx
+    } else {
+        s.rules.iter().position(|r| r == old)?
+    };
+    let rule = s.rules.get(ri)?;
+    let (_, body, _) = super::cssom_rules_fmt::split_rule_block(rule)?;
+    let (_, nested) = super::cssom_rules_fmt::split_body_ordered(body, true);
+    Some((ri, nested))
 }
 
 fn grouping_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -453,7 +493,7 @@ pub(super) fn build_sheet_rule(
     Ok(obj)
 }
 
-fn write_back_grouping_rule(vm: &mut Vm, this: JsValue) -> EcmaResult<()> {
+pub(super) fn write_back_grouping_rule(vm: &mut Vm, this: JsValue) -> EcmaResult<()> {
     let Some((sheet, (idx, old))) = get_this_data::<GroupingRuleData>(vm, this)
         .and_then(|d| d.parent_sheet.zip(d.sheet_slot.clone()))
     else {

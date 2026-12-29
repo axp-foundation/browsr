@@ -18,6 +18,7 @@ use crate::js::idl_core_ctors::core_iface_proto;
 use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_nested_helpers::{
     normalize_container_query_text, read_rule_nested_css_text, read_rule_nested_items,
+    rewrite_rule_block_decls, serialize_sheet_rules,
 };
 use super::cssom_owner_sheet::sync_owner_style_element;
 use super::cssom_rule_types::{
@@ -79,10 +80,7 @@ pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) ->
             let Some(sub) = nested.get_mut(ni) else {
                 return Ok(());
             };
-            let rewrite_leaf = |item: &str| match split_rule_block(item) {
-                Some((lp, _, ls)) => format!("{lp} {cleaned} {ls}"),
-                None => format_decl_list(&cleaned),
-            };
+            let rewrite_leaf = |item: &str| rewrite_rule_block_decls(item, &cleaned);
             if let Some(si) = d.sub_nested_idx {
                 let Some((sp, sbody, _)) = split_rule_block(sub) else {
                     return Ok(());
@@ -120,7 +118,7 @@ pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) ->
         };
         (
             data.owner.clone(),
-            data.owner.is_some().then(|| data.rules.join("\n")),
+            data.owner.is_some().then(|| serialize_sheet_rules(data)),
         )
     };
     if let Some(css) = joined {
@@ -176,16 +174,12 @@ fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaRes
             return Ok(());
         };
         let outer_sel = p.trim_end_matches('{').trim();
-        let (decls, mut nested) = if d.nested_idx.is_some() {
-            split_body_ordered(body, is_group_at_rule_selector(outer_sel))
-        } else {
-            split_body_parts(body)
-        };
+        let (decls, mut nested) = split_body_ordered(body, is_group_at_rule_selector(outer_sel));
         *rule = if let Some(ni) = d.nested_idx {
             let Some((_, nbody, _)) = nested.get(ni).and_then(|sub| split_rule_block(sub)) else {
                 return Ok(());
             };
-            let (ndecls, nnested) = split_body_parts(nbody);
+            let (ndecls, nnested) = split_body_ordered(nbody, is_group_at_rule_selector(trimmed));
             nested[ni] = format_rule_css_text(trimmed, &ndecls, &nnested);
             format_rule_css_text(outer_sel, &decls, &nested)
         } else {
@@ -193,7 +187,7 @@ fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaRes
         };
         (
             data.owner.clone(),
-            data.owner.is_some().then(|| data.rules.join("\n")),
+            data.owner.is_some().then(|| serialize_sheet_rules(data)),
         )
     };
     if let Some(css) = joined {
@@ -558,7 +552,22 @@ fn nested_rule_count(vm: &Vm, d: SheetRefData) -> usize {
         .unwrap_or(0)
 }
 
-fn build_nested_rule_obj(
+fn define_css_text_accessor(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
+    define_accessor(
+        vm,
+        obj,
+        "cssText",
+        Some(Box::new(|vm, this, _| {
+            let txt = read_ref_data(vm, this)
+                .map(|d| read_rule_css_text(vm, d))
+                .unwrap_or_default();
+            js_str(vm, &txt)
+        })),
+        None,
+    )
+}
+
+pub(super) fn build_nested_rule_obj(
     vm: &mut Vm,
     sheet: Handle,
     ri: usize,
@@ -598,24 +607,25 @@ fn build_nested_rule_obj(
     let proto = core_iface_proto(vm, iface).or_else(|| vm.object_proto());
     let obj = install_host_data_object(vm, proto, d)?;
     attach_rule_common(vm, obj, iface, rule_type, Some(sheet), parent_rule)?;
-    define_accessor(
-        vm,
-        obj,
-        "cssText",
-        Some(Box::new(|vm, this, _| {
-            let txt = read_ref_data(vm, this)
-                .map(|d| read_rule_css_text(vm, d))
-                .unwrap_or_default();
-            js_str(vm, &txt)
-        })),
-        None,
-    )?;
+    define_css_text_accessor(vm, obj)?;
     if is_scope || is_media {
         if is_media {
             let cond = media_condition_from_selector(sel);
-            let cond_v = js_str(vm, &cond)?;
-            define_readonly_prop(vm, obj, "conditionText", cond_v)?;
-            let media_h = super::cssom_media_list::build_media_list(vm, &cond)?;
+            let owner = super::cssom_media_list::MediaListOwner::NestedRule(d);
+            let media_h =
+                super::cssom_media_list::build_media_list_with_owner(vm, &cond, Some(owner))?;
+            define_accessor(
+                vm,
+                obj,
+                "conditionText",
+                Some(Box::new(move |vm, _, _| {
+                    js_str(
+                        vm,
+                        &super::cssom_media_list::read_media_list_text(vm, media_h),
+                    )
+                })),
+                None,
+            )?;
             define_readonly_prop(vm, obj, "media", JsValue::from_handle(media_h))?;
         }
         define_nested_rules(vm, obj, d)?;
@@ -737,18 +747,7 @@ pub(super) fn build_css_rule_obj(
     let proto = core_iface_proto(vm, iface).or_else(|| vm.object_proto());
     let obj = install_host_data_object(vm, proto, d)?;
     attach_rule_common(vm, obj, iface, rule_type, Some(sheet), None)?;
-    define_accessor(
-        vm,
-        obj,
-        "cssText",
-        Some(Box::new(|vm, this, _| {
-            let txt = read_ref_data(vm, this)
-                .map(|d| read_rule_css_text(vm, d))
-                .unwrap_or_default();
-            js_str(vm, &txt)
-        })),
-        None,
-    )?;
+    define_css_text_accessor(vm, obj)?;
     if is_container {
         let cond = normalize_container_query_text(&sel[10..]);
         let (cond_v, query_v) = (js_str(vm, &cond)?, js_str(vm, &cond)?);
