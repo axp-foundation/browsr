@@ -693,12 +693,7 @@ fn format_aspect_ratio(ratio: Option<AspectRatio>) -> String {
 }
 
 pub(super) fn format_color(c: Color) -> String {
-    if c.a == 255 {
-        return format!("rgb({}, {}, {})", c.r, c.g, c.b);
-    }
-    let rounded = ((f32::from(c.a) / 255.0) * 100.0).round() / 100.0;
-    let a = format_num(rounded);
-    format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
+    crate::css::format_color_css(c)
 }
 
 fn format_max_length(l: Length) -> String {

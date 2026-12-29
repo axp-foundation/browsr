@@ -128,8 +128,8 @@ pub use background_props_fmt::{
 pub use background_props_parse::extract_css_url_refs;
 pub(crate) use background_props_parse::parse_object_position;
 pub use border_format::{
-    format_border_radii, format_border_side, format_box_shadows, format_corner_radius,
-    format_outline, format_outline_offset,
+    format_border_radii, format_border_side, format_box_shadows, format_color_css,
+    format_corner_radius, format_outline, format_outline_offset,
 };
 pub use border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
