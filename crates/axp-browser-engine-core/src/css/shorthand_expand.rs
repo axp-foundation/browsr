@@ -77,6 +77,9 @@ pub(crate) fn expand_flex_shorthand(value: &str) -> Option<Vec<(&'static str, St
                 after_num = true;
             } else if shrink.is_none() && after_num {
                 shrink = Some(n);
+            } else if basis.is_none() && n == "0" {
+                basis = Some("0px".to_owned());
+                after_num = false;
             } else {
                 return None;
             }

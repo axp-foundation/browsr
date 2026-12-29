@@ -367,7 +367,7 @@ impl CoreRenderer {
                 effective_css,
                 &stylesheet_base_url,
             );
-            queue_css_image_hints(frame, effective_css, &stylesheet_base_url, max_hints);
+            queue_css_image_hints(frame, effective_css, &stylesheet_base_url, max_hints, false);
             frame.styles_dirty = true;
             frame.layout_dirty = true;
             frame.mutation_seq = frame.mutation_seq.saturating_add(1);

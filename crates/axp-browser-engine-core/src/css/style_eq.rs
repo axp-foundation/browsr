@@ -356,6 +356,11 @@ fn hash_grid_track_bound<H: Hasher>(bound: GridTrackBound, h: &mut H) {
             2u8.hash(h);
             fr.to_bits().hash(h);
         }
+        GridTrackBound::Calc { px, pct } => {
+            4u8.hash(h);
+            px.to_bits().hash(h);
+            pct.to_bits().hash(h);
+        }
         GridTrackBound::Auto => 3u8.hash(h),
     }
 }
@@ -670,6 +675,10 @@ fn grid_track_bound_eq_bits(a: GridTrackBound, b: GridTrackBound) -> bool {
         (GridTrackBound::Px(ax), GridTrackBound::Px(bx))
         | (GridTrackBound::Percent(ax), GridTrackBound::Percent(bx))
         | (GridTrackBound::Fr(ax), GridTrackBound::Fr(bx)) => ax.to_bits() == bx.to_bits(),
+        (
+            GridTrackBound::Calc { px: apx, pct: apct },
+            GridTrackBound::Calc { px: bpx, pct: bpct },
+        ) => apx.to_bits() == bpx.to_bits() && apct.to_bits() == bpct.to_bits(),
         _ => false,
     }
 }
