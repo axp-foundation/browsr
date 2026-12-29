@@ -2,7 +2,6 @@
 
 use crate::css::compose_affine;
 use std::sync::Arc;
-
 use crate::css::{
     AlignKeyword, Alignment, ComputedStyle, FlexDirection, Length, Position, StyleMap,
 };
@@ -10,7 +9,6 @@ use crate::css::{
 use crate::layout::tree::Rect;
 use crate::layout::tree::Viewport;
 use crate::text_shaping::TextDirection;
-
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
 use super::fc::{
     AvailableSize, ConstraintSpace, FloatSide, FloatSpace, Fragment, PlacedChild, SizingMode,
@@ -279,19 +277,8 @@ pub(super) fn layout_out_of_flow_box(
         style, edges, cb_w, cb_h, left, right, top, bottom, stretch_x, stretch_y,
     );
 
-    let layout_space = build_abspos_layout_space(
-        cb_space,
-        style.stretch_size_flags,
-        cb_w,
-        cb_h,
-        cb_origin_x,
-        cb_origin_y,
-        entry,
-        left,
-        right,
-        top,
-        bottom,
-    );
+    let mut layout_space = build_abspos_layout_space(cb_space, style.stretch_size_flags, cb_w, cb_h, cb_origin_x, cb_origin_y, entry, left, right, top, bottom);
+    super::grid_abspos::apply_replaced_imcb_space(&mut layout_space, style, is_replaced, (cb_w, cb_h), (left, right, top, bottom));
 
     let mut local_floats = FloatSpace::new();
     let frag = super::block_fc::layout_block_box_with_known_size(
@@ -317,12 +304,32 @@ pub(super) fn layout_out_of_flow_box(
             .map(|(p, _)| (p, align_y.safe, abspos_axis_reversed(cb_style, false))),
     );
     let x = solve_axis_position(
-        cb_origin_x, cb_w, frag.width, left, right, edges.margin[3], edges.margin[1],
-        style.margin_auto.left, style.margin_auto.right, entry.static_x, ax, !is_flex_cb,
+        cb_origin_x,
+        cb_w,
+        frag.width,
+        left,
+        right,
+        edges.margin[3],
+        edges.margin[1],
+        style.margin_auto.left,
+        style.margin_auto.right,
+        entry.static_x,
+        ax,
+        !is_flex_cb,
     );
     let y = solve_axis_position(
-        cb_origin_y, cb_h, frag.height, top, bottom, edges.margin[0], edges.margin[2],
-        style.margin_auto.top, style.margin_auto.bottom, entry.static_y, ay, !is_flex_cb,
+        cb_origin_y,
+        cb_h,
+        frag.height,
+        top,
+        bottom,
+        edges.margin[0],
+        edges.margin[2],
+        style.margin_auto.top,
+        style.margin_auto.bottom,
+        entry.static_y,
+        ay,
+        !is_flex_cb,
     );
 
     PlacedChild {
@@ -1103,6 +1110,34 @@ mod tests {
             ("c_xs", 40.0, 40.0),
             ("c_sx", 50.0, 50.0),
             ("c_xx", 40.0, 50.0),
+        ] {
+            let b = layout.get(slot_by_id(&dom, id)).unwrap().bounds;
+            assert!(
+                (b.width - ew).abs() < 0.25 && (b.height - eh).abs() < 0.25,
+                "{id}: got ({}, {}), expected ({ew}, {eh})",
+                b.width,
+                b.height
+            );
+        }
+    }
+
+    #[test]
+    fn abspos_replaced_svg_viewbox_uses_imcb_when_insets_definite() {
+        let svg = "data:image/svg+xml,%3Csvg viewBox='0 0 100 10' xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25'/%3E%3C/svg%3E";
+        let html = format!(
+            r#"<!doctype html><html><body style="margin:0">
+            <div style="position:relative;width:400px;height:200px;border:1px solid black">
+                <img id="s_plain" src="{svg}" style="position:absolute;padding:10px;bottom:0;right:0;left:100px;right:100px;border-width:3px 7px 9px 11px;border-style:solid;margin:1px 3px 7px 9px">
+                <img id="s_fit" src="{svg}" style="position:absolute;padding:10px;bottom:0;right:0;left:100px;right:100px;max-width:fit-content;border-width:3px 7px 9px 11px;border-style:solid;margin:1px 3px 7px 9px">
+                <img id="s_pct" src="{svg}" style="position:absolute;padding:10px;bottom:0;right:0;left:100px;right:100px;max-width:25%;border-width:3px 7px 9px 11px;border-style:solid;margin:1px 3px 7px 9px">
+            </div>
+        </body></html>"#
+        );
+        let (dom, layout) = layout_html(&html);
+        for (id, ew, eh) in [
+            ("s_plain", 188.0, 47.0),
+            ("s_fit", 188.0, 47.0),
+            ("s_pct", 138.0, 42.0),
         ] {
             let b = layout.get(slot_by_id(&dom, id)).unwrap().bounds;
             assert!(
