@@ -1,7 +1,5 @@
 //! Authoritative CSS property lookup and declaration validation table.
 
-use std::borrow::Cow;
-
 use super::alignment::{AlignProperty, Alignment};
 use super::background_props_effects::parse_filter;
 use super::color::parse_color_with_current;
@@ -21,6 +19,7 @@ use super::units::{
 };
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
 use super::values_ext::{SafeAreaInsets, resolve_env_references};
+use std::borrow::Cow;
 
 const DUMMY_CURRENT_COLOR: Color = Color {
     r: 0,
@@ -229,8 +228,8 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Container => is_valid_container_shorthand(raw),
         K::Animation => is_valid_animation_shorthand(raw),
         K::AnimationName => is_valid_animation_name(raw),
-        K::AnimationDuration => is_valid_time_list(lower, false),
-        K::AnimationDelay => is_valid_time_list(lower, true),
+        K::AnimationDuration => is_valid_time_list(lower, false, true),
+        K::AnimationDelay => is_valid_time_list(lower, true, false),
         K::AnimationFillMode => is_valid_fill_mode_list(lower),
         K::Content => super::property_table_wave1::is_valid_content(raw),
         K::Wave1 => super::property_table_wave1::validate_wave1_property(name, raw, lower),
@@ -759,10 +758,11 @@ fn is_valid_single_animation_name(tok: &str) -> bool {
     is_css_ident(tok)
 }
 
-fn is_valid_time_list(lower: &str, allow_negative: bool) -> bool {
-    split_top_level_commas(lower)
-        .into_iter()
-        .all(|item| parse_time_ms(item.trim()).is_some_and(|ms| allow_negative || ms >= 0.0))
+fn is_valid_time_list(lower: &str, allow_negative: bool, allow_auto: bool) -> bool {
+    split_top_level_commas(lower).into_iter().all(|i| {
+        (allow_auto && i.trim() == "auto")
+            || parse_time_ms(i.trim()).is_some_and(|ms| allow_negative || ms >= 0.0)
+    })
 }
 
 fn is_valid_fill_mode_list(lower: &str) -> bool {
@@ -961,6 +961,7 @@ mod tests {
             ("grid-column", "1 / 2 / 3"),
             ("flex", "banana"),
             ("animation-duration", "-1s"),
+            ("animation-delay", "auto"),
         ];
         for (prop, val) in invalid {
             assert!(!validate_property_value(prop, val), "{prop}: {val}");
