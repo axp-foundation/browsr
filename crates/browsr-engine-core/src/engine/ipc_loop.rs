@@ -261,6 +261,10 @@ impl CoreRenderer {
                 redact,
             } => self.capture_page(frame_id, max_width, max_height, redact, false),
             HostToRenderer::QueryDevTools { frame_id } => self.query_devtools_json(frame_id),
+            HostToRenderer::Inspect {
+                frame_id,
+                request_json,
+            } => self.inspect_json(frame_id, &request_json),
             HostToRenderer::SetCosmeticRules {
                 frame_id,
                 selectors,

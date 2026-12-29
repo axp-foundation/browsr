@@ -55,6 +55,9 @@ mod input_context;
 mod input_edit;
 mod input_helpers;
 mod input_scroll;
+mod inspect;
+#[cfg(test)]
+mod inspect_tests;
 #[cfg(test)]
 mod intersection_tests;
 #[cfg(test)]
