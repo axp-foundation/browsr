@@ -8,10 +8,10 @@ use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
     Visibility, all_properties, format_border_image_repeat, format_border_radii,
-    format_border_side, format_box_shadows, format_clip_path, format_corner_radius,
-    format_filter_with_current, format_grid_auto_tracks, format_mask_image, format_object_fit,
-    format_object_position, format_outline, format_outline_offset,
-    format_single_background_image_with_scheme, format_transform_matrix, format_transform_origin,
+    format_border_side, format_box_shadows, format_corner_radius, format_filter_with_current,
+    format_grid_auto_tracks, format_mask_image, format_object_fit, format_object_position,
+    format_outline, format_outline_offset, format_single_background_image_with_scheme,
+    format_transform_matrix, format_transform_origin,
 };
 use std::collections::HashMap;
 
@@ -343,7 +343,10 @@ fn lookup_wave1_background_and_effect_props(
     lookup_wave1_background_props(s, is_dark, push);
     push("object-fit", format_object_fit(s.object_fit).to_owned());
     push("object-position", format_object_position(s.object_position));
-    push("clip-path", format_clip_path(&s.clip_path));
+    push(
+        "clip-path",
+        super::computed_style_serialize::format_clip_path_computed(&s.clip_path),
+    );
     let cur = s.color.unwrap_or(DEFAULT_COLOR);
     push("filter", format_filter_with_current(&s.filters, Some(cur)));
     push(

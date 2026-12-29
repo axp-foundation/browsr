@@ -752,3 +752,73 @@ pub(super) fn serialize_for_node(
     }
     data
 }
+
+pub(super) fn format_clip_path_computed(clip: &crate::css::ClipPath) -> String {
+    let raw = crate::css::format_clip_path(clip);
+    if let Some(rest) = raw
+        .strip_prefix("circle(")
+        .and_then(|s| s.strip_suffix(" at 50% 50%)"))
+    {
+        return format!("circle({rest})");
+    }
+    if let Some(rest) = raw
+        .strip_prefix("ellipse(")
+        .and_then(|s| s.strip_suffix(" at 50% 50%)"))
+    {
+        return format!("ellipse({rest})");
+    }
+    if let Some(inner) = raw.strip_prefix("inset(").and_then(|s| s.strip_suffix(')')) {
+        let (sides_raw, round_part) = match inner.split_once(" round ") {
+            Some((a, b)) => (a, Some(b)),
+            None => (inner, None),
+        };
+        let parts: Vec<&str> = sides_raw.split_ascii_whitespace().collect();
+        let shortened = if parts.len() == 4 {
+            super::style_canon::format_four_sides_shortest(parts[0], parts[1], parts[2], parts[3])
+        } else {
+            sides_raw.to_owned()
+        };
+        return match round_part {
+            Some(r) => format!("inset({shortened} round {r})"),
+            None => format!("inset({shortened})"),
+        };
+    }
+    raw
+}
+
+#[cfg(test)]
+mod clip_path_fmt_tests {
+    use super::format_clip_path_computed;
+    use crate::css::{BackgroundPosition, BorderRadii, ClipPath, Length};
+
+    #[test]
+    fn shortens_default_center_and_equal_inset_sides() {
+        let c = ClipPath::Circle {
+            radius: Length::Px(0.0),
+            center: BackgroundPosition::center(),
+        };
+        assert_eq!(format_clip_path_computed(&c), "circle(0px)");
+        let e = ClipPath::Ellipse {
+            rx: Length::Px(0.0),
+            ry: Length::Px(0.0),
+            center: BackgroundPosition::center(),
+        };
+        assert_eq!(format_clip_path_computed(&e), "ellipse(0px 0px)");
+        let i = ClipPath::Inset {
+            top: Length::Percent(10.0),
+            right: Length::Percent(10.0),
+            bottom: Length::Percent(10.0),
+            left: Length::Percent(10.0),
+            radii: BorderRadii::ZERO,
+        };
+        assert_eq!(format_clip_path_computed(&i), "inset(10%)");
+        let ir = ClipPath::Inset {
+            top: Length::Percent(10.0),
+            right: Length::Percent(10.0),
+            bottom: Length::Percent(10.0),
+            left: Length::Percent(10.0),
+            radii: BorderRadii::uniform(26.0),
+        };
+        assert_eq!(format_clip_path_computed(&ir), "inset(10% round 26px)");
+    }
+}
