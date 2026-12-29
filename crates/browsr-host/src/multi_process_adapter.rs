@@ -582,6 +582,15 @@ impl EngineAdapter for MultiProcessEngine {
         route.renderer.query_devtools(route.child_frame_id).await
     }
 
+    async fn inspect(
+        &self,
+        mut req: browsr_proto::InspectRequest,
+    ) -> Result<browsr_proto::InspectResponse, HostError> {
+        let (_, route) = self.route_for_frame(req.frame_id).await?;
+        req.frame_id = route.child_frame_id;
+        route.renderer.inspect(req).await
+    }
+
     async fn navigate_cancellable_in_profile(
         &self,
         tab_id: u64,

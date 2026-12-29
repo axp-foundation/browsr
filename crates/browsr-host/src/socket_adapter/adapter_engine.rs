@@ -310,6 +310,12 @@ impl EngineAdapter for SocketPairAdapter {
     ) -> Result<browsr_proto::DevToolsSnapshot, HostError> {
         self.query_devtools_rpc(frame_id).await
     }
+    async fn inspect(
+        &self,
+        req: browsr_proto::InspectRequest,
+    ) -> Result<browsr_proto::InspectResponse, HostError> {
+        self.inspect_rpc(req).await
+    }
     async fn close(&self, tab_id: u64) -> Result<(), HostError> {
         self.with_windows(|windows| windows.remove(tab_id));
         let reply = match self.call(HostToRenderer::Close { tab_id }).await {

@@ -1,13 +1,19 @@
 //! Thin AXP handlers for Priority 2-4 read-only advanced domains (`frames`, `devtools`,
 //! `diagnostics`, `extensions`), delegating to [`BrowserServerState::commands`].
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axp_core::{Error as AxpError, InProcessOutput, InvocationContext};
-use browsr_proto::{BROWSER_DEVTOOLS, BROWSER_DIAGNOSTICS, BROWSER_EXTENSIONS, BROWSER_FRAMES};
+use browsr_app::{AppDispatcher, BrowserQuery, QueryResponse};
+use browsr_proto::{
+    BROWSER_DEVTOOLS, BROWSER_DIAGNOSTICS, BROWSER_EXTENSIONS, BROWSER_FRAMES,
+    DEFAULT_INSPECT_MAX_ENTRIES, InspectRequest, InspectStage,
+};
 use serde_json::{Value, json};
 
 use crate::adapter::EngineAdapter;
+use crate::app_dispatcher::HostAppDispatcher;
 use crate::server::provider::schemas::{
     invalid_params, map_host_err, optional_str, optional_u64, require_str, require_u64,
 };
@@ -49,9 +55,9 @@ pub(crate) async fn handle_frames<A: EngineAdapter + 'static>(
     }
 }
 
-/// Handle `browser.devtools` (`snapshot`, `console`, `network`, `perf`).
+/// Handle `browser.devtools` (`snapshot`, `console`, `network`, `perf`, `inspect`).
 pub(crate) async fn handle_devtools<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     params: &Value,
 ) -> Result<InProcessOutput, AxpError> {
     enum DevtoolsAction {
@@ -59,6 +65,7 @@ pub(crate) async fn handle_devtools<A: EngineAdapter + 'static>(
         Console,
         Network,
         Perf,
+        Inspect,
     }
 
     check_cap(state, BROWSER_DEVTOOLS)?;
@@ -67,6 +74,7 @@ pub(crate) async fn handle_devtools<A: EngineAdapter + 'static>(
         "console" => DevtoolsAction::Console,
         "network" => DevtoolsAction::Network,
         "perf" => DevtoolsAction::Perf,
+        "inspect" => DevtoolsAction::Inspect,
         other => {
             return Err(invalid_params(format!(
                 "unsupported browser.devtools action `{other}`"
@@ -74,6 +82,9 @@ pub(crate) async fn handle_devtools<A: EngineAdapter + 'static>(
         }
     };
     let tab_id = require_u64(params, "tab_id")?;
+    if matches!(action, DevtoolsAction::Inspect) {
+        return handle_devtools_inspect(state, tab_id, params).await;
+    }
     let snapshot = state
         .commands()
         .query_devtools(tab_id)
@@ -95,6 +106,43 @@ pub(crate) async fn handle_devtools<A: EngineAdapter + 'static>(
             "tab_id": tab_id,
             "perf": snapshot.perf,
         })),
+        DevtoolsAction::Inspect => Err(invalid_params("unreachable inspect action")),
+    }
+}
+
+async fn handle_devtools_inspect<A: EngineAdapter + 'static>(
+    state: &Arc<BrowserServerState<A>>,
+    tab_id: u64,
+    params: &Value,
+) -> Result<InProcessOutput, AxpError> {
+    let stage_raw = require_str(params, "stage")?;
+    let stage = InspectStage::parse_str(stage_raw).ok_or_else(|| {
+        invalid_params(format!(
+            "unsupported inspect stage `{stage_raw}` (expected dom|styles|cascade|layout|fragments|paint|layers|fonts|accessibility|invalidation|performance)"
+        ))
+    })?;
+    let tab = state.get_tab(tab_id).await.map_err(map_host_err)?;
+    let max_entries = optional_u64(params, "max_entries")?
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(DEFAULT_INSPECT_MAX_ENTRIES);
+    let req = InspectRequest {
+        frame_id: tab.root_frame_id,
+        stage,
+        node_id: optional_u64(params, "node_id")?,
+        cursor: optional_u64(params, "cursor")?,
+        max_entries,
+    };
+    let resp = HostAppDispatcher::new(Arc::clone(state))
+        .query(BrowserQuery::Inspect(req))
+        .await
+        .map_err(|err| AxpError::ExecutionFailed {
+            reason: err.to_string(),
+        })?;
+    match resp {
+        QueryResponse::Inspect(payload) => InProcessOutput::json(&*payload),
+        other => Err(AxpError::ExecutionFailed {
+            reason: format!("unexpected inspect query response: {other:?}"),
+        }),
     }
 }
 

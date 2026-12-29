@@ -415,6 +415,16 @@ impl EngineAdapter for RuntimeEngine {
         }
     }
 
+    async fn inspect(
+        &self,
+        req: browsr_proto::InspectRequest,
+    ) -> Result<browsr_proto::InspectResponse, HostError> {
+        match self {
+            Self::MultiProcess(e) => e.inspect(req).await,
+            Self::InProcess(a) => a.inspect(req).await,
+        }
+    }
+
     async fn close(&self, tab_id: u64) -> Result<(), HostError> {
         match self {
             Self::MultiProcess(e) => e.close(tab_id).await,

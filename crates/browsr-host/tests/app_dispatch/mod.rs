@@ -278,3 +278,17 @@ async fn zoom_is_authoritative_per_tab_and_resets_cleanly() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn inspect_query_routes_through_app_dispatcher() -> TestResult {
+    let (disp, dir) = make_dispatcher("inspect")?;
+    let req = browsr_proto::InspectRequest::new(1, browsr_proto::InspectStage::Dom);
+    let err = disp
+        .query(BrowserQuery::Inspect(req))
+        .await
+        .err()
+        .ok_or("expected default adapter inspect error")?;
+    assert!(err.to_string().contains("zero-raster inspect"));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

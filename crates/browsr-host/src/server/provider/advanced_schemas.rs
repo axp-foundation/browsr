@@ -64,16 +64,20 @@ fn register_devtools<A: EngineAdapter + 'static>(
     let schema = json!({
         "type": "object",
         "properties": {
-            "action": { "type": "string", "enum": ["snapshot", "console", "network", "perf"] },
-            "tab_id": { "type": "integer", "minimum": 1 }
+            "action": { "type": "string", "enum": ["snapshot", "console", "network", "perf", "inspect"] },
+            "tab_id": { "type": "integer", "minimum": 1 },
+            "stage": { "type": "string" },
+            "node_id": { "type": "integer", "minimum": 0 },
+            "cursor": { "type": "integer", "minimum": 0 },
+            "max_entries": { "type": "integer", "minimum": 1, "maximum": 4096 }
         },
         "required": ["action", "tab_id"],
         "additionalProperties": false
     });
     builder.capability_with_meta(
         BROWSER_DEVTOOLS,
-        "Query live DevTools snapshot, console, network, or perf metrics.",
-        "browser.devtools(action: string, tab_id: integer): object",
+        "Query live DevTools snapshot, console, network, perf metrics, or zero-raster inspect stages.",
+        "browser.devtools(action: string, tab_id: integer, stage?: string, node_id?: integer, cursor?: integer, max_entries?: integer): object",
         schema,
         None,
         Some(read_only_ann()),

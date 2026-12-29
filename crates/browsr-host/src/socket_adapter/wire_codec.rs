@@ -187,6 +187,30 @@ async fn dispatch_query_devtools<A: EngineAdapter>(
     })
 }
 
+async fn dispatch_inspect<A: EngineAdapter>(
+    adapter: &A,
+    frame_id: u64,
+    request_json: String,
+) -> Result<RendererToHost, HostError> {
+    let mut req: browsr_proto::InspectRequest = serde_json::from_str(&request_json)
+        .map_err(|err| HostError::Protocol(format!("decode inspect request: {err}")))?;
+    req.frame_id = frame_id;
+    let resp = adapter.inspect(req).await?;
+    let response_json = serde_json::to_string(&resp)
+        .map_err(|err| HostError::Protocol(format!("encode inspect response: {err}")))?;
+    if response_json.len() > browsr_proto::MAX_INSPECT_JSON_BYTES {
+        return Err(HostError::Protocol(format!(
+            "inspect response exceeds {} bytes: {}",
+            browsr_proto::MAX_INSPECT_JSON_BYTES,
+            response_json.len()
+        )));
+    }
+    Ok(RendererToHost::InspectResult {
+        frame_id,
+        response_json,
+    })
+}
+
 pub(crate) async fn dispatch_command<A: EngineAdapter>(
     adapter: &A,
     command: HostToRenderer,
@@ -262,6 +286,17 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             .map(|()| RendererToHost::ControlGenAck {
                 control_generation: 0,
             }),
+        other => dispatch_meta_or_bench(adapter, other).await,
+    };
+
+    result.unwrap_or_else(host_error_to_wire)
+}
+
+async fn dispatch_meta_or_bench<A: EngineAdapter>(
+    adapter: &A,
+    command: HostToRenderer,
+) -> Result<RendererToHost, HostError> {
+    match command {
         HostToRenderer::Capture {
             frame_id: f,
             max_width: w,
@@ -272,9 +307,11 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             max_width: w,
             max_height: h,
         } => dispatch_capture(adapter, f, w, h, true).await,
-        HostToRenderer::QueryDevTools { frame_id } => {
-            dispatch_query_devtools(adapter, frame_id).await
-        }
+        HostToRenderer::QueryDevTools { frame_id: f } => dispatch_query_devtools(adapter, f).await,
+        HostToRenderer::Inspect {
+            frame_id: f,
+            request_json: r,
+        } => dispatch_inspect(adapter, f, r).await,
         HostToRenderer::SetCosmeticRules {
             frame_id,
             selectors,
@@ -282,14 +319,12 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             frame_id,
             rule_count: u32::try_from(selectors.len()).unwrap_or(u32::MAX),
         }),
-        HostToRenderer::Close { tab_id } => adapter
-            .close(tab_id)
+        HostToRenderer::Close { tab_id: t } => adapter
+            .close(t)
             .await
-            .map(|()| RendererToHost::Closed { tab_id }),
+            .map(|()| RendererToHost::Closed { tab_id: t }),
         other => dispatch_bench_or_stream(other),
-    };
-
-    result.unwrap_or_else(host_error_to_wire)
+    }
 }
 
 fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, HostError> {

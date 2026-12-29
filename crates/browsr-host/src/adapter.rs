@@ -292,6 +292,18 @@ pub trait EngineAdapter: Send + Sync {
         frame_id: u64,
     ) -> impl Future<Output = Result<DevToolsSnapshot, HostError>> + Send;
 
+    /// Read a typed zero-raster inspection stage snapshot for `req.frame_id`.
+    fn inspect(
+        &self,
+        _req: browsr_proto::InspectRequest,
+    ) -> impl Future<Output = Result<browsr_proto::InspectResponse, HostError>> + Send {
+        async {
+            Err(HostError::Server(
+                "engine adapter does not support zero-raster inspect".to_owned(),
+            ))
+        }
+    }
+
     /// Close `tab_id` and drop its associated frames.
     fn close(&self, tab_id: u64) -> impl Future<Output = Result<(), HostError>> + Send;
 

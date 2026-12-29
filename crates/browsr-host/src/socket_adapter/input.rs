@@ -4,7 +4,7 @@ use browsr_ipc::{
     HostToRenderer, RendererToHost, WireInputEvent, WireInputFollowUp, WireMenuTarget,
     WireModifiers, WireOopifRect,
 };
-use browsr_proto::DevToolsSnapshot;
+use browsr_proto::{DevToolsSnapshot, InspectRequest, InspectResponse, MAX_INSPECT_JSON_BYTES};
 
 use super::adapter::SocketPairAdapter;
 use super::wire_codec::{MAX_DEVTOOLS_JSON_BYTES, unexpected_or_error};
@@ -341,6 +341,34 @@ impl SocketPairAdapter {
                     .map_err(|err| HostError::Protocol(format!("invalid devtools snapshot: {err}")))
             }
             other => Err(unexpected_or_error(other, "DevToolsSnapshot")),
+        }
+    }
+
+    pub(super) async fn inspect_rpc(
+        &self,
+        req: InspectRequest,
+    ) -> Result<InspectResponse, HostError> {
+        let frame_id = req.frame_id;
+        let request_json = serde_json::to_string(&req)
+            .map_err(|err| HostError::Protocol(format!("encode inspect request: {err}")))?;
+        match self
+            .call(HostToRenderer::Inspect {
+                frame_id,
+                request_json,
+            })
+            .await?
+        {
+            RendererToHost::InspectResult { response_json, .. } => {
+                if response_json.len() > MAX_INSPECT_JSON_BYTES {
+                    return Err(HostError::Protocol(format!(
+                        "inspect response exceeds {MAX_INSPECT_JSON_BYTES} bytes: {}",
+                        response_json.len()
+                    )));
+                }
+                serde_json::from_str(&response_json)
+                    .map_err(|err| HostError::Protocol(format!("invalid inspect response: {err}")))
+            }
+            other => Err(unexpected_or_error(other, "InspectResult")),
         }
     }
 

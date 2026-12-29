@@ -477,6 +477,15 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn inspect(
+        &self,
+        req: browsr_proto::InspectRequest,
+    ) -> Result<browsr_proto::InspectResponse, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = adapter.inspect(req).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn close(&self, tab_id: u64) -> Result<(), HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result = adapter.close(tab_id).await;

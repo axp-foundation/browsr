@@ -463,6 +463,15 @@ impl<A: EngineAdapter + 'static> AppDispatcher for HostAppDispatcher<A> {
                         .unwrap_or(ZOOM_DEFAULT_MILLI);
                     Ok(QueryResponse::TabZoom { tab_id, zoom_milli })
                 }
+                BrowserQuery::Inspect(req) => {
+                    let resp = self
+                        .state
+                        .adapter()
+                        .inspect(req)
+                        .await
+                        .map_err(|e| AppError::Engine(e.to_string()))?;
+                    Ok(QueryResponse::Inspect(Box::new(resp)))
+                }
             }
         })
     }

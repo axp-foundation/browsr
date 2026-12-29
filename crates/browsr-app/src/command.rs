@@ -323,6 +323,8 @@ pub enum BrowserQuery {
         /// Target tab identifier.
         tab_id: u64,
     },
+    /// Read a typed zero-raster engine inspection stage snapshot.
+    Inspect(browsr_proto::InspectRequest),
 }
 
 /// Typed response returned by [`crate::AppDispatcher::query`].
@@ -344,4 +346,6 @@ pub enum QueryResponse {
         /// Effective zoom in milli-scale units (`1000` = 100%).
         zoom_milli: u32,
     },
+    /// Typed zero-raster engine inspection stage response.
+    Inspect(Box<browsr_proto::InspectResponse>),
 }
