@@ -5,7 +5,8 @@ use crate::css::{ComputedStyle, Display, Length, StyleMap, WhiteSpace, eval_calc
 use crate::layout::FieldFont;
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{BoxEdgesResolved, FontContext, flush_deferred_oof};
+use super::block_fc::{BoxEdgesResolved, FontContext};
+use super::block_fc_flow::flush_deferred_oof;
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
 use super::inline_boxes::font_ascent_descent_for_ref;
 use super::memo::LayoutMemo;
@@ -368,6 +369,14 @@ pub(super) fn resolve_stretch_or_limit(
             style, edges, space, base_opt, horizontal,
         );
     }
+    let base = match len {
+        Length::Percent(_) | Length::Calc { .. } | Length::Math(_) => match base_opt {
+            Some(b) => b,
+            None if horizontal && bit == 1 && space.sizing_mode == SizingMode::MinContent => 0.0,
+            None => return None,
+        },
+        _ => 0.0,
+    };
     let bp = if horizontal {
         edges.h_bp()
     } else {
@@ -375,7 +384,7 @@ pub(super) fn resolve_stretch_or_limit(
     };
     resolve_limit(
         len,
-        base_opt.unwrap_or(0.0),
+        base,
         space.viewport.width,
         space.viewport.height,
         style.border_box_sizing,

@@ -4,14 +4,19 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 
 use crate::css::{
-    ComputedStyle, StyleMap, TextDecoration, TextDecorationStyle, VerticalAlign, Visibility,
+    ComputedStyle, Position, StyleMap, TextDecoration, TextDecorationStyle, VerticalAlign,
+    Visibility,
 };
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineElementFragment, LayoutBox, Rect};
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::block_fc::{FontContext, resolve_edges};
-use super::fc::{ConstraintSpace, Fragment};
+use super::fc::{ConstraintSpace, FloatSpace, Fragment};
+use super::inline_fc::LineBox;
+use super::inline_metrics::{
+    LineStrut, compute_line_metrics, resolve_vertical_align_y, trim_trailing_space,
+};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, layout_out_of_flow_box};
 use super::tree::{BoxId, BoxTree};
@@ -130,6 +135,7 @@ pub(super) enum InlineItem {
         vertical_align: VerticalAlign,
         resolved_baseline: Option<f32>,
         rel_offset: (f32, f32),
+        is_block: bool,
     },
     OofPlaceholder {
         oof_idx: usize,
@@ -163,6 +169,10 @@ impl InlineItem {
                 ..
             } => fragment.height + margin_top + margin_bottom,
         }
+    }
+
+    pub(super) fn is_block(&self) -> bool {
+        matches!(self, Self::Atomic { is_block: true, .. })
     }
 
     pub(super) fn is_forced_break(&self) -> bool {
@@ -421,8 +431,8 @@ pub(super) fn font_ascent_descent_for_ref(
     }
     let loc = axes.skrifa_location(f);
     let m = f.metrics(Size::new(font_px), LocationRef::from(&loc));
-    let ascent = m.ascent.max(0.0);
-    let descent = (-m.descent).max(0.0);
+    let ascent = m.ascent.abs().round();
+    let descent = m.descent.abs().round();
     let result = if ascent + descent > 0.0 {
         (ascent, descent)
     } else {
@@ -576,6 +586,38 @@ pub(super) fn resolve_inline_container_style<'a>(
     tree.node_style(node, styles, default_style)
 }
 
+/// Active inline containing blocks: `(abs_cb, fixed_cb)`.
+pub(super) type InlineCb = (Option<(BoxId, u32)>, Option<(BoxId, u32)>);
+
+/// Route an out-of-flow descendant of an inline box to its inline containing block when applicable.
+pub(super) fn route_inline_oof(
+    cid: BoxId,
+    pos: Position,
+    cb_inline: InlineCb,
+    inline_oof: &mut Vec<(BoxId, u32, OutOfFlowEntry)>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+) -> Option<usize> {
+    let entry = OutOfFlowEntry {
+        box_id: cid,
+        position: pos,
+        static_x: 0.0,
+        static_y: 0.0,
+    };
+    let target_cb = match pos {
+        Position::Absolute => cb_inline.0,
+        Position::Fixed => cb_inline.1,
+        _ => None,
+    };
+    if let Some((cb_id, cb_slot)) = target_cb {
+        inline_oof.push((cb_id, cb_slot, entry));
+        None
+    } else {
+        let oof_idx = out_oof.len();
+        out_oof.push(entry);
+        Some(oof_idx)
+    }
+}
+
 /// Lay out out-of-flow boxes whose containing block is a positioned inline element.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_inline_cb_oof(
@@ -628,6 +670,81 @@ pub(super) fn flush_inline_cb_oof(
             .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
         frag.children.push(placed);
     }
+}
+
+pub(super) fn flush_block_in_inline(
+    item: InlineItem,
+    cur_items: &mut Vec<InlineItem>,
+    cur_w: &mut f32,
+    lines: &mut Vec<LineBox>,
+    cursor: (f32, f32, f32, bool),
+    metrics: (f32, f32, LineStrut),
+    floats: &FloatSpace,
+) -> (f32, bool, f32, f32, f32) {
+    let (mut y, left_edge, right_edge, is_first) = cursor;
+    let (avail_w, default_lh, strut) = metrics;
+    if cur_items.iter().any(|it| !it.is_boundary_token()) {
+        trim_trailing_space(cur_items, cur_w);
+        let (lh, baseline_offset) = compute_line_metrics(cur_items, strut, true);
+        lines.push(LineBox {
+            items: std::mem::take(cur_items),
+            y,
+            left_edge,
+            right_edge,
+            width: *cur_w,
+            height: lh,
+            baseline_offset,
+            has_indent: is_first,
+        });
+        y += lh;
+    }
+    let block_h = item.height();
+    let block_w = item.advance();
+    cur_items.push(item);
+    lines.push(LineBox {
+        items: std::mem::take(cur_items),
+        y,
+        left_edge,
+        right_edge,
+        width: block_w,
+        height: block_h,
+        baseline_offset: block_h,
+        has_indent: false,
+    });
+    y += block_h;
+    *cur_w = 0.0;
+    let (next_left, next_right) = floats.band_edges(y, default_lh, avail_w);
+    (
+        y,
+        false,
+        next_left,
+        next_right,
+        (next_right - next_left).max(0.0),
+    )
+}
+
+/// Top edge of an atomic item in a line with `(top, height, baseline)`.
+pub(super) fn atomic_item_y(
+    is_block: bool,
+    vertical_align: VerticalAlign,
+    (line_y, line_height, baseline_y): (f32, f32, f32),
+    (margin_top, margin_bottom): (f32, f32),
+    item_height: f32,
+    item_baseline: Option<f32>,
+    strut: LineStrut,
+) -> f32 {
+    if is_block {
+        return line_y + margin_top;
+    }
+    resolve_vertical_align_y(
+        vertical_align,
+        line_y,
+        line_height,
+        baseline_y,
+        item_height + margin_top + margin_bottom,
+        item_baseline.map(|b| b + margin_top),
+        strut,
+    ) + margin_top
 }
 
 #[cfg(test)]
@@ -801,6 +918,7 @@ mod tests {
             line_height: 30.0,
             ascent: 16.0,
             descent: 4.0,
+            x_height: 10.0,
         };
         let atomic = |h: f32, va: VerticalAlign| InlineItem::Atomic {
             box_id: BoxId(0),
@@ -817,6 +935,7 @@ mod tests {
             vertical_align: va,
             resolved_baseline: Some(h),
             rel_offset: (0.0, 0.0),
+            is_block: false,
         };
         let target_y = |filler_va: VerticalAlign, target_va: VerticalAlign| {
             let items = vec![atomic(60.0, filler_va), atomic(20.0, target_va)];
@@ -871,5 +990,73 @@ mod tests {
         );
         assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::Bottom), 40.0);
         assert_eq!(target_y(VerticalAlign::Bottom, VerticalAlign::Bottom), 40.0);
+    }
+
+    #[test]
+    fn filtered_inline_is_containing_block_for_fixed_descendant() {
+        let html = r#"<!doctype html><style>
+            .c { font-size: 20px; line-height: 20px; width: 300px; }
+            .ib { border: 5px solid; padding: 2px 3px; }
+            .fx { position: fixed; left: 0; top: 0; width: 100%; height: 100%; }
+            </style>
+            <div class="c">XX <span id="ib1" class="ib" style="filter: blur(0)">XX<i id="fx1" class="fx"></i>XX</span></div>
+            <div class="c">XX <span id="ib2" class="ib" style="backdrop-filter: blur(0)">XX<i id="fx2" class="fx"></i>XX</span></div>"#;
+        let dom = parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, vp());
+        let mut prev_fx_y = None;
+        for (prop, ib_id, fx_id) in [("filter", "ib1", "fx1"), ("backdrop-filter", "ib2", "fx2")] {
+            let ib = find_by_id(&dom, ib_id);
+            let fx = find_by_id(&dom, fx_id);
+            let ib_rect = tree.bounding_client_rect(ib, 0.0, 0.0).expect("ib rect");
+            let fx_rect = tree.bounding_client_rect(fx, 0.0, 0.0).expect("fx rect");
+            assert!(
+                ib_rect.x >= 8.0,
+                "{prop}: expected default 8px body margin on ib.x, got {}",
+                ib_rect.x
+            );
+            assert!(
+                (fx_rect.x - (ib_rect.x + 5.0)).abs() < 0.5,
+                "{prop}: expected fx.x={} near ib.x+5={}",
+                fx_rect.x,
+                ib_rect.x + 5.0
+            );
+            assert!(
+                (fx_rect.y - (ib_rect.y + 5.0)).abs() < 0.5,
+                "{prop}: expected fx.y={} near ib.y+5={}",
+                fx_rect.y,
+                ib_rect.y + 5.0
+            );
+            assert!(
+                (fx_rect.width - (ib_rect.width - 10.0)).abs() < 0.5,
+                "{prop}: expected fx.w={} near ib.w-10={}",
+                fx_rect.width,
+                ib_rect.width - 10.0
+            );
+            assert!(
+                (fx_rect.height - (ib_rect.height - 10.0)).abs() < 0.5,
+                "{prop}: expected fx.h={} near ib.h-10={}",
+                fx_rect.height,
+                ib_rect.height - 10.0
+            );
+            if let Some(py) = prev_fx_y {
+                assert!(
+                    fx_rect.y > py + 10.0,
+                    "{prop}: second fixed box y={} should be below first y={}",
+                    fx_rect.y,
+                    py
+                );
+            }
+            prev_fx_y = Some(fx_rect.y);
+            let hit = tree.hit_test_point(
+                ib_rect.x + ib_rect.width * 0.5,
+                ib_rect.y + ib_rect.height * 0.5,
+            );
+            assert_eq!(
+                hit,
+                crate::layout::HitTestOutcome::Hit { slot_index: fx },
+                "{prop}: expected hit test to return {fx_id} (slot {fx}), got {hit:?}"
+            );
+        }
     }
 }

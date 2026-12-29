@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, LineHeight, Position, StyleMap, TextAlign, WhiteSpace};
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
+
+use crate::css::{ComputedStyle, LineHeight, StyleMap, TextAlign, WhiteSpace};
 use crate::layout::text_measure::resolve_line_height_px;
 use crate::layout::tree::InlineRun;
 use crate::shaping_metrics::VariableAxisConfig;
@@ -12,19 +15,20 @@ use crate::text_shaping::TextDirection;
 use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
-    InlineCloseData, InlineItem, InlineSpanTracker, flush_inline_cb_oof,
-    font_ascent_descent_for_ref, make_br_item, merge_text_decoration,
-    resolve_inline_baseline_shift, resolve_inline_container_style,
+    InlineCb, InlineCloseData, InlineItem, InlineSpanTracker, atomic_item_y, flush_block_in_inline,
+    flush_inline_cb_oof, font_ascent_descent_for_ref, make_br_item, merge_text_decoration,
+    resolve_inline_baseline_shift, resolve_inline_container_style, route_inline_oof,
 };
 use super::inline_metrics::{
     LineStrut, attach_inline_floats, compute_justify_extra, compute_line_metrics, emit_text_items,
-    line_has_content, make_inline_open_close, resolve_atomic_baseline, resolve_vertical_align_y,
+    line_has_content, make_inline_open_close, resolve_atomic_baseline,
     should_skip_collapsible_space, trim_trailing_space,
 };
 use super::inline_vertical::{transpose_inline_fragment_vertical, vertical_line_centers};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{
-    OutOfFlowEntry, is_abs_containing_block, place_and_record_float, resolve_relative_offset,
+    OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, place_and_record_float,
+    resolve_relative_offset,
 };
 use super::sizing::resolve_float_side;
 use super::tree::{BoxId, BoxKind, BoxTree};
@@ -78,31 +82,8 @@ pub(super) fn layout_inline_box_with_memo(
         .text_indent
         .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
         .unwrap_or(0.0);
-    let axes =
-        VariableAxisConfig::from_css(container_style.font_weight, container_style.font_stretch);
-    let (norm_lh, strut_ascent, strut_descent) =
-        fonts.with_font(container_style, " ", |font, _| {
-            let lh = resolve_line_height_px(
-                font,
-                container_style.font_size,
-                axes,
-                container_style.line_height,
-            );
-            let (asc, desc) = font_ascent_descent_for_ref(font, container_style.font_size, axes);
-            (lh, asc, desc)
-        });
-    let default_lh = if matches!(container_style.line_height, LineHeight::Normal) {
-        norm_lh.max(container_style.font_size)
-    } else {
-        container_style
-            .line_height
-            .resolve_px(container_style.font_size, 0.0)
-    };
-    let strut = LineStrut {
-        line_height: default_lh,
-        ascent: strut_ascent,
-        descent: strut_descent,
-    };
+    let strut = compute_line_strut(container_style, fonts);
+    let default_lh = strut.line_height;
 
     let (mut items, mut out_floats, mut inline_oof) = (Vec::new(), Vec::new(), Vec::new());
     collect_inline_items(
@@ -164,13 +145,41 @@ pub(super) fn layout_inline_box_with_memo(
     frag
 }
 
+fn compute_line_strut(style: &ComputedStyle, fonts: FontContext<'_>) -> LineStrut {
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (norm_lh, ascent, descent, x_height) = fonts.with_font(style, " ", |font, _| {
+        let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height);
+        let (asc, desc) = font_ascent_descent_for_ref(font, style.font_size, axes);
+        let xh = font
+            .and_then(|f| {
+                let loc = axes.skrifa_location(f);
+                f.metrics(Size::new(style.font_size), LocationRef::from(&loc))
+                    .x_height
+            })
+            .filter(|&x| x.is_finite() && x > 0.0)
+            .unwrap_or(style.font_size * 0.5);
+        (lh, asc, desc, xh)
+    });
+    let line_height = if matches!(style.line_height, LineHeight::Normal) {
+        norm_lh.max(style.font_size)
+    } else {
+        style.line_height.resolve_px(style.font_size, 0.0)
+    };
+    LineStrut {
+        line_height,
+        ascent,
+        descent,
+        x_height,
+    }
+}
+
 enum InlineEntry<'a> {
     Visit(
         BoxId,
         &'a ComputedStyle,
         crate::css::TextDecoration,
         f32,
-        Option<(BoxId, u32)>,
+        InlineCb,
         (f32, f32),
     ),
     Close(InlineCloseData),
@@ -200,7 +209,7 @@ fn collect_inline_items(
         .children(parent_id)
         .iter()
         .rev()
-        .map(|&cid| InlineEntry::Visit(cid, inherited, root_dec, 0.0, None, (0.0, 0.0)))
+        .map(|&cid| InlineEntry::Visit(cid, inherited, root_dec, 0.0, (None, None), (0.0, 0.0)))
         .collect();
 
     while let Some(entry) = stack.pop() {
@@ -215,7 +224,11 @@ fn collect_inline_items(
         };
         let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
-            let holder = cb_inline.filter(|_| !tree.is_on_top(cid));
+            let holder = if tree.is_on_top(cid) {
+                (None, None)
+            } else {
+                cb_inline
+            };
             if let Some(oof_idx) = route_inline_oof(cid, pos, holder, inline_oof, out_oof) {
                 out.push(InlineItem::OofPlaceholder { oof_idx });
             }
@@ -291,7 +304,7 @@ fn emit_inline_box_item<'a>(
     is_vertical: bool,
     dec: crate::css::TextDecoration,
     parent_shift: f32,
-    cb_inline: Option<(BoxId, u32)>,
+    cb_inline: InlineCb,
     rel_offset: (f32, f32),
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
@@ -325,7 +338,10 @@ fn emit_inline_box_item<'a>(
                 && cnode.pseudo.is_none()
             {
                 if is_abs_containing_block(cstyle) {
-                    next_cb = Some((cid, dom_slot));
+                    next_cb.0 = Some((cid, dom_slot));
+                }
+                if is_fixed_containing_block(cstyle) {
+                    next_cb.1 = Some((cid, dom_slot));
                 }
                 let (mut open, close) =
                     make_inline_open_close(cid, dom_slot, cstyle, space, shift, is_vertical, fonts);
@@ -348,6 +364,7 @@ fn emit_inline_box_item<'a>(
         | BoxKind::Grid
         | BoxKind::Table
         | BoxKind::Block) => {
+            let is_block = kind.is_block_level();
             let sizing = if kind == BoxKind::Block {
                 SizingMode::Normal
             } else {
@@ -370,6 +387,7 @@ fn emit_inline_box_item<'a>(
                 clamp_over,
                 is_vertical,
                 rel_offset,
+                is_block,
                 fonts,
                 out_oof,
                 memo,
@@ -391,31 +409,6 @@ fn emit_inline_box_item<'a>(
     }
 }
 
-fn route_inline_oof(
-    cid: BoxId,
-    pos: Position,
-    cb_inline: Option<(BoxId, u32)>,
-    inline_oof: &mut Vec<(BoxId, u32, OutOfFlowEntry)>,
-    out_oof: &mut Vec<OutOfFlowEntry>,
-) -> Option<usize> {
-    let entry = OutOfFlowEntry {
-        box_id: cid,
-        position: pos,
-        static_x: 0.0,
-        static_y: 0.0,
-    };
-    if pos == Position::Absolute
-        && let Some((cb_id, cb_slot)) = cb_inline
-    {
-        inline_oof.push((cb_id, cb_slot, entry));
-        None
-    } else {
-        let oof_idx = out_oof.len();
-        out_oof.push(entry);
-        Some(oof_idx)
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn push_atomic_inline_item(
     tree: &BoxTree,
@@ -427,6 +420,7 @@ fn push_atomic_inline_item(
     clamp_overconstrained_end: bool,
     is_vertical: bool,
     rel_offset: (f32, f32),
+    is_block: bool,
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
@@ -478,18 +472,19 @@ fn push_atomic_inline_item(
         vertical_align: cstyle.vertical_align,
         resolved_baseline,
         rel_offset,
+        is_block,
     });
 }
 
 pub(super) struct LineBox {
     pub(super) items: Vec<InlineItem>,
     pub(super) y: f32,
-    left_edge: f32,
-    right_edge: f32,
-    width: f32,
+    pub(super) left_edge: f32,
+    pub(super) right_edge: f32,
+    pub(super) width: f32,
     pub(super) height: f32,
-    baseline_offset: f32,
-    has_indent: bool,
+    pub(super) baseline_offset: f32,
+    pub(super) has_indent: bool,
 }
 
 fn break_into_lines(
@@ -513,6 +508,18 @@ fn break_into_lines(
         (right_edge - left_edge - if is_first { text_indent } else { 0.0 }).max(0.0);
 
     for item in items {
+        if item.is_block() {
+            (y, is_first, left_edge, right_edge, line_avail) = flush_block_in_inline(
+                item,
+                &mut cur_items,
+                &mut cur_w,
+                &mut lines,
+                (y, left_edge, right_edge, is_first),
+                (avail_w, default_lh, strut),
+                floats,
+            );
+            continue;
+        }
         if item.is_forced_break() {
             let (calc_lh, bl_off) = compute_line_metrics(&cur_items, strut, true);
             let lh = item.height().max(calc_lh);
@@ -703,12 +710,11 @@ fn place_single_line(
                 let advance = width + if is_space { justify_extra } else { 0.0 };
                 if !text.is_empty() {
                     tracker.mark_content();
-                    let run_y = baseline_y + baseline_shift - font_ascent;
                     inline_runs.push(InlineRun {
                         slot_index: dom_slot,
                         text,
                         x: x + rel_offset.0,
-                        y: run_y + rel_offset.1,
+                        y: baseline_y + baseline_shift - font_ascent + rel_offset.1,
                         width: advance,
                         height: line_height.max(strut.line_height),
                         background: paint.background,
@@ -734,22 +740,24 @@ fn place_single_line(
                 vertical_align,
                 resolved_baseline,
                 rel_offset,
+                is_block,
             } => {
                 tracker.mark_content();
-                let y = resolve_vertical_align_y(
+                let y = atomic_item_y(
+                    is_block,
                     vertical_align,
-                    line.y,
-                    line.height,
-                    baseline_y,
-                    fragment.height + margin_top + margin_bottom,
-                    resolved_baseline.map(|b| b + margin_top),
+                    (line.y, line.height, baseline_y),
+                    (margin_top, margin_bottom),
+                    fragment.height,
+                    resolved_baseline,
                     strut,
-                ) + margin_top;
-                max_x = max_x.max(x + margin_left + fragment.width + margin_right);
-                x += margin_left + fragment.width + margin_right;
+                );
+                let placed_x = x + margin_left;
+                x = placed_x + fragment.width + margin_right;
+                max_x = max_x.max(x);
                 placed_children.push(PlacedChild {
                     box_id,
-                    x: x - margin_right - fragment.width + rel_offset.0,
+                    x: placed_x + rel_offset.0,
                     y: y + rel_offset.1,
                     fragment: Arc::new(fragment),
                 });

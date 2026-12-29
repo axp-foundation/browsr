@@ -125,6 +125,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 &mut root_style,
                 &child_cstyles,
                 &mut child_styles,
+                &mut calc,
             );
         }
 

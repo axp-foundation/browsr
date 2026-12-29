@@ -169,7 +169,11 @@ pub(super) fn parse_grid_track_with_kind(
                     max: bound,
                 }
             } else {
-                GridTrack::Auto
+                let bound = GridTrackBound::Calc { px, pct };
+                GridTrack::MinMax {
+                    min: bound,
+                    max: bound,
+                }
             }
         }
         Length::Auto => GridTrack::Auto,
@@ -224,6 +228,15 @@ fn parse_bound_with_kw(
     let bound = match resolve_vp(parse_length_percentage(t, ctx)?, ctx) {
         Length::Px(px) if px.is_finite() => GridTrackBound::Px(px.max(0.0)),
         Length::Percent(p) if p.is_finite() => GridTrackBound::Percent(p.max(0.0)),
+        Length::Calc { px, pct } if px.is_finite() && pct.is_finite() => {
+            if pct == 0.0 {
+                GridTrackBound::Px(px.max(0.0))
+            } else if px == 0.0 {
+                GridTrackBound::Percent(pct.max(0.0))
+            } else {
+                GridTrackBound::Calc { px, pct }
+            }
+        }
         Length::Auto => GridTrackBound::Auto,
         _ => return None,
     };
@@ -301,5 +314,39 @@ mod tests {
         assert!(!track_kinds_eq_bits(&[], &[GridTrackKind::MinContent]));
         assert!(GridTrackKind::FitContentPx(12.0).eq_bits(GridTrackKind::FitContentPx(12.0)));
         assert!(!GridTrackKind::FitContentPx(12.0).eq_bits(GridTrackKind::FitContentPx(13.0)));
+    }
+
+    #[test]
+    fn parses_calc_track_and_minmax_bound() {
+        let ctx = LengthContext::default();
+        assert_eq!(
+            parse_grid_track_with_kind("minmax(0, calc(100% - 320px))", &ctx),
+            Some((
+                GridTrack::MinMax {
+                    min: GridTrackBound::Px(0.0),
+                    max: GridTrackBound::Calc {
+                        px: -320.0,
+                        pct: 100.0,
+                    },
+                },
+                GridTrackKind::Standard,
+            ))
+        );
+        assert_eq!(
+            parse_grid_track_with_kind("calc(100% - 320px)", &ctx),
+            Some((
+                GridTrack::MinMax {
+                    min: GridTrackBound::Calc {
+                        px: -320.0,
+                        pct: 100.0,
+                    },
+                    max: GridTrackBound::Calc {
+                        px: -320.0,
+                        pct: 100.0,
+                    },
+                },
+                GridTrackKind::Standard,
+            ))
+        );
     }
 }

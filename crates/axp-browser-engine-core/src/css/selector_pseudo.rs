@@ -396,3 +396,15 @@ pub(super) fn is_placeholder_shown(dom: &crate::dom::SlabDom, slot: &crate::dom:
     }
     false
 }
+
+/// Whether `index` is a member of `an+b`.
+pub(super) fn matches_an_plus_b(index: i32, a: i32, b: i32) -> bool {
+    if a == 0 {
+        return index == b;
+    }
+    let diff = index.saturating_sub(b);
+    if diff == 0 {
+        return true;
+    }
+    (diff % a == 0) && ((diff > 0) == (a > 0))
+}

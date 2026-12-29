@@ -94,9 +94,22 @@ pub(crate) enum SimpleSelector<'a> {
 #[must_use]
 pub(crate) fn classify_simple_selector(sel: &str) -> Option<SimpleSelector<'_>> {
     let is_ident = |s: &str, allow_underscore: bool| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || (allow_underscore && b == b'_'))
+        let bytes = s.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let valid_start = first.is_ascii_alphabetic()
+            || (allow_underscore && first == b'_')
+            || (first == b'-'
+                && bytes.get(1).is_some_and(|&second| {
+                    second.is_ascii_alphabetic()
+                        || second == b'-'
+                        || (allow_underscore && second == b'_')
+                }));
+        valid_start
+            && bytes
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || (allow_underscore && b == b'_'))
     };
     if let Some(id) = sel.strip_prefix('#') {
         return is_ident(id, true).then_some(SimpleSelector::Id(id));

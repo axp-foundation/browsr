@@ -35,8 +35,7 @@ pub(super) fn serialize_computed_style(
         ordered_keys.push(k.to_owned());
         props.insert(k.to_owned(), v);
     };
-    let box_w = parse_px_f64(&resolved_width);
-    let box_h = parse_px_f64(&resolved_height);
+    let (box_w, box_h) = transform_box_size(s, &resolved_width, &resolved_height);
     lookup_box_style_prop(s, resolved_width, resolved_height, &mut push);
     for (k, v) in [
         ("margin-top", s.margin.top),
@@ -710,6 +709,17 @@ fn format_gap(n: f32, is_normal: bool) -> String {
     }
 }
 
+fn transform_box_size(s: &ComputedStyle, rw: &str, rh: &str) -> (f64, f64) {
+    let (w, h) = (parse_px_f64(rw), parse_px_f64(rh));
+    if s.border_box_sizing {
+        return (w, h);
+    }
+    let [bt, br, bb, bl] = s.border_sides.used_widths();
+    let px = s.padding.left.max(0.0) + s.padding.right.max(0.0) + bl + br;
+    let py = s.padding.top.max(0.0) + s.padding.bottom.max(0.0) + bt + bb;
+    (w + f64::from(px), h + f64::from(py))
+}
+
 fn parse_px_f64(value: &str) -> f64 {
     value
         .trim()
@@ -736,6 +746,9 @@ fn format_grid_track_bound(bound: GridTrackBound) -> String {
         GridTrackBound::Px(px) => format_px(px),
         GridTrackBound::Percent(pct) => format!("{}%", format_num(pct)),
         GridTrackBound::Fr(fr) => format!("{}fr", format_num(fr)),
+        GridTrackBound::Calc { px, pct } => {
+            format!("calc({}% + {}px)", format_num(pct), format_num(px))
+        }
         GridTrackBound::Auto => "auto".to_owned(),
     }
 }
@@ -754,4 +767,57 @@ fn format_grid_tracks(tracks: &[GridTrack]) -> String {
         }
     };
     tracks.iter().map(map_track).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::{BorderSide, BorderSideStyle, BoxEdges, TransformOrigin};
+
+    #[test]
+    fn transform_origin_uses_border_box_for_keywords() {
+        let mut s = ComputedStyle {
+            padding: BoxEdges {
+                top: 10.0,
+                right: 20.0,
+                bottom: 30.0,
+                left: 10.0,
+            },
+            transform_origin: TransformOrigin {
+                x: Length::Percent(100.0),
+                y: Length::Percent(50.0),
+                z: 0.0,
+            },
+            ..ComputedStyle::default()
+        };
+        s.border_sides.left = BorderSide {
+            width: 5.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        s.border_sides.right = BorderSide {
+            width: 5.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        let data = serialize_computed_style(&s, "100px".to_owned(), "40px".to_owned(), None);
+        assert_eq!(
+            data.props.get("transform-origin").map(String::as_str),
+            Some("140px 40px")
+        );
+
+        s.border_box_sizing = true;
+        let bbox = serialize_computed_style(&s, "100px".to_owned(), "40px".to_owned(), None);
+        assert_eq!(
+            bbox.props.get("transform-origin").map(String::as_str),
+            Some("100px 20px")
+        );
+
+        s.transform_origin.x = Length::Percent(0.0);
+        let left = serialize_computed_style(&s, "100px".to_owned(), "40px".to_owned(), None);
+        assert_eq!(
+            left.props.get("transform-origin").map(String::as_str),
+            Some("0px 20px")
+        );
+    }
 }

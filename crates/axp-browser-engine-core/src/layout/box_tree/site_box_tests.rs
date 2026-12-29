@@ -343,3 +343,96 @@ fn block_child_inside_inline_anchor_emits_box() {
         card.bounds.height
     );
 }
+
+#[test]
+fn s38_block_children_inside_inline_anchor_have_zero_vertical_gap() {
+    let html = r#"<!doctype html><html><head><style>
+      body { margin: 0; font-size: 15px; line-height: 25px; }
+    </style></head><body>
+      <div class="card">
+        <a id="link" href="x">
+          <div id="cover" class="cover" style="height:150px"></div>
+          <div id="title" class="title" style="height:32px">animation / keyframes</div>
+        </a>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let layout = crate::layout::compute_layout(&dom, &styles, default_vp());
+    let link = layout.get(slot_by_id(&dom, "link")).map(|b| b.bounds);
+    let cover = layout.get(slot_by_id(&dom, "cover")).expect("cover").bounds;
+    let title = layout.get(slot_by_id(&dom, "title")).expect("title").bounds;
+    eprintln!("S38 link={link:?} cover={cover:?} title={title:?}");
+    assert!(
+        (title.y - (cover.y + cover.height)).abs() <= 0.01,
+        "S38 gap between .cover and .title: cover.y={} cover.h={} title.y={} (gap={})",
+        cover.y,
+        cover.height,
+        title.y,
+        title.y - (cover.y + cover.height)
+    );
+}
+
+#[test]
+fn s10_code_inside_li_line_box_height() {
+    let html = r#"<!doctype html><html><head><style>
+      body { margin: 0; font-size: 16px; line-height: 1.45; }
+      ol { margin: 0; padding: 0; list-style: none; }
+      code { font-family: monospace; font-size: 16px; }
+    </style></head><body>
+      <ol>
+        <li id="li_code"><a><span>3.1.2 </span><code id="el_code">Document</code> interface</a></li>
+        <li id="li_plain"><a><span>3.1.3 </span><span id="el_plain">Foo</span></a></li>
+      </ol>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let layout = crate::layout::compute_layout(&dom, &styles, default_vp());
+    let li_code = layout
+        .get(slot_by_id(&dom, "li_code"))
+        .expect("li_code")
+        .bounds;
+    let li_plain = layout
+        .get(slot_by_id(&dom, "li_plain"))
+        .expect("li_plain")
+        .bounds;
+    eprintln!(
+        "S10 li_code={li_code:?} li_plain={li_plain:?} diff={}",
+        li_code.height - li_plain.height
+    );
+    let li_style = styles.get(&slot_by_id(&dom, "li_code")).unwrap();
+    let code_style = styles.get(&slot_by_id(&dom, "el_code")).unwrap();
+    let ctx = super::block_fc::FontContext::default();
+    let axes_li = crate::shaping_metrics::VariableAxisConfig::from_css(
+        li_style.font_weight,
+        li_style.font_stretch,
+    );
+    let axes_code = crate::shaping_metrics::VariableAxisConfig::from_css(
+        code_style.font_weight,
+        code_style.font_stretch,
+    );
+    ctx.with_font(li_style, "3.1.2 interface", |font, fid| {
+        let (asc, desc) = super::inline_boxes::font_ascent_descent_for_ref(font, li_style.font_size, axes_li);
+        let lh = crate::layout::text_measure::resolve_line_height_px(font, li_style.font_size, axes_li, li_style.line_height);
+        let hl = (lh - (asc + desc)) * 0.5;
+        eprintln!("S10 SANS: fid={fid:?} size={} lh={lh} asc={asc} desc={desc} font_h={} hl={hl} above={} below={}", li_style.font_size, asc + desc, hl + asc, hl + desc);
+    });
+    ctx.with_font(code_style, "Document", |font, fid| {
+        let (asc, desc) = super::inline_boxes::font_ascent_descent_for_ref(font, code_style.font_size, axes_code);
+        let lh = crate::layout::text_measure::resolve_line_height_px(font, code_style.font_size, axes_code, code_style.line_height);
+        let hl = (lh - (asc + desc)) * 0.5;
+        eprintln!("S10 MONO: fid={fid:?} size={} lh={lh} asc={asc} desc={desc} font_h={} hl={hl} above={} below={}", code_style.font_size, asc + desc, hl + asc, hl + desc);
+    });
+    // Per CSS2 §10.8.1, max(above) from sans-serif + max(below) from monospace
+    // yields 17.1 + 7.6 = 24.7px vs 23.2px plain line box with these bundled fonts.
+    assert!(
+        (li_plain.height - 23.2).abs() <= 0.1,
+        "S10 li_plain.h={} (expected 23.2)",
+        li_plain.height
+    );
+    assert!(
+        (li_code.height - 24.7).abs() <= 0.1,
+        "S10 li_code.h={} (expected 24.7 per CSS2 §10.8.1 mixed font metrics)",
+        li_code.height
+    );
+}

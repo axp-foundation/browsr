@@ -659,3 +659,102 @@ fn probe_flex_basis_013_canvas_cross_size() {
     assert_eq!(ri.width.round(), 50.0);
     assert_eq!(ci.height.round(), 50.0);
 }
+
+#[test]
+fn s24_flex_row_wrap_two_columns_stay_side_by_side() {
+    let html = r#"<!doctype html><html><head><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      .row { display: flex; flex-direction: row; flex-wrap: wrap; width: 100%; }
+      .column { display: flex; flex-direction: column; flex: 1; padding: 20px; border: 1px solid #fff; width: 50%; }
+      .carousel { overflow: hidden; width: 100%; }
+      .wide { max-width: 900px; width: 900px; height: 100px; }
+    </style></head><body>
+      <div class="row">
+        <div id="col1" class="column">
+          <div class="carousel"><div class="wide">left</div></div>
+        </div>
+        <div id="col2" class="column">
+          <div class="carousel"><div class="wide">right</div></div>
+        </div>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let tree = build_box_tree(&dom, &styles);
+    let vp = Viewport {
+        width: 1280.0,
+        height: 800.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let space = ConstraintSpace::from_viewport(vp);
+    let placed = layout_box_tree(&tree, &styles, space).expect("root fragment");
+    let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
+
+    let col1 = layout.get(slot_by_id(&dom, "col1")).expect("col1");
+    let col2 = layout.get(slot_by_id(&dom, "col2")).expect("col2");
+    assert!(
+        (col1.bounds.width - 640.0).abs() <= 2.0,
+        "S24 col1.w = {} (expected 640px)",
+        col1.bounds.width
+    );
+    assert!(
+        (col2.bounds.width - 640.0).abs() <= 2.0,
+        "S24 col2.w = {} (expected 640px)",
+        col2.bounds.width
+    );
+    assert!(
+        (col1.bounds.y - col2.bounds.y).abs() <= 1.0,
+        "S24 columns stacked: col1.y={}, col2.y={}",
+        col1.bounds.y,
+        col2.bounds.y
+    );
+}
+
+#[test]
+fn s25_flex_basis_zero_pct_width_beside_fixed_sibling() {
+    let html = r#"<!doctype html><html><head><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      .row { display: flex; flex-direction: row; width: 1280px; }
+      .main { flex: 1 1 0; width: 100%; min-width: 1px; }
+      .side { width: 328px; flex: 0 0 328px; }
+      .wide { width: 1000px; height: 50px; }
+    </style></head><body>
+      <div class="row">
+        <div id="main" class="main"><div class="wide">main</div></div>
+        <div id="side" class="side">side</div>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let tree = build_box_tree(&dom, &styles);
+    let vp = Viewport {
+        width: 1280.0,
+        height: 800.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let space = ConstraintSpace::from_viewport(vp);
+    let placed = layout_box_tree(&tree, &styles, space).expect("root fragment");
+    let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
+
+    let main = layout.get(slot_by_id(&dom, "main")).expect("main");
+    let side = layout.get(slot_by_id(&dom, "side")).expect("side");
+    assert!(
+        (main.bounds.width - 952.0).abs() <= 2.0,
+        "S25 main.w = {} (expected 952px)",
+        main.bounds.width
+    );
+    assert!(
+        (side.bounds.width - 328.0).abs() <= 2.0,
+        "S25 side.w = {} (expected 328px)",
+        side.bounds.width
+    );
+    assert!(
+        (side.bounds.x - 952.0).abs() <= 2.0,
+        "S25 side.x = {} (expected 952px)",
+        side.bounds.x
+    );
+}

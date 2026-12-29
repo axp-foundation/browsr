@@ -414,6 +414,27 @@ pub(super) fn matching_active_overrides(
     })
 }
 
+/// Remove non-scrubbed active transitions whose spec no longer matches `next`.
+pub(super) fn prune_stale_transitions(target: TransitionTarget, next: &ComputedStyle) {
+    with_animations(target.doc, |doc| {
+        let live = doc.is_live();
+        let mut cancelled = Vec::new();
+        doc.transitions.retain(|e| {
+            let kept = e.target != target
+                || e.scrubbed
+                || (e.shortening < 1.0 && live && covers_property(next, e))
+                || has_matching_spec(next, e);
+            if !kept && live && !e.finished {
+                cancelled.push(e.news(AnimationNewsKind::TransitionCancel));
+            }
+            kept
+        });
+        for news in cancelled {
+            doc.report(news);
+        }
+    });
+}
+
 /// Cancel the transitions of `target` that `next` no longer asks for.
 pub(super) fn retire_transitions(target: TransitionTarget, next: &NextStyle<'_>) {
     with_animations(target.doc, |doc| {

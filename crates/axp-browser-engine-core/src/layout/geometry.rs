@@ -268,6 +268,9 @@ impl LayoutTree {
             {
                 return None;
             }
+            if !b.clip_shapes_contain(x, y) {
+                return None;
+            }
             b.bounds.contains(x, y).then_some(b.slot_index)
         })
     }
@@ -285,6 +288,9 @@ impl LayoutTree {
                 if let Some(clip) = b.clip_rect
                     && !clip.contains(x, y)
                 {
+                    return None;
+                }
+                if !b.clip_shapes_contain(x, y) {
                     return None;
                 }
                 b.bounds.contains(x, y).then_some(b.slot_index)
@@ -393,6 +399,58 @@ mod tests {
         assert!(high_pos < low_pos);
         assert!(!stack.contains(&pass));
         assert_eq!(layout.element_from_point(5000.0, 5000.0), None);
+    }
+
+    #[test]
+    fn svg_clip_path_child_transform_origin_hittest() {
+        let html = r#"<!doctype html><html><body style="margin:0;">
+            <style>
+            body { margin: 0; }
+            svg { display: block; }
+            #origin { transform: rotate(45deg); transform-origin: 100px 100px; }
+            #fillbox { transform: rotate(45deg); transform-box: fill-box; transform-origin: center; }
+            #origin-multi { transform: rotate(45deg); transform-origin: 100px 300px; }
+            #fillbox-multi { transform: rotate(45deg); transform-box: fill-box; transform-origin: center; }
+            </style>
+            <svg width="600" height="400">
+              <clipPath id="clip-origin"><rect id="origin" x="50" y="50" width="100" height="100"/></clipPath>
+              <clipPath id="clip-fillbox"><rect id="fillbox" x="250" y="50" width="100" height="100"/></clipPath>
+              <clipPath id="clip-origin-multi"><rect id="origin-multi" x="50" y="250" width="100" height="100"/><rect x="0" y="390" width="1" height="1"/></clipPath>
+              <clipPath id="clip-fillbox-multi"><rect id="fillbox-multi" x="250" y="250" width="100" height="100"/><rect x="200" y="390" width="1" height="1"/></clipPath>
+              <clipPath id="clip-attribute"><rect x="450" y="50" width="100" height="100" transform="rotate(45 500 100)"/></clipPath>
+              <clipPath id="clip-attribute-multi"><rect x="450" y="250" width="100" height="100" transform="rotate(45 500 300)"/><rect x="400" y="390" width="1" height="1"/></clipPath>
+              <rect id="target-origin" width="200" height="200" fill="green" clip-path="url(#clip-origin)"/>
+              <rect id="target-fillbox" x="200" width="200" height="200" fill="green" clip-path="url(#clip-fillbox)"/>
+              <rect id="target-origin-multi" y="200" width="200" height="200" fill="green" clip-path="url(#clip-origin-multi)"/>
+              <rect id="target-fillbox-multi" x="200" y="200" width="200" height="200" fill="green" clip-path="url(#clip-fillbox-multi)"/>
+              <rect id="target-attribute" x="400" width="200" height="200" fill="green" clip-path="url(#clip-attribute)"/>
+              <rect id="target-attribute-multi" x="400" y="200" width="200" height="200" fill="green" clip-path="url(#clip-attribute-multi)"/>
+            </svg>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        for (name, cx, cy) in [
+            ("origin", 100.0, 100.0),
+            ("fillbox", 300.0, 100.0),
+            ("origin-multi", 100.0, 300.0),
+            ("fillbox-multi", 300.0, 300.0),
+            ("attribute", 500.0, 100.0),
+            ("attribute-multi", 500.0, 300.0),
+        ] {
+            let target = find_slot_by_id(&dom, &format!("target-{name}"));
+            assert_eq!(
+                layout.element_from_point(cx, cy - 65.0),
+                Some(target),
+                "{name}: inside rotated clip hits target"
+            );
+            assert_ne!(
+                layout.element_from_point(cx - 45.0, cy - 45.0),
+                Some(target),
+                "{name}: outside rotated clip misses target"
+            );
+        }
     }
 
     #[test]

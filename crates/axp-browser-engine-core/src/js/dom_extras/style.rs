@@ -481,7 +481,7 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
         push_ascii_lowercase(out, key);
     }
     out.push_str(": ");
-    out.push_str(val);
+    out.push_str(&crate::js::cssom_sheet::normalize_escaped_eof(val));
     out.push(';');
 }
 
@@ -597,7 +597,7 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             }
             let (v, imp) = split_important(v);
             let matched = if style_key_matches(k, key, is_custom) {
-                Some(v.to_owned())
+                Some(crate::js::cssom_sheet::normalize_escaped_eof(v).into_owned())
             } else if !is_custom && crate::css::contains_var_call(v) {
                 four_sides_longhands(k)
                     .filter(|names| names.iter().any(|lh| lh.eq_ignore_ascii_case(key)))

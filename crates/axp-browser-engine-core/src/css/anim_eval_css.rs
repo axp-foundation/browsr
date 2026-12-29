@@ -110,6 +110,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "text-emphasis-style"
             | "text-underline-position"
             | "background-image"
+            | "list-style-image"
             | "border-collapse"
             | "alignment-baseline"
             | "baseline-source"

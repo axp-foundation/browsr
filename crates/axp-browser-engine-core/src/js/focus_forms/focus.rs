@@ -7,7 +7,10 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use super::attention::{focus_document, page_has_focus};
 use super::dom_tools::{SelectionRoot, SelectionState};
 use super::html_forms::tree_root_slot;
+use crate::css::{Display, StyleMap};
+use crate::dom::{NO_NODE, SlabDom};
 use crate::js::activation::is_focusable;
+use crate::js::doc_layout_cache::compute_doc_layout_and_styles;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::show_element;
 use crate::js::dom_ranges::read_range;
@@ -50,6 +53,7 @@ pub(crate) enum FocusChange {
 }
 
 const MAX_FRAME_DEPTH: usize = 64;
+const MAX_DISPLAY_HOPS: usize = 512;
 
 /// Who moved the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,71 @@ pub(crate) fn evict_doc_focus(vm: &mut Vm, doc_id: u32) {
 /// Return the currently focused element handle for `doc_id`, if any.
 pub(crate) fn active_element_for_doc(vm: &Vm, doc_id: Option<u32>) -> Option<ElementHandle> {
     get_vm_data::<FocusState>(vm).and_then(|s| s.active.get(&doc_id).cloned())
+}
+
+/// Return `true` if `slot` or any ancestor (crossing shadow boundaries) has `display: none`.
+fn is_display_none_chain(dom: &SlabDom, styles: &StyleMap, slot: u32) -> bool {
+    let mut cur = slot;
+    for _ in 0..MAX_DISPLAY_HOPS {
+        if styles.get(&cur).is_some_and(|s| s.display == Display::None) {
+            return true;
+        }
+        let Some(node) = dom.get(cur) else {
+            return false;
+        };
+        cur = if node.parent == NO_NODE {
+            let Some(host) = node.shadow_host else {
+                return false;
+            };
+            host
+        } else {
+            node.parent
+        };
+    }
+    false
+}
+
+/// Clear focus for `doc_id` without firing `blur`/`focusout` (HTML focus fixup rule).
+fn clear_focus_fixup(vm: &mut Vm, doc_id: Option<u32>, expected: &ElementHandle) {
+    if let Some(state) = get_vm_data_mut::<FocusState>(vm) {
+        if state.active.get(&doc_id) == Some(expected) {
+            state.active.remove(&doc_id);
+        }
+        if state.current.as_ref() == Some(expected) {
+            state.current = None;
+        }
+        state.change = FocusChange::Cleared;
+    }
+}
+
+/// Return the active focused element handle for `doc_id`, running focus fixup if it is detached
+/// or hidden by `display: none` (directly or via an ancestor).
+pub(crate) fn active_focused_handle_for_doc(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+) -> EcmaResult<Option<ElementHandle>> {
+    let Some(handle) = active_element_for_doc(vm, doc_id) else {
+        return Ok(None);
+    };
+    let is_live = with_doc_dom(vm, handle.doc_id, |state| {
+        state
+            .dom
+            .get_checked(handle.slot, handle.generation)
+            .is_some()
+            && state.dom.is_connected(handle.slot)
+    })?;
+    if !is_live {
+        clear_focus_fixup(vm, doc_id, &handle);
+        return Ok(None);
+    }
+    let hidden = compute_doc_layout_and_styles(vm, handle.doc_id, |dom, _, styles| {
+        is_display_none_chain(dom, styles, handle.slot)
+    })?;
+    if hidden {
+        clear_focus_fixup(vm, doc_id, &handle);
+        return Ok(None);
+    }
+    Ok(Some(handle))
 }
 
 /// Return how many iframe documents have an active element.
@@ -141,13 +210,18 @@ fn element_focus(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
         state.dom.is_connected(handle.slot) && is_focusable(&state.dom, handle.slot)
     })?;
     if focusable {
-        focus_element(vm, &handle, FocusCause::Script)?;
-        let stays = arg(args, 0)
-            .as_handle()
-            .and_then(|options| get_prop(vm, options, "preventScroll").ok())
-            .is_some_and(|value| vm.is_truthy(value));
-        if !stays {
-            show_focused(vm, &handle)?;
+        let hidden = compute_doc_layout_and_styles(vm, handle.doc_id, |dom, _, styles| {
+            is_display_none_chain(dom, styles, handle.slot)
+        })?;
+        if !hidden {
+            focus_element(vm, &handle, FocusCause::Script)?;
+            let stays = arg(args, 0)
+                .as_handle()
+                .and_then(|options| get_prop(vm, options, "preventScroll").ok())
+                .is_some_and(|value| vm.is_truthy(value));
+            if !stays {
+                show_focused(vm, &handle)?;
+            }
         }
     }
     Ok(js_undef())
@@ -410,6 +484,7 @@ fn document_get_active_element(
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let _ = active_focused_handle_for_doc(vm, doc_id)?;
     let document = with_doc_dom(vm, doc_id, |state| state.dom.document_slot())?;
     if let Some(element) = active_in_tree(vm, doc_id, document)? {
         return Ok(JsValue::from_handle(make_element_object(element, vm)?));
@@ -437,7 +512,7 @@ mod tests {
     #[test]
     fn document_active_element_is_configurable_and_redefinable() {
         let mut dom = parse_html_chunked(
-            r#"<!doctype html><html><body><script>
+            r##"<!doctype html><html><body><script>
                 var protoDesc = Object.getOwnPropertyDescriptor(Document.prototype, "activeElement");
                 var ownDesc = Object.getOwnPropertyDescriptor(document, "activeElement");
                 Object.defineProperty(document, "activeElement", {
@@ -448,10 +523,137 @@ mod tests {
                     !ownDesc || !!ownDesc.configurable,
                     document.activeElement === document.body
                 ].join("|"));
-            </script></body></html>"#,
+            </script></body></html>"##,
         );
         let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
             .expect("activeElement redefine");
         assert_eq!(out.console_logs, vec!["true|true|true"]);
+    }
+
+    #[test]
+    fn focus_matches_and_closest_track_active_element() {
+        let mut dom = parse_html_chunked(
+            r##"<!doctype html><html><body>
+                <div id="outer"><div id="mid"><input id="field"></div></div>
+                <div id="other"></div>
+                <script>
+                    var outer = document.getElementById("outer");
+                    var mid = document.getElementById("mid");
+                    var field = document.getElementById("field");
+                    var other = document.getElementById("other");
+                    field.focus();
+                    console.log([
+                        field.matches(":focus"),
+                        field.matches(":focus-visible"),
+                        field.matches(":focus-within"),
+                        mid.matches(":focus-within"),
+                        outer.matches(":focus-within"),
+                        outer.webkitMatchesSelector(":focus-within"),
+                        field.closest("#outer:focus-within") === outer,
+                        other.matches(":focus-within"),
+                        mid.matches(":focus")
+                    ].join("|"));
+                </script>
+            </body></html>"##,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("focus matches");
+        assert_eq!(
+            out.console_logs,
+            vec!["true|true|true|true|true|true|true|false|false"]
+        );
+    }
+
+    #[test]
+    fn focus_fixup_clears_focus_when_element_becomes_display_none() {
+        let mut dom = parse_html_chunked(
+            r##"<!doctype html><html><body>
+                <div id="outer"><input id="field"></div>
+                <script>
+                    var outer = document.getElementById("outer");
+                    var field = document.getElementById("field");
+                    var blurs = 0;
+                    field.addEventListener("blur", function() { blurs++; });
+                    field.addEventListener("focusout", function() { blurs++; });
+                    field.focus();
+                    var before = outer.matches(":focus-within") && field.matches(":focus");
+                    field.style.display = "none";
+                    var afterHide = [
+                        document.activeElement === document.body,
+                        field.matches(":focus"),
+                        field.matches(":focus-within"),
+                        outer.matches(":focus-within"),
+                        blurs
+                    ].join("|");
+                    field.style.display = "block";
+                    var afterShow = outer.matches(":focus-within") || field.matches(":focus");
+                    console.log([before, afterHide, afterShow].join("||"));
+                </script>
+            </body></html>"##,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("focus fixup self");
+        assert_eq!(
+            out.console_logs,
+            vec!["true||true|false|false|false|0||false"]
+        );
+    }
+
+    #[test]
+    fn focus_fixup_clears_focus_when_ancestor_becomes_display_none() {
+        let mut dom = parse_html_chunked(
+            r##"<!doctype html><html><head><style>.hide { display: none; }</style></head><body>
+                <div id="outer"><div id="mid"><input id="field"></div></div>
+                <script>
+                    var outer = document.getElementById("outer");
+                    var mid = document.getElementById("mid");
+                    var field = document.getElementById("field");
+                    var blurs = 0;
+                    field.addEventListener("blur", function() { blurs++; });
+                    field.addEventListener("focusout", function() { blurs++; });
+                    field.focus();
+                    var before = outer.matches(":focus-within") && mid.matches(":focus-within");
+                    outer.className = "hide";
+                    var after = [
+                        document.activeElement === document.body,
+                        field.matches(":focus"),
+                        field.matches(":focus-within"),
+                        mid.matches(":focus-within"),
+                        outer.matches(":focus-within"),
+                        document.documentElement.matches(":focus-within"),
+                        blurs
+                    ].join("|");
+                    console.log([before, after].join("||"));
+                </script>
+            </body></html>"##,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("focus fixup ancestor");
+        assert_eq!(
+            out.console_logs,
+            vec!["true||true|false|false|false|false|false|0"]
+        );
+    }
+
+    #[test]
+    fn focus_ignores_display_none_element() {
+        let mut dom = parse_html_chunked(
+            r##"<!doctype html><html><body>
+                <div id="outer"><input id="field" style="display: none"></div>
+                <script>
+                    var outer = document.getElementById("outer");
+                    var field = document.getElementById("field");
+                    field.focus();
+                    console.log([
+                        document.activeElement === document.body,
+                        field.matches(":focus"),
+                        outer.matches(":focus-within")
+                    ].join("|"));
+                </script>
+            </body></html>"##,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("focus hidden");
+        assert_eq!(out.console_logs, vec!["true|false|false"]);
     }
 }

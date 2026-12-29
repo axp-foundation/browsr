@@ -1,7 +1,10 @@
 //! Helpers for `@container` query serialization and inserted `CSSNestedDeclarations` rules.
 
+use std::borrow::Cow;
+
 use ecmar::{EcmaResult, JsValue, Vm};
 
+use crate::js::dom_extras::camel_to_kebab;
 use crate::js::ecmar_rt::{arg, arg_str, js_num, js_undef, throw_dom_exception};
 
 use super::cssom_owner_sheet::sync_owner_style_element;
@@ -12,6 +15,15 @@ use super::cssom_rules_fmt::{
     read_effective_nested_list, split_body_ordered, split_rule_block, strip_leading_comments,
 };
 use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules, step_css_quote};
+
+/// CSS name of a `CSSStyleDeclaration` property.
+pub(super) fn css_prop_kebab(name: &str) -> Cow<'_, str> {
+    if name == "cssFloat" {
+        Cow::Borrowed("float")
+    } else {
+        camel_to_kebab(name)
+    }
+}
 
 /// Serialize stylesheet rules for cascade sync, splicing inserted `CSSNestedDeclarations`.
 pub(super) fn serialize_sheet_rules(data: &CssStyleSheetData) -> String {
@@ -342,6 +354,36 @@ pub(super) fn normalize_container_query_text(raw: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Split a `@container` prelude into `(container_name, container_query, condition_text)`.
+pub(super) fn split_container_condition(raw: &str) -> (String, String, String) {
+    let cond = normalize_container_query_text(raw);
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new(), String::new());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'(' {
+        i += 1;
+    }
+    let first = &trimmed[..i];
+    let rest = trimmed[i..].trim_start();
+    if i > 0
+        && !rest.is_empty()
+        && bytes.get(i).is_some_and(u8::is_ascii_whitespace)
+        && !matches!(
+            first.to_ascii_lowercase().as_str(),
+            "not" | "and" | "or" | "none"
+        )
+    {
+        let query = rest.to_string();
+        let full = format!("{first} {query}");
+        (first.to_string(), query, full)
+    } else {
+        (String::new(), trimmed.to_string(), trimmed.to_string())
+    }
 }
 
 /// Read effective nested rule texts for `(rule_idx, nested_idx)`, including inserted bare declarations.

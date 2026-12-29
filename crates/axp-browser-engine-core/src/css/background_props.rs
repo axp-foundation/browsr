@@ -441,6 +441,8 @@ pub enum ClipPath {
         /// Vertex coordinates.
         points: Vec<(Length, Length)>,
     },
+    /// `url(#id)` SVG `<clipPath>` reference.
+    Url(String),
 }
 
 impl ClipPath {
@@ -486,6 +488,10 @@ impl ClipPath {
                     hash_length(px, h);
                     hash_length(py, h);
                 }
+            }
+            Self::Url(url) => {
+                5u8.hash(h);
+                url.hash(h);
             }
         }
     }

@@ -2,19 +2,79 @@
 
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, Length, StyleMap};
+use crate::css::{ComputedStyle, Length, Position, StyleMap};
 
 use super::block_fc::{BlockChildrenOutput, FontContext, layout_block_box_inner_cached};
 use super::cache::FragmentCache;
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::margin_collapse::{MarginCollapse, advance_block_y};
 use super::memo::LayoutMemo;
-use super::positioned_fc::{OutOfFlowEntry, apply_relative_offset, shift_oof_entries};
+use super::positioned_fc::{
+    OutOfFlowEntry, apply_relative_offset, is_abs_containing_block, is_fixed_containing_block,
+    layout_out_of_flow_box, padding_box_rect, shift_oof_entries,
+};
 use super::sizing::{
     BoxEdgesResolved, compute_auto_margin_x, resolve_float_side, stretch_height_border_box,
     style_calc_size_raw,
 };
 use super::tree::{BoxId, BoxTree};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn flush_deferred_oof(
+    tree: &BoxTree,
+    frag: &mut Fragment,
+    local_oof: Vec<OutOfFlowEntry>,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+) {
+    let (is_abs_cb, is_fixed_cb) = (
+        is_abs_containing_block(style),
+        is_fixed_containing_block(style),
+    );
+    if (!is_abs_cb && !is_fixed_cb) || local_oof.is_empty() {
+        parent_oof.extend(local_oof);
+        return;
+    }
+    let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
+    for entry in local_oof {
+        let captured = if entry.position == Position::Fixed {
+            is_fixed_cb
+        } else {
+            is_abs_cb
+        };
+        if !captured {
+            parent_oof.push(entry);
+        } else {
+            let mut nested_oof = Vec::new();
+            let placed = layout_out_of_flow_box(
+                tree,
+                entry,
+                cb_x,
+                cb_y,
+                cb_w,
+                cb_h,
+                styles,
+                space,
+                fonts,
+                &mut nested_oof,
+                memo,
+            );
+            parent_oof.extend(nested_oof);
+            frag.overflow_width = frag
+                .overflow_width
+                .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
+            frag.overflow_height = frag
+                .overflow_height
+                .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
+            frag.children.push(placed);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct BlockFlowState {

@@ -392,7 +392,7 @@ pub fn build_clip_path_bezpath(clip: &ClipPath, rect: KRect, scale_min: f32) -> 
         return None;
     }
     match clip {
-        ClipPath::None => None,
+        ClipPath::None | ClipPath::Url(_) => None,
         ClipPath::Inset {
             top,
             right,

@@ -83,13 +83,18 @@ pub(super) fn expand_quad<T: Copy>(v: &[T], default: T) -> [T; 4] {
 const MAX_FILTERS: usize = 16;
 const MAX_CLIP_POINTS: usize = 256;
 
-/// Parse CSS `clip-path` basic shape functions (`none`, `inset`, `circle`, `ellipse`, `polygon`).
-/// Accepts an optional trailing default `border-box` geometry box, which is omitted in serialization.
+/// Parse CSS `clip-path` values (`none`, `url(...)`, `inset`, `circle`, `ellipse`, `polygon`).
+/// Accepts an optional trailing default `border-box` geometry box for basic shapes, which is omitted in serialization.
 #[must_use]
 pub fn parse_clip_path(value: &str) -> Option<ClipPath> {
     let trimmed = value.trim();
     if trimmed.eq_ignore_ascii_case("none") {
         return Some(ClipPath::None);
+    }
+    if let Some((name, inner)) = split_css_function(trimmed)
+        && name.eq_ignore_ascii_case("url")
+    {
+        return parse_clip_url(inner);
     }
     let (shape, box_kw) = super::keyframes_interp_ext::split_clip_path_box(trimmed);
     if box_kw.is_some_and(|b| !b.eq_ignore_ascii_case("border-box")) {
@@ -103,6 +108,18 @@ pub fn parse_clip_path(value: &str) -> Option<ClipPath> {
         "polygon" => parse_clip_polygon(inner),
         _ => None,
     }
+}
+
+fn parse_clip_url(inner: &str) -> Option<ClipPath> {
+    let mut s = inner.trim();
+    if let Some(stripped) = s
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+    {
+        s = stripped.trim();
+    }
+    (!s.is_empty()).then(|| ClipPath::Url(s.to_owned()))
 }
 
 /// Parse legacy CSS `clip: rect(top, right, bottom, left)` offsets in CSS pixels.
@@ -595,5 +612,23 @@ mod tests {
         assert!(parse_clip_path("circle(30px) content-box").is_none());
         assert!(parse_clip_path("circle(10px) margin-box").is_none());
         assert!(parse_clip_path("circle(10px) bogus").is_none());
+    }
+
+    #[test]
+    fn parse_clip_path_preserves_url_reference() {
+        assert_eq!(
+            parse_clip_path("url(#clip-origin)"),
+            Some(ClipPath::Url("#clip-origin".to_owned()))
+        );
+        assert_eq!(
+            parse_clip_path("url(\"#clip-quoted\")"),
+            Some(ClipPath::Url("#clip-quoted".to_owned()))
+        );
+        assert_eq!(
+            parse_clip_path("url('#clip-single')"),
+            Some(ClipPath::Url("#clip-single".to_owned()))
+        );
+        assert!(parse_clip_path("url()").is_none());
+        assert!(parse_clip_path("url(#clip) border-box").is_none());
     }
 }

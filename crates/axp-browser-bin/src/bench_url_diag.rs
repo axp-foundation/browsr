@@ -150,7 +150,7 @@ pub(crate) async fn wait_for_visible_images(
 ) -> Result<(), String> {
     use std::time::{Duration, Instant};
 
-    const IMAGE_WAIT_MAX_DURATION: Duration = Duration::from_secs(5);
+    const IMAGE_WAIT_MAX_DURATION: Duration = Duration::from_secs(2);
     let img_deadline = st.deadline.min(Instant::now() + IMAGE_WAIT_MAX_DURATION);
     let _ =
         crate::bench_url::drain_all_subresources(adapter, frame_id, current_url, Vec::new(), st)

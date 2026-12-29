@@ -174,20 +174,25 @@ fn store_anim_value(
     }
 }
 
+fn logical_pair_sides(prop: &str) -> Option<(&'static str, &'static str)> {
+    match prop {
+        "padding-inline" => Some(("padding-inline-start", "padding-inline-end")),
+        "padding-block" => Some(("padding-block-start", "padding-block-end")),
+        "margin-inline" => Some(("margin-inline-start", "margin-inline-end")),
+        "margin-block" => Some(("margin-block-start", "margin-block-end")),
+        "inset-inline" => Some(("inset-inline-start", "inset-inline-end")),
+        "inset-block" => Some(("inset-block-start", "inset-block-end")),
+        _ => None,
+    }
+}
+
 fn apply_anim_declaration(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
     prop: &str,
     val: &str,
 ) {
-    let pair = match prop {
-        "padding-inline" => Some(("padding-inline-start", "padding-inline-end")),
-        "padding-block" => Some(("padding-block-start", "padding-block-end")),
-        "margin-inline" => Some(("margin-inline-start", "margin-inline-end")),
-        "margin-block" => Some(("margin-block-start", "margin-block-end")),
-        _ => None,
-    };
-    if let Some((start_p, end_p)) = pair {
+    if let Some((start_p, end_p)) = logical_pair_sides(prop) {
         let mut parts = val.split_ascii_whitespace();
         let Some(first) = parts.next() else {
             return;
@@ -459,6 +464,19 @@ fn eval_prop_stops(
             .unwrap_or(easing)
             .eval((progress - a.offset) / span)
     };
+    if let Some((start_p, end_p)) = logical_pair_sides(prop) {
+        fn split_pair(raw: &str) -> (&str, &str) {
+            let mut parts = raw.split_ascii_whitespace();
+            let first = parts.next().unwrap_or("");
+            let second = parts.next().unwrap_or(first);
+            (first, second)
+        }
+        let (a0, a1) = split_pair(&a.value);
+        let (b0, b1) = split_pair(&b.value);
+        let s = interpolate_css_value_with_options(start_p, a0, b0, part, allow_keywords);
+        let e = interpolate_css_value_with_options(end_p, a1, b1, part, allow_keywords);
+        return format!("{s} {e}");
+    }
     interpolate_css_value_with_options(prop, &a.value, &b.value, part, allow_keywords)
 }
 

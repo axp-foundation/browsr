@@ -172,6 +172,8 @@ pub struct BoxPaintEffects {
     pub transform: Transform2D,
     /// Optional CSS `mask-image` specification (retained for pseudo-elements).
     pub mask_image: Option<Box<MaskSpec>>,
+    /// Optional SVG `<clipPath>` hit-test region in document coordinates.
+    pub clip_shapes: Option<crate::svg::SvgClipRegion>,
     /// Positioned inline text runs owned by this container box.
     pub inline_runs: Vec<InlineRun>,
     /// Per-line rectangles for inline elements laid out inside this container box.
@@ -216,6 +218,7 @@ impl BoxPaintEffects {
                 border_radii: style.border_radii,
                 transform: style.transform,
                 mask_image: style.mask_image.clone(),
+                clip_shapes: None,
                 inline_runs: Vec::new(),
                 inline_fragments: Vec::new(),
             })
@@ -362,6 +365,15 @@ impl LayoutBox {
         self.effects
             .as_deref()
             .map_or(&[], |e| e.inline_fragments.as_slice())
+    }
+
+    /// Return `true` when `(x, y)` passes any attached SVG `<clipPath>` hit-test region.
+    #[must_use]
+    pub fn clip_shapes_contain(&self, x: f32, y: f32) -> bool {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.clip_shapes.as_ref())
+            .is_none_or(|region| region.contains(x, y))
     }
 }
 
@@ -690,6 +702,9 @@ impl LayoutTree {
             if let Some(clip) = b.clip_rect
                 && !clip.contains(x, y)
             {
+                continue;
+            }
+            if !b.clip_shapes_contain(x, y) {
                 continue;
             }
             if b.bounds.contains(x, y) {

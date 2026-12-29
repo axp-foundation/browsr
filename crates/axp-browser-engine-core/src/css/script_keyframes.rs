@@ -86,22 +86,22 @@ impl ScriptKeyframes {
 ///
 /// A longhand wins over its shorthand, and a physical property over a logical one.
 fn ordered_longhands(styles: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out: Vec<(usize, String, String)> = Vec::new();
+    let mut out: Vec<((bool, bool, usize), String, String)> = Vec::new();
     for (prop, value) in styles {
         let longhands = (!value.to_ascii_lowercase().contains("var("))
             .then(|| expand_shorthand(prop, value.trim()))
             .flatten();
-        let logical = usize::from(!(prop.contains("inline") || prop.contains("block")));
+        let is_physical = !(prop.contains("inline") || prop.contains("block"));
         match longhands {
             Some(list) => {
-                // The shorthand with more longhands is the weaker one.
-                let rank = 100_usize.saturating_sub(list.len() * 2) + logical;
+                // Shorthands lose to longhands; physical wins over logical; fewer longhands wins ties.
+                let rank = (false, is_physical, 100_usize.saturating_sub(list.len()));
                 out.extend(list.into_iter().map(|(p, v)| (rank, p.to_owned(), v)));
             }
             None if shorthand_longhands(prop).is_some() => {
-                out.push((logical, prop.clone(), value.clone()));
+                out.push(((false, is_physical, 0), prop.clone(), value.clone()));
             }
-            None => out.push((100 + logical, prop.clone(), value.clone())),
+            None => out.push(((true, is_physical, 0), prop.clone(), value.clone())),
         }
     }
     out.sort_by_key(|(rank, ..)| *rank);

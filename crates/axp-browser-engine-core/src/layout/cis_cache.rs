@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::css::{ComputedStyle, Display, Length, StyleMap};
+use crate::css::{ComputedStyle, ContainIntrinsicAxis, Display, Length, StyleMap};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 
 use super::taffy_style::{BoxInsets, content_to_style_px};
@@ -298,6 +298,36 @@ fn is_intrinsic_or_auto(len: Length) -> bool {
     )
 }
 
+fn next_cis_ancestor(slot: &NodeSlot) -> Option<u32> {
+    if slot.parent != NO_NODE {
+        Some(slot.parent)
+    } else {
+        slot.shadow_host
+    }
+}
+
+fn has_display_none_ancestor(dom: &SlabDom, styles: &StyleMap, slot_idx: u32) -> bool {
+    let Some(mut slot) = dom.get(slot_idx) else {
+        return false;
+    };
+    for _ in 0..=dom.len() {
+        let Some(parent) = next_cis_ancestor(slot) else {
+            return false;
+        };
+        if styles
+            .get(&parent)
+            .is_some_and(|st| st.display == Display::None)
+        {
+            return true;
+        }
+        let Some(parent_slot) = dom.get(parent) else {
+            return false;
+        };
+        slot = parent_slot;
+    }
+    false
+}
+
 /// Apply `contain-intrinsic-size` / remembered CIS sizes to size-contained elements before layout.
 ///
 /// Returns `None` when no element in `styles` requires a CIS override, avoiding any map clone.
@@ -305,7 +335,7 @@ pub(crate) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<Sty
     let mut overrides: Option<StyleMap> = None;
     let dom_ptr = dom as *const SlabDom as usize;
     for (slot_idx, style) in styles.iter() {
-        if style.display == Display::None {
+        if style.display == Display::None || has_display_none_ancestor(dom, styles, slot_idx) {
             continue;
         }
         let aw = style.contain_intrinsic_width.is_auto();
@@ -336,8 +366,11 @@ pub(crate) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<Sty
         } else {
             (inl, blk)
         };
-        let override_w = is_intrinsic_or_auto(style.width);
-        let override_h = is_intrinsic_or_auto(style.height);
+        let is_select = slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("select"));
+        let override_w = is_intrinsic_or_auto(style.width)
+            && (!is_select || style.contain_intrinsic_width != ContainIntrinsicAxis::None);
+        let override_h = is_intrinsic_or_auto(style.height)
+            && (!is_select || style.contain_intrinsic_height != ContainIntrinsicAxis::None);
         if !override_w && !override_h {
             continue;
         }
@@ -369,7 +402,7 @@ pub(crate) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<Sty
 /// Record last-remembered sizes for all `contain-intrinsic-size: auto` elements after layout.
 pub(crate) fn record_cis_from_layout(dom: &SlabDom, styles: &StyleMap, layout: &LayoutTree) {
     for (slot_idx, style) in styles.iter() {
-        if style.display == Display::None {
+        if style.display == Display::None || has_display_none_ancestor(dom, styles, slot_idx) {
             continue;
         }
         if !style.is_size_contained()
@@ -605,6 +638,66 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+    }
+
+    #[test]
+    fn cis_auto_survives_losing_cis_auto_under_display_none_ancestor() {
+        let html = r#"<!doctype html><html><body>
+            <div id="p"><div id="t" style="width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"><div id="c" style="width:100px;height:50px;"></div></div></div>
+        </body></html>"#;
+        let mut dom = parse_html_chunked(html);
+        let p = slot_by_id(&dom, "p");
+        let t = slot_by_id(&dom, "t");
+        let c = slot_by_id(&dom, "c");
+
+        assert_eq!(size_and_flush(&dom, "t"), (100.0, 50.0));
+
+        // Hiding the parent and removing cis:auto on the child must not clear the remembered size.
+        dom.get_mut(p)
+            .expect("p")
+            .set_attr("style", "display:none;".to_string());
+        dom.get_mut(t)
+            .expect("t")
+            .set_attr("style", "width:max-content;height:max-content;".to_string());
+        let styles = compute_styles(&dom);
+        let _ = compute_layout(&dom, &styles, Viewport::default());
+        super::flush_cis_for_rendering(&dom);
+
+        // Showing the parent with cis:auto restored and new content size keeps 100x50 when size-contained.
+        dom.get_mut(p).expect("p").set_attr("style", String::new());
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:75px;height:25px;".to_string());
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (75.0, 25.0));
+
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+    }
+
+    #[test]
+    fn select_contain_size_preserves_default_size_for_none_axis() {
+        let html = r#"<!doctype html><html><body>
+            <select id="none" style="padding:0;border:0;contain:size;"></select>
+            <select id="w0" style="padding:0;border:0;contain:size;contain-intrinsic-width:0px;"></select>
+            <select id="h100" style="padding:0;border:0;contain:size;contain-intrinsic-height:100px;"></select>
+            <select id="both" style="padding:0;border:0;contain:size;contain-intrinsic-width:100px;contain-intrinsic-height:0px;"></select>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let none = size_of(&dom, "none");
+        assert!(none.0 > 0.0 && none.1 > 0.0, "got {none:?}");
+
+        assert_eq!(size_of(&dom, "w0"), (0.0, none.1));
+        assert_eq!(size_of(&dom, "h100"), (none.0, 100.0));
+        assert_eq!(size_of(&dom, "both"), (100.0, 0.0));
     }
 
     #[test]

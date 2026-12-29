@@ -375,29 +375,7 @@ fn maybe_queue_inline_script_module(
     }
 }
 
-fn maybe_queue_dynamic_img(
-    frame: &mut FrameState,
-    idx: u32,
-    newly_found: &mut Vec<WireSubresourceHint>,
-) {
-    let Some((slot_index, generation, src_owned)) = frame.dom.get(idx).and_then(|s| {
-        let src = s.attr("src").map(str::trim).filter(|v| !v.is_empty())?;
-        (!should_skip_subresource_src(src, false))
-            .then(|| (s.slot_index, s.generation, src.to_owned()))
-    }) else {
-        return;
-    };
-    let resolved = resolve_url_against_base(&frame.url, &src_owned);
-    if frame
-        .seen_subresource_urls
-        .insert(format!("img:{slot_index}:{generation}:{resolved}"))
-    {
-        frame.pending_image_urls.insert(resolved);
-        let mut hint = WireSubresourceHint::get(WireSubresourceKind::Image, src_owned);
-        hint.referrer = super::request_referrer::element_referrer(&frame.dom, slot_index);
-        newly_found.push(hint);
-    }
-}
+use super::subresource_hints::maybe_queue_dynamic_img;
 
 fn queue_dynamic_src_hint(
     frame: &mut FrameState,

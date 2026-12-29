@@ -14,10 +14,7 @@ use super::flex_grid_fc::{FlexGridContainerSize, layout_flex_grid_box};
 use super::inline_fc::layout_inline_box_with_memo;
 use super::memo::LayoutMemo;
 use super::multicol_fc::layout_multicol_box;
-use super::positioned_fc::{
-    OutOfFlowEntry, is_abs_containing_block, layout_out_of_flow_box, padding_box_rect,
-    shift_oof_entries,
-};
+use super::positioned_fc::{OutOfFlowEntry, layout_out_of_flow_box, shift_oof_entries};
 use super::replaced_fc::{apply_aspect_ratio_to_block, has_aspect_ratio_auto_min_axis};
 pub use super::sizing::FontContext;
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
@@ -645,54 +642,6 @@ fn layout_bfc_or_inline_fragment(
         local_oof,
         out,
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn flush_deferred_oof(
-    tree: &BoxTree,
-    frag: &mut Fragment,
-    local_oof: Vec<OutOfFlowEntry>,
-    style: &ComputedStyle,
-    edges: BoxEdgesResolved,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    fonts: FontContext<'_>,
-    parent_oof: &mut Vec<OutOfFlowEntry>,
-    memo: &mut LayoutMemo,
-) {
-    if !is_abs_containing_block(style) || local_oof.is_empty() {
-        parent_oof.extend(local_oof);
-        return;
-    }
-    let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
-    for entry in local_oof {
-        if entry.position == Position::Fixed {
-            parent_oof.push(entry);
-        } else {
-            let mut nested_oof = Vec::new();
-            let placed = layout_out_of_flow_box(
-                tree,
-                entry,
-                cb_x,
-                cb_y,
-                cb_w,
-                cb_h,
-                styles,
-                space,
-                fonts,
-                &mut nested_oof,
-                memo,
-            );
-            parent_oof.extend(nested_oof);
-            frag.overflow_width = frag
-                .overflow_width
-                .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
-            frag.overflow_height = frag
-                .overflow_height
-                .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
-            frag.children.push(placed);
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
