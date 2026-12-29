@@ -194,6 +194,7 @@ pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
     match property {
         "alignment-baseline" => Some("baseline"),
         "baseline-shift" | "text-indent" => Some("0px"),
+        "baseline-source" => Some("auto"),
         "color-interpolation-filters" => Some("linearrgb"),
         "flood-color" => Some("rgb(0, 0, 0)"),
         "flood-opacity" => Some("1"),
@@ -210,6 +211,8 @@ pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
         "initial-letters" | "initial-sizing" => Some("normal"),
         "initial-letters-align" => Some("alphabetic"),
         "initial-letters-wrap" => Some("none"),
+        "reading-order" => Some("0"),
+        "text-box-trim" => Some("none"),
         _ => None,
     }
 }
@@ -253,11 +256,14 @@ pub(super) fn is_wave_computed_non_inherited(property: &str) -> bool {
             | "transform-box"
             | "alignment-baseline"
             | "baseline-shift"
+            | "baseline-source"
             | "flood-color"
             | "flood-opacity"
             | "lighting-color"
             | "initial-letters"
             | "initial-sizing"
+            | "reading-order"
+            | "text-box-trim"
     )
 }
 
@@ -361,8 +367,41 @@ pub(super) fn apply_wave_computed_prop(
             }
             true
         }
+        "reading-order" => apply_reading_order_prop(style, flags, property, normalized_value),
+        "text-box-trim" => {
+            if matches!(
+                normalized_value,
+                "none" | "trim-start" | "trim-end" | "trim-both"
+            ) {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), normalized_value.to_owned());
+            }
+            true
+        }
         _ => false,
     }
+}
+
+fn apply_reading_order_prop(
+    style: &mut ComputedStyle,
+    flags: &InheritedFlags,
+    property: &str,
+    normalized_value: &str,
+) -> bool {
+    let parsed = normalized_value.parse::<i32>().ok().or_else(|| {
+        parse_number_with_ctx(normalized_value, &flags.lengths)
+            .filter(|n| n.is_finite())
+            .map(|n| (n + 0.5).floor() as i32)
+    });
+    if let Some(n) = parsed {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), n.to_string());
+    }
+    true
 }
 
 #[cfg(test)]
@@ -450,5 +489,54 @@ mod tests {
             "rgb(42, 53, 64)"
         ));
         assert_eq!(get(&style, "lighting-color"), Some("rgb(42, 53, 64)"));
+    }
+
+    #[test]
+    fn computes_text_box_trim_and_reading_order() {
+        let mut style = ComputedStyle::default();
+        let flags = InheritedFlags::default();
+        for (val, expected) in [
+            ("none", "none"),
+            ("trim-start", "trim-start"),
+            ("trim-end", "trim-end"),
+            ("trim-both", "trim-both"),
+        ] {
+            assert!(apply_wave_computed_prop(
+                &mut style,
+                &mut flags.clone(),
+                "text-box-trim",
+                val,
+                val
+            ));
+            assert_eq!(
+                style
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get("text-box-trim"))
+                    .map(String::as_str),
+                Some(expected)
+            );
+        }
+        for (val, expected) in [("-1", "-1"), ("34", "34"), ("calc(34.1)", "34")] {
+            assert!(apply_wave_computed_prop(
+                &mut style,
+                &mut flags.clone(),
+                "reading-order",
+                val,
+                val
+            ));
+            assert_eq!(
+                style
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get("reading-order"))
+                    .map(String::as_str),
+                Some(expected)
+            );
+        }
+        assert_eq!(wave_computed_initial("reading-order"), Some("0"));
+        assert_eq!(wave_computed_initial("text-box-trim"), Some("none"));
+        assert!(is_wave_computed_non_inherited("reading-order"));
+        assert!(is_wave_computed_non_inherited("text-box-trim"));
     }
 }

@@ -284,6 +284,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "background-image"
             | "border-collapse"
             | "alignment-baseline"
+            | "baseline-source"
             | "dominant-baseline"
             | "color-interpolation-filters"
             | "overlay"

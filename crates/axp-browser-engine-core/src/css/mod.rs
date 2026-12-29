@@ -227,10 +227,10 @@ pub use transitions::{
     format_transition_shorthand, solve_cubic_bezier,
 };
 pub use types::{
-    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, Display, FlexDirection,
-    FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine, GridPlacement, GridTrack,
-    GridTrackBound, GridTracks, InteractionState, Length, LinearGradient, MAX_GRID_TRACKS,
-    Overflow, Position, Transform2D, Visibility,
+    AlignKeyword, Alignment, AspectRatio, BaselineSource, BoxEdges, Color, ComputedStyle, Display,
+    FlexDirection, FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine,
+    GridPlacement, GridTrack, GridTrackBound, GridTracks, InteractionState, Length, LinearGradient,
+    MAX_GRID_TRACKS, Overflow, Position, Transform2D, Visibility,
 };
 pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{

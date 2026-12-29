@@ -268,6 +268,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
             | "perspective-origin"
             | "alignment-baseline"
             | "dominant-baseline"
+            | "baseline-source"
             | "transform-box"
             | "caret-shape"
             | "appearance"
@@ -480,7 +481,7 @@ pub(super) fn apply_cascaded_declaration_var(
                 flags.direction_set = true;
             }
         }
-        "perspective-origin" => {
+        "perspective-origin" | "baseline-source" => {
             if super::validate_property_value(property, &norm) {
                 style
                     .computed_colors
@@ -1667,5 +1668,75 @@ mod tests {
         apply_with_vars(&mut style, &mut flags, &origins, &display_decl, None, None);
         assert_eq!(style.display, Display::Block);
         assert_eq!(style.display_computed.as_deref(), Some("block"));
+    }
+
+    #[test]
+    fn baseline_source_persists_valid_values_and_is_non_inherited() {
+        use super::super::types::BaselineSource;
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        assert_eq!(parent.baseline_source(), BaselineSource::Auto);
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "baseline-source",
+            "first",
+            "first",
+        );
+        assert_eq!(parent.baseline_source(), BaselineSource::First);
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "baseline-source",
+            "bogus",
+            "bogus",
+        );
+        assert_eq!(parent.baseline_source(), BaselineSource::First);
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "baseline-source",
+            "last",
+            "last",
+        );
+        assert_eq!(parent.baseline_source(), BaselineSource::Last);
+
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        assert_eq!(child.baseline_source(), BaselineSource::Auto);
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut cflags = InheritedFlags::default();
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "baseline-source",
+            "inherit",
+            "inherit",
+        );
+        assert_eq!(child.baseline_source(), BaselineSource::Last);
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "baseline-source",
+            "unset",
+            "unset",
+        );
+        assert_eq!(child.baseline_source(), BaselineSource::Auto);
     }
 }

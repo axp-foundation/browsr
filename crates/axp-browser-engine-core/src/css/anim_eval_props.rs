@@ -61,9 +61,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         }
         "text-emphasis-position" => computed_or(s, prop, "over"),
         "text-emphasis-style" => computed_or(s, prop, "none"),
-        "text-underline-position" => computed_or(s, prop, "auto"),
+        "text-underline-position" | "baseline-source" | "dominant-baseline" => computed_or(s, prop, "auto"),
         "alignment-baseline" => computed_or(s, prop, "baseline"),
-        "dominant-baseline" => computed_or(s, prop, "auto"),
         "color-interpolation-filters" => computed_or(s, prop, "linearrgb"),
         "z-index" => s
             .z_index
@@ -544,9 +543,7 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "overlay"
         | "appearance" => Some("none"),
         "text-decoration-style" => Some("solid"),
-        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
-            Some("auto")
-        }
+        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" | "baseline-source" => Some("auto"),
         "alignment-baseline" => Some("baseline"),
         "color-interpolation-filters" => Some("linearrgb"),
         "text-emphasis-position" => Some("over"),
@@ -775,7 +772,7 @@ pub(super) fn sync_transition_computed_prop(
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
-        "alignment-baseline" | "dominant-baseline" | "color-interpolation-filters" | "overlay" => {
+        "alignment-baseline" | "baseline-source" | "dominant-baseline" | "color-interpolation-filters" | "overlay" => {
             if let Some(v) = if matches!(norm, "initial" | "unset") {
                 initial_kw_value(property)
             } else {
