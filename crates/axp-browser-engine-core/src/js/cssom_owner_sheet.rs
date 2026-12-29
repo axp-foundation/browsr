@@ -180,3 +180,84 @@ pub(super) fn doc_get_stylesheets(
         crate::js::idl_core_ctors::alloc_dom_list(vm, vals, "StyleSheetList")?,
     ))
 }
+
+pub(super) fn shadow_get_stylesheets(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let Some(root) = read_handle_from_value(vm, this) else {
+        return Ok(JsValue::from_handle(
+            crate::js::idl_core_ctors::alloc_dom_list(vm, Vec::new(), "StyleSheetList")?,
+        ));
+    };
+    let entries = with_doc_dom(vm, root.doc_id, |st| {
+        let Some(root_node) = st.dom.get_checked(root.slot, root.generation) else {
+            return Vec::new();
+        };
+        if !matches!(root_node.kind, crate::dom::NodeKind::ShadowRoot(_)) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<u32> = root_node.children.iter().rev().copied().collect();
+        while let Some(slot_idx) = stack.pop() {
+            let Some(node) = st.dom.get(slot_idx) else {
+                continue;
+            };
+            if let Some(tag) = node.tag() {
+                if tag.eq_ignore_ascii_case("template") {
+                    continue;
+                }
+                if tag.eq_ignore_ascii_case("style") {
+                    let handle = ElementHandle {
+                        slot: node.slot_index,
+                        generation: node.generation,
+                        doc_id: root.doc_id,
+                    };
+                    out.push((handle, st.dom.text_content(node.slot_index)));
+                    continue;
+                }
+            }
+            for &child in node.children.iter().rev() {
+                stack.push(child);
+            }
+        }
+        out
+    })?;
+    let mut vals = Vec::with_capacity(entries.len());
+    for (handle, css) in entries {
+        vals.push(JsValue::from_handle(get_or_create_owner_sheet(
+            vm, handle, &css,
+        )?));
+    }
+    Ok(JsValue::from_handle(
+        crate::js::idl_core_ctors::alloc_dom_list(vm, vals, "StyleSheetList")?,
+    ))
+}
+
+/// Hash document and shadow-root adopted stylesheet lists into a cache key component.
+pub(crate) fn hash_adopted_styles(
+    adopted: &[String],
+    shadow_adopted: &[((u32, u32), String)],
+) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    adopted.hash(&mut hasher);
+    shadow_adopted.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Filter shadow-root adopted stylesheets against live DOM slots and generations.
+pub(crate) fn live_shadow_extra_css<'a>(
+    dom: &crate::dom::SlabDom,
+    shadow_adopted: &'a [((u32, u32), String)],
+) -> Vec<(u32, &'a str)> {
+    shadow_adopted
+        .iter()
+        .filter_map(|&((slot, generation), ref css)| {
+            dom.get_checked(slot, generation)
+                .map(|_| (slot, css.as_str()))
+        })
+        .collect()
+}

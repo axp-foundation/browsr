@@ -10,9 +10,9 @@ use crate::js::dom_bridge::{
 pub(crate) use crate::js::dom_constructors::install_custom_elements_api;
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{
-    alloc_array, arg, arg_str, define_accessor, define_readonly_prop, define_stateless_accessor,
+    arg, arg_str, define_accessor, define_readonly_prop, define_stateless_accessor,
     define_stateless_method, get_prop, install_host_data_object, js_bool, js_null, js_num, js_str,
-    js_undef, range_error, set_prop, throw_dom_exception, type_error,
+    js_undef, range_error, throw_dom_exception, type_error,
 };
 use crate::js::element::{
     ElementHandle, dom_prototypes, element_append_child, make_element_object,
@@ -114,7 +114,6 @@ pub(crate) fn make_shadow_root_object(handle: ElementHandle, vm: &mut Vm) -> Ecm
         return Ok(cached);
     }
     let cache_key = (handle.doc_id, handle.slot, handle.generation);
-    let adopted = alloc_array(vm, Vec::new())?;
     let proto = shadow_root_proto(vm);
     let obj = install_host_data_object(
         vm,
@@ -126,7 +125,6 @@ pub(crate) fn make_shadow_root_object(handle: ElementHandle, vm: &mut Vm) -> Ecm
     define_readonly_prop(vm, obj, "nodeName", node_name)?;
     attach_shadow_methods(vm, obj)?;
     attach_shadow_accessors(vm, obj)?;
-    set_prop(vm, obj, "adoptedStyleSheets", JsValue::from_handle(adopted))?;
     let connected = with_doc_dom(vm, handle.doc_id, |state| {
         crate::js::dom_bridge::is_node_connected(&state.dom, handle.slot)
     })
@@ -238,6 +236,22 @@ fn attach_shadow_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "ownerDocument",
         Some(Box::new(shadow_get_owner_document)),
+        None,
+    )?;
+    define_accessor(
+        vm,
+        obj,
+        "adoptedStyleSheets",
+        Some(Box::new(crate::js::cssom_sheet::shadow_get_adopted_sheets)),
+        Some(Box::new(crate::js::cssom_sheet::shadow_set_adopted_sheets)),
+    )?;
+    define_accessor(
+        vm,
+        obj,
+        "styleSheets",
+        Some(Box::new(
+            crate::js::cssom_owner_sheet::shadow_get_stylesheets,
+        )),
         None,
     )?;
     define_accessor(vm, obj, "mode", Some(Box::new(shadow_get_mode)), None)?;

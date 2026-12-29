@@ -12,7 +12,9 @@ use super::cascade::{
     resolve_element_style_with_after_change, shadow_root_style, text_child_style,
 };
 use super::custom_props::CustomPropScope;
-use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
+use super::rule_index::{
+    CompiledRuleSet, get_or_compile_ruleset, get_or_compile_ruleset_with_shadow,
+};
 use super::types::{ComputedStyle, InteractionState};
 
 const MAX_CASCADE_DEPTH: usize = 256;
@@ -34,6 +36,22 @@ impl CompiledStylesheet {
     #[must_use]
     pub fn compile(dom: &SlabDom, env: &MediaEnv, extra_css: &[&str]) -> Self {
         let compiled = get_or_compile_ruleset(dom, env, extra_css);
+        Self {
+            compiled,
+            env: *env,
+        }
+    }
+
+    /// Compile all connected `<style>` elements in `dom`, document `extra_css`, and
+    /// shadow-scoped adopted stylesheets (`(shadow_root_slot, css)`) against `env`.
+    #[must_use]
+    pub(crate) fn compile_with_shadow(
+        dom: &SlabDom,
+        env: &MediaEnv,
+        extra_css: &[&str],
+        shadow_extra_css: &[(u32, &str)],
+    ) -> Self {
+        let compiled = get_or_compile_ruleset_with_shadow(dom, env, extra_css, shadow_extra_css);
         Self {
             compiled,
             env: *env,
