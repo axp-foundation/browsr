@@ -606,12 +606,18 @@ fn interp_clip_px_tokens(s0: &str, s1: &str, t: f32) -> Option<String> {
 
 fn try_interp_clip_shape_same_box(s0: &str, s1: &str, t: f32) -> Option<String> {
     let (l0, l1) = (s0.to_ascii_lowercase(), s1.to_ascii_lowercase());
-    let both_circle = l0.starts_with("circle(") && l1.starts_with("circle(");
-    let both_shape = l0.starts_with("shape(") && l1.starts_with("shape(");
-    if !both_circle && !both_shape {
-        return None;
+    if l0.starts_with("circle(") && l1.starts_with("circle(") {
+        return super::keyframes_interp_matrix::try_interp_clip_radial("circle", s0, s1, t);
     }
-    interp_clip_px_tokens(s0, s1, t)
+    if l0.starts_with("ellipse(") && l1.starts_with("ellipse(") {
+        return super::keyframes_interp_matrix::try_interp_clip_radial("ellipse", s0, s1, t);
+    }
+    if l0.starts_with("inset(") && l1.starts_with("inset(") {
+        return super::keyframes_interp_matrix::try_interp_clip_inset(s0, s1, t);
+    }
+    (l0.starts_with("shape(") && l1.starts_with("shape("))
+        .then(|| interp_clip_px_tokens(s0, s1, t))
+        .flatten()
 }
 
 pub(super) fn clip_path_is_discrete(from: &str, to: &str) -> bool {
