@@ -2196,12 +2196,14 @@ mod tests {
             dom_ptr,
             bar1.slot_index,
             bar1.generation,
+            None,
             "transform",
         );
         super::super::anim_eval_transitions::cancel_active_transition(
             dom_ptr,
             bar2.slot_index,
             bar2.generation,
+            None,
             "transform",
         );
     }

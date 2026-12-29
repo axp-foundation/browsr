@@ -9,10 +9,10 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::css::{
     ActiveCssAnimationSnapshot, ActiveTransitionSnapshot, CompiledStylesheet, InteractionState,
-    active_css_animations_for_dom, active_transitions_for_dom, active_transitions_for_element,
-    cancel_active_css_animation, cancel_active_transition, finish_active_transition,
-    get_active_css_animation_time, get_active_transition_time, set_active_css_animation_time,
-    set_active_transition_time, sync_active_css_animation,
+    PseudoElementKind, active_css_animations_for_dom, active_transitions_for_dom,
+    active_transitions_for_element, cancel_active_css_animation, cancel_active_transition,
+    finish_active_transition, get_active_css_animation_time, get_active_transition_time,
+    set_active_css_animation_time, set_active_transition_time, sync_active_css_animation,
 };
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
 use crate::js::dom_extras::current_media_env;
@@ -31,6 +31,7 @@ use super::animate::{active_web_animations, active_web_animations_for_element};
 struct CssTransitionState {
     dom_ptr: usize,
     target: ElementHandle,
+    pseudo: Option<PseudoElementKind>,
     property: String,
     duration_ms: f64,
     delay_ms: f64,
@@ -118,9 +119,21 @@ fn build_effect_object(
     Ok(JsValue::from_handle(effect))
 }
 
+fn pseudo_element_name(pseudo: Option<PseudoElementKind>) -> Option<&'static str> {
+    pseudo.map(|p| match p {
+        PseudoElementKind::Before => "::before",
+        PseudoElementKind::After => "::after",
+        PseudoElementKind::Marker => "::marker",
+        PseudoElementKind::Placeholder => "::placeholder",
+        PseudoElementKind::FirstLine => "::first-line",
+        PseudoElementKind::Selection => "::selection",
+    })
+}
+
 fn dispatch_transition_end(
     vm: &mut Vm,
     target: &ElementHandle,
+    pseudo: Option<PseudoElementKind>,
     property: &str,
     elapsed_time_s: f64,
 ) {
@@ -135,7 +148,7 @@ fn dispatch_transition_end(
         let _ = set_prop(vm, ev_h, "propertyName", prop_val);
     }
     let _ = set_prop(vm, ev_h, "elapsedTime", js_num(elapsed_time_s));
-    if let Ok(pseudo_val) = js_str(vm, "") {
+    if let Ok(pseudo_val) = js_str(vm, pseudo_element_name(pseudo).unwrap_or("")) {
         let _ = set_prop(vm, ev_h, "pseudoElement", pseudo_val);
     }
     let _ = element_dispatch_event(vm, target_val, &[JsValue::from_handle(ev_h)]);
@@ -166,6 +179,7 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                         st.dom_ptr,
                         st.target.slot,
                         st.target.generation,
+                        st.pseudo,
                         &st.property,
                     )
                 };
@@ -201,6 +215,7 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                     .to_owned();
                     return (
                         st.target.clone(),
+                        st.pseudo,
                         st.property.clone(),
                         st.resolve,
                         false,
@@ -211,6 +226,7 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                     st.dom_ptr,
                     st.target.slot,
                     st.target.generation,
+                    st.pseudo,
                     &st.property,
                     time_ms,
                 );
@@ -226,17 +242,18 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                 };
                 (
                     st.target.clone(),
+                    st.pseudo,
                     st.property.clone(),
                     st.resolve,
                     just_finished.0,
                     just_finished.1,
                 )
             });
-            if let Some((target, property, resolve, should_finish, elapsed_s)) = update {
+            if let Some((target, pseudo, property, resolve, should_finish, elapsed_s)) = update {
                 bump_dom_epoch(vm, target.doc_id);
                 if should_finish {
                     let _ = vm.call_value(resolve, js_undef(), &[anim_val]);
-                    dispatch_transition_end(vm, &target, &property, elapsed_s);
+                    dispatch_transition_end(vm, &target, pseudo, &property, elapsed_s);
                 }
             }
             Ok(js_undef())
@@ -414,6 +431,7 @@ fn attach_transition_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                         st.dom_ptr,
                         st.target.slot,
                         st.target.generation,
+                        st.pseudo,
                         &st.property,
                     );
                     res.is_some_and(|r| r.just_finished) && !st.settled
@@ -425,17 +443,18 @@ fn attach_transition_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                 }
                 (
                     st.target.clone(),
+                    st.pseudo,
                     st.property.clone(),
                     st.resolve,
                     fire,
                     st.duration_ms / 1000.0,
                 )
             });
-            if let Some((target, property, resolve, should_finish, elapsed_s)) = info {
+            if let Some((target, pseudo, property, resolve, should_finish, elapsed_s)) = info {
                 bump_dom_epoch(vm, target.doc_id);
                 if should_finish {
                     let _ = vm.call_value(resolve, js_undef(), &[this]);
-                    dispatch_transition_end(vm, &target, &property, elapsed_s);
+                    dispatch_transition_end(vm, &target, pseudo, &property, elapsed_s);
                 }
             }
             Ok(js_undef())
@@ -459,6 +478,7 @@ fn attach_transition_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                         st.dom_ptr,
                         st.target.slot,
                         st.target.generation,
+                        st.pseudo,
                         &st.property,
                     );
                 }
@@ -501,18 +521,10 @@ fn wrap_css_transition(
     };
     let target_h = make_element_object(target.clone(), vm)?;
     let target_val = JsValue::from_handle(target_h);
-    let pseudo_name = snap.pseudo.map(|p| match p {
-        crate::css::PseudoElementKind::Before => "::before",
-        crate::css::PseudoElementKind::After => "::after",
-        crate::css::PseudoElementKind::Marker => "::marker",
-        crate::css::PseudoElementKind::Placeholder => "::placeholder",
-        crate::css::PseudoElementKind::FirstLine => "::first-line",
-        crate::css::PseudoElementKind::Selection => "::selection",
-    });
     let effect = build_effect_object(
         vm,
         target_val,
-        pseudo_name,
+        pseudo_element_name(snap.pseudo),
         snap.duration_ms,
         snap.delay_ms,
         snap.easing.clone(),
@@ -521,6 +533,7 @@ fn wrap_css_transition(
     let state = CssTransitionState {
         dom_ptr: snap.dom_ptr,
         target,
+        pseudo: snap.pseudo,
         property: snap.property,
         duration_ms: snap.duration_ms,
         delay_ms: snap.delay_ms,
@@ -576,6 +589,7 @@ fn wrap_css_animation(
     let state = CssTransitionState {
         dom_ptr: snap.dom_ptr,
         target,
+        pseudo: None,
         property: snap.name,
         duration_ms: snap.duration_ms,
         delay_ms: snap.delay_ms,
