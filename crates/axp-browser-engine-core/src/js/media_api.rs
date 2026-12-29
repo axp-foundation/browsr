@@ -5,20 +5,19 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_bool, arg_f64, arg_str, define_accessor, define_method, get_prop,
-    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
-    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, set_prop,
-    throw_dom_exception, type_error,
+    get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, make_dom_exception_obj,
+    make_rejected_promise, make_resolved_promise, set_prop, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
 use crate::js::media_playback::{
-    can_play_now, facts_of, has_no_usable_source, load_element, open_if_wanted, pause_element,
-    playback_allowed, wait_for_play,
+    facts_of, load_element, open_if_wanted, pause_element, playback_allowed,
 };
-use crate::js::media_ranges::build_time_ranges_object;
+use crate::js::media_plays::{can_play_now, has_no_usable_source, keep_alive, wait_for_play};
+use crate::js::media_ranges::{build_time_ranges_object, seconds_of};
 use crate::js::media_state::{
-    HAVE_CURRENT_DATA, HAVE_ENOUGH_DATA, HAVE_NOTHING, MediaElementState, MediaFeed, MediaStore,
-    NETWORK_EMPTY, NETWORK_IDLE,
+    HAVE_CURRENT_DATA, HAVE_NOTHING, MediaElementState, MediaFeed, MediaStore, NETWORK_EMPTY,
+    NETWORK_IDLE,
 };
 use crate::js::media_types::can_play_mime;
 
@@ -132,7 +131,7 @@ fn attach_media_status_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
     let getters: [(&str, Getter); 4] = [
         ("seeking", media_get_seeking),
         ("error", media_get_error),
-        ("seekable", media_get_buffered),
+        ("seekable", media_get_seekable),
         ("played", media_get_played),
     ];
     for (name, getter) in getters {
@@ -242,7 +241,7 @@ fn attach_media_binding_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
     Ok(())
 }
 
-fn with_media_state<R>(
+pub(super) fn with_media_state<R>(
     handle: &ElementHandle,
     vm: &mut Vm,
     f: impl FnOnce(&mut MediaElementState) -> R,
@@ -288,6 +287,7 @@ fn media_play(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsVal
         }
         ready
     })?;
+    keep_alive(vm, facts.key)?;
     open_if_wanted(vm, &facts)?;
     if ready {
         make_resolved_promise(vm, js_undef())
@@ -429,62 +429,21 @@ fn media_set_current_time(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     if !target.is_finite() {
         return Err(type_error("currentTime must be a finite number"));
     }
-    let duration = resolve_effective_duration(&handle, vm)?;
-    with_media_state(&handle, vm, |st| {
-        if st.feed == MediaFeed::Object {
-            st.duration = duration;
-        }
-        st.seek(target);
-    })?;
+    with_media_state(&handle, vm, |st| st.seek(target))?;
     let facts = facts_of(vm, &handle)?;
     open_if_wanted(vm, &facts)?;
     Ok(js_undef())
 }
 
-fn resolve_effective_duration(handle: &ElementHandle, vm: &mut Vm) -> EcmaResult<f64> {
-    let (src, stored_dur) =
-        with_media_state(handle, vm, |st| (st.current_src.clone(), st.duration))?;
-    if !src.is_empty()
-        && let Some(store) = get_vm_data::<MediaStore>(vm)
-        && let Some(ms_rc) = store.object_urls.get(&src)
-        && let Ok(ms) = ms_rc.try_borrow()
-        && ms.duration.is_finite()
-    {
-        return Ok(ms.duration);
-    }
-    Ok(stored_dur)
-}
-
 fn media_get_duration(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    Ok(js_num(resolve_effective_duration(&handle, vm)?))
+    Ok(js_num(with_media_state(&handle, vm, |st| st.duration)?))
 }
 
 fn media_get_ready_state(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let (src, stored_state) =
-        with_media_state(&handle, vm, |st| (st.current_src.clone(), st.ready_state))?;
-    let effective = if !src.is_empty()
-        && let Some(store) = get_vm_data::<MediaStore>(vm)
-        && let Some(ms_rc) = store.object_urls.get(&src)
-        && let Ok(ms) = ms_rc.try_borrow()
-    {
-        let max_end = ms
-            .combined_buffered()
-            .into_iter()
-            .map(|(_, e)| e)
-            .fold(0.0_f64, f64::max);
-        if max_end >= 1.0 || (max_end > 0.0 && ms.ready_state == "ended") {
-            HAVE_ENOUGH_DATA
-        } else if max_end > 0.0 {
-            HAVE_CURRENT_DATA
-        } else {
-            stored_state
-        }
-    } else {
-        stored_state
-    };
-    Ok(js_num(f64::from(effective)))
+    let state = with_media_state(&handle, vm, |st| st.ready_state)?;
+    Ok(js_num(f64::from(state)))
 }
 
 fn media_get_network_state(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -510,21 +469,35 @@ fn media_get_video_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
 
 fn media_get_buffered(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let (src, elem_ranges) = with_media_state(&handle, vm, |st| {
-        let loaded = (st.metadata_loaded && st.duration > 0.0).then_some((0.0, st.duration));
-        (st.current_src.clone(), loaded.into_iter().collect())
+    let ranges = with_media_state(&handle, vm, |st| match st.feed {
+        MediaFeed::Stream => seconds_of(&st.stream.ranges),
+        _ => loaded_range(st),
     })?;
-    let ranges = if !src.is_empty()
-        && let Some(store) = get_vm_data::<MediaStore>(vm)
-        && let Some(ms_rc) = store.object_urls.get(&src)
-        && let Ok(ms) = ms_rc.try_borrow()
-    {
-        ms.combined_buffered()
-    } else {
-        elem_ranges
-    };
     let obj = build_time_ranges_object(ranges, vm)?;
     Ok(JsValue::from_handle(obj))
+}
+
+/// A file counts as loaded when its size is known.
+fn loaded_range(st: &MediaElementState) -> Vec<(f64, f64)> {
+    let loaded = (st.metadata_loaded && st.duration > 0.0).then_some((0.0, st.duration));
+    loaded.into_iter().collect()
+}
+
+fn media_get_seekable(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let ranges = with_media_state(&handle, vm, |st| {
+        if st.feed != MediaFeed::Stream || st.duration.is_finite() {
+            return loaded_range(st);
+        }
+        // A live stream names its range, or can go back to the start.
+        let end = st.stream.ranges.last().map(|range| range.1 as f64 / 1e6);
+        match (st.stream.live_seekable, end) {
+            (Some((from, until)), end) => vec![(from, end.map_or(until, |end| end.max(until)))],
+            (None, end) => end.map(|end| (0.0, end)).into_iter().collect(),
+        }
+    })?;
+    let ranges = build_time_ranges_object(ranges, vm)?;
+    Ok(JsValue::from_handle(ranges))
 }
 
 fn media_get_media_keys(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -609,9 +582,10 @@ mod tests {
 
     use axp_browser_proto::AutoplayPolicy;
 
-    use super::{get_vm_data, get_vm_data_mut};
+    use super::get_vm_data_mut;
     use crate::dom::parse_html_chunked;
     use crate::js::autoplay::{AutoplayState, monotonic_now_ms};
+    use crate::js::ecmar_rt::get_vm_data;
     use crate::js::ecmar_rt::set_vm_data;
     use crate::js::{JsLimits, eval_script_on_dom_with_fetch};
 
@@ -665,52 +639,6 @@ mod tests {
         assert!(err.is_none(), "unexpected JS error: {err:?}");
     }
 
-    #[test]
-    fn media_source_extensions_and_object_url() {
-        let html = r#"<!doctype html><html><body><video id="v"></video></body></html>"#;
-        let mut dom = parse_html_chunked(html);
-        let script = r#"
-            if (MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')) throw new Error('MediaSource shows no pictures');
-            var ms = new MediaSource();
-            if (ms.readyState !== 'open') throw new Error('expected readyState open');
-            var unsupportedName = '';
-            try { ms.addSourceBuffer('application/octet-stream'); } catch (e) { unsupportedName = String(e); }
-            if (unsupportedName.indexOf('NotSupportedError') === -1) throw new Error('expected NotSupportedError, got ' + unsupportedName);
-            var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"');
-            if (ms.sourceBuffers.length !== 1) throw new Error('expected 1 sourceBuffer');
-            sb.appendBuffer(new Uint8Array(65536));
-            if (sb.buffered.length !== 1) throw new Error('expected 1 buffered range');
-            if (sb.buffered.start(0) !== 0) throw new Error('expected buffered start 0');
-            if (sb.buffered.end(0) <= 0) throw new Error('expected buffered end > 0');
-            var url = URL.createObjectURL(ms);
-            if (url.indexOf('blob:') !== 0) throw new Error('bad object URL: ' + url);
-            var v = document.getElementById('v');
-            v.src = url;
-            if (v.buffered.length !== 1) throw new Error('video should reflect MediaSource buffered');
-            var quotaName = '';
-            try { sb.appendBuffer(new Uint8Array(16 * 1024 * 1024)); } catch (e) { quotaName = String(e); }
-            if (quotaName.indexOf('QuotaExceededError') === -1) throw new Error('expected QuotaExceededError, got ' + quotaName);
-        "#;
-        let (_outcome, err) = eval_script_on_dom_with_fetch(
-            &mut dom,
-            script,
-            Some("https://example.com/"),
-            JsLimits::default(),
-            &crate::js::FetchCacheMap::default(),
-            None,
-        );
-        assert!(err.is_none(), "unexpected JS error: {err:?}");
-    }
-
-    fn run_turn_at(
-        state: &std::rc::Rc<std::cell::RefCell<crate::js::dom_bridge::DomBridgeState>>,
-        realm: &mut ecmar::Realm,
-        now_ms: f64,
-    ) {
-        state.borrow_mut().set_virtual_elapsed_ms(Some(now_ms));
-        crate::js::media_playback::run_media_turn(realm.vm_mut()).unwrap();
-    }
-
     fn make_video_test_realm() -> (
         std::rc::Rc<std::cell::RefCell<crate::js::dom_bridge::DomBridgeState>>,
         ecmar::Realm,
@@ -743,37 +671,6 @@ mod tests {
                 .expect("video node slot")
         };
         (state, realm, video_slot)
-    }
-
-    #[test]
-    fn mse_blob_url_skips_http_range_and_drains_chunks() {
-        use crate::js::media_mse::take_mse_appended_chunks;
-
-        let (state, mut realm, _video_slot) = make_video_test_realm();
-        let mse_js = r#"
-            var v = document.getElementById('v');
-            var ms = new MediaSource();
-            var sb = ms.addSourceBuffer('audio/wav');
-            sb.appendBuffer(new Uint8Array([1, 2, 3, 4]));
-            v.src = URL.createObjectURL(ms);
-            v.load();
-        "#;
-        realm.eval(mse_js).unwrap();
-        {
-            let guard = state.borrow();
-            assert!(
-                !guard
-                    .pending_fetches
-                    .iter()
-                    .any(|pf| pf.url.starts_with("blob:")),
-                "blob: MSE URL must never queue HTTP range fetch"
-            );
-        }
-        let chunks = take_mse_appended_chunks(realm.vm_mut());
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].mime_type, "audio/wav");
-        assert_eq!(chunks[0].bytes, vec![1, 2, 3, 4]);
-        assert!(take_mse_appended_chunks(realm.vm_mut()).is_empty());
     }
 
     #[test]
@@ -853,86 +750,6 @@ mod tests {
         assert_eq!(realm.format_value(v), "resolved");
         let v = realm.eval("v.paused").unwrap();
         assert_eq!(realm.format_value(v), "false");
-    }
-
-    #[test]
-    fn mse_append_wav_header_probes_metadata_and_fires_events() {
-        let (state, mut realm, _video_slot) = make_video_test_realm();
-        let js = r#"
-            var v = document.getElementById('v');
-            var events = [];
-            v.addEventListener('loadedmetadata', function() { events.push('loadedmetadata'); });
-            v.addEventListener('canplay', function() { events.push('canplay'); });
-            v.addEventListener('timeupdate', function() { events.push('timeupdate'); });
-            v.addEventListener('ended', function() { events.push('ended'); });
-            var ms = new MediaSource();
-            var url = URL.createObjectURL(ms);
-            v.src = url;
-            var sb = ms.addSourceBuffer('audio/wav');
-            // Minimal valid 44-byte WAV header: 2ch, 48000Hz, 16-bit PCM, 2.0s data (384000 bytes).
-            var wav = new Uint8Array([
-                0x52,0x49,0x46,0x46, 0x24,0xDC,0x05,0x00, 0x57,0x41,0x56,0x45,
-                0x66,0x6D,0x74,0x20, 0x10,0x00,0x00,0x00, 0x01,0x00, 0x02,0x00,
-                0x80,0xBB,0x00,0x00, 0x00,0xEE,0x02,0x00, 0x04,0x00, 0x10,0x00,
-                0x64,0x61,0x74,0x61, 0x00,0xDC,0x05,0x00
-            ]);
-            sb.appendBuffer(wav);
-            v.muted = true;
-            v.play();
-        "#;
-        realm.eval(js).unwrap();
-        let dur_v = realm.eval("v.duration").unwrap();
-        let dur: f64 = realm.format_value(dur_v).parse().unwrap();
-        let end_v = realm.eval("v.buffered.end(0)").unwrap();
-        let buf_end: f64 = realm.format_value(end_v).parse().unwrap();
-        let ready_v = realm.eval("v.readyState").unwrap();
-        let ready = realm.format_value(ready_v);
-        let events_v = realm.eval("events.join(',')").unwrap();
-        let events = realm.format_value(events_v);
-        assert!((dur - 2.0).abs() < 1e-6, "expected duration 2.0, got {dur}");
-        assert!(
-            (buf_end - 2.0).abs() < 1e-6,
-            "expected buffered.end(0) 2.0, got {buf_end}"
-        );
-        assert_eq!(ready, "4");
-        assert!(
-            events.contains("loadedmetadata"),
-            "missing loadedmetadata in {events}"
-        );
-        assert!(events.contains("canplay"), "missing canplay in {events}");
-
-        run_turn_at(&state, &mut realm, 0.0);
-        run_turn_at(&state, &mut realm, 1250.0);
-        let ct_v = realm.eval("v.currentTime").unwrap();
-        let ct: f64 = realm.format_value(ct_v).parse().unwrap();
-        assert!(
-            (ct - 1.25).abs() < 1e-6,
-            "expected currentTime 1.25, got {ct}"
-        );
-        let ended_v = realm.eval("v.ended").unwrap();
-        assert_eq!(realm.format_value(ended_v), "false");
-
-        run_turn_at(&state, &mut realm, 6250.0);
-        let ct_end_v = realm.eval("v.currentTime").unwrap();
-        let ct_end: f64 = realm.format_value(ct_end_v).parse().unwrap();
-        assert!(
-            (ct_end - 2.0).abs() < 1e-6,
-            "expected clamped currentTime 2.0, got {ct_end}"
-        );
-        let ended2_v = realm.eval("v.ended").unwrap();
-        assert_eq!(realm.format_value(ended2_v), "true");
-        let paused_v = realm.eval("v.paused").unwrap();
-        assert_eq!(realm.format_value(paused_v), "true");
-        let events2_v = realm.eval("events.join(',')").unwrap();
-        let events_after = realm.format_value(events2_v);
-        assert!(
-            events_after.contains("timeupdate"),
-            "missing timeupdate in {events_after}"
-        );
-        assert!(
-            events_after.contains("ended"),
-            "missing ended in {events_after}"
-        );
     }
 
     #[test]

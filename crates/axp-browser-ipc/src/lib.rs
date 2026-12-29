@@ -21,6 +21,7 @@ mod ipc_stream;
 mod limits;
 #[cfg(target_os = "macos")]
 mod macos_shm;
+mod media_stream_wire;
 mod media_wire;
 mod menu_wire;
 mod messages;
@@ -79,6 +80,11 @@ pub use limits::{
 };
 #[cfg(target_os = "macos")]
 pub use macos_shm::{MacOsShmMap, MacOsShmSurfaceTransport};
+pub use media_stream_wire::{
+    ArchivedWireAppendRules, ArchivedWireStreamInit, ArchivedWireStreamOrder,
+    ArchivedWireStreamState, ArchivedWireStreamWork, MAX_STREAM_RANGES, NO_APPEND_LIMIT_US,
+    WireAppendRules, WireStreamInit, WireStreamOrder, WireStreamState, WireStreamWork,
+};
 pub use media_wire::{
     ArchivedHostToMedia, ArchivedMediaToHost, ArchivedWireMediaInfo, ArchivedWireMediaPicture,
     ArchivedWireSoundBlock, ArchivedWireSoundStart, HostToMedia, MAX_MEDIA_PICTURE_BYTES,

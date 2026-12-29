@@ -156,12 +156,12 @@ impl<R: Read + Seek> VideoClip<R> {
             .current
             .as_ref()
             .ok_or_else(|| MediaError::InvalidState("no picture on screen yet".to_owned()))?;
-        let (width, height) = fit_within(
+        scaled_picture(
+            &shown.picture,
             (self.info.width, self.info.height),
-            (max_width.max(1), max_height.max(1)),
-        );
-        let (width, height) = unturned((width, height), self.quarter_turns);
-        shown.picture.to_rgba(width, height, self.quarter_turns)
+            (max_width, max_height),
+            self.quarter_turns,
+        )
     }
 
     /// Restart from a key frame when that is the only or the shorter way to `target`.
@@ -264,8 +264,20 @@ impl<R: Read + Seek> VideoClip<R> {
     }
 }
 
+/// Convert `picture`, which takes `size` pixels on screen, to RGBA no larger than `bounds`.
+pub(crate) fn scaled_picture(
+    picture: &YuvPicture,
+    size: (u32, u32),
+    bounds: (u32, u32),
+    quarter_turns: u8,
+) -> Result<RgbaPicture, MediaError> {
+    let fitted = fit_within(size, (bounds.0.max(1), bounds.1.max(1)));
+    let (width, height) = unturned(fitted, quarter_turns);
+    picture.to_rgba(width, height, quarter_turns)
+}
+
 /// Clockwise quarter turns that the MP4 display matrix asks for.
-fn quarter_turns(matrix: &[i32; 9]) -> u8 {
+pub(crate) fn quarter_turns(matrix: &[i32; 9]) -> u8 {
     match (
         matrix[0].signum(),
         matrix[1].signum(),
@@ -287,7 +299,8 @@ fn unturned(size: (u32, u32), quarter_turns: u8) -> (u32, u32) {
     }
 }
 
-fn display_size(track: &Track, quarter_turns: u8) -> Result<(u32, u32), MediaError> {
+/// Size of the pictures of `track` on screen.
+pub(crate) fn display_size(track: &Track, quarter_turns: u8) -> Result<(u32, u32), MediaError> {
     let (coded, shape) = if let Some(video) = track.matroska.as_ref().and_then(|m| m.video.as_ref())
     {
         let coded = (video.pixel_width, video.pixel_height);

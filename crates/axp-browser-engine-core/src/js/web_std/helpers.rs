@@ -6,7 +6,7 @@ use ecmar::{EcmaResult, Handle, HostMethodFn, JsValue, Vm};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{arg_str, define_method, get_prop, set_prop, string_of, type_error};
 use crate::js::indexed_db::install_indexed_db;
-use crate::js::media_mse::install_media_source_api;
+use crate::js::media_source::install_media_source_api;
 use crate::js::media_state::install_media_store;
 use crate::js::realtime::install_realtime_apis;
 
@@ -40,7 +40,7 @@ pub(crate) fn install_web_std_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()
     Ok(())
 }
 
-pub(super) fn register_ctor(
+pub(crate) fn register_ctor(
     vm: &mut Vm,
     window: Handle,
     name: &str,

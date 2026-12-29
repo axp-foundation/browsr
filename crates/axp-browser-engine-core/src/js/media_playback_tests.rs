@@ -29,19 +29,19 @@ const LOG_EVENTS: &str = r#"
         });
 "#;
 
-struct Page {
-    state: Rc<RefCell<DomBridgeState>>,
+pub(crate) struct Page {
+    pub(crate) state: Rc<RefCell<DomBridgeState>>,
     realm: Realm,
     now_ms: f64,
 }
 
-struct Turn {
-    output: MediaTurnOutput,
-    commands: Vec<WireRealtimeCommand>,
+pub(crate) struct Turn {
+    pub(crate) output: MediaTurnOutput,
+    pub(crate) commands: Vec<WireRealtimeCommand>,
 }
 
 impl Page {
-    fn new(body: &str) -> Self {
+    pub(crate) fn new(body: &str) -> Self {
         let dom = parse_html_chunked(&format!("<!doctype html><html><body>{body}</body></html>"));
         let state = Rc::new(RefCell::new(DomBridgeState::new(
             dom,
@@ -62,13 +62,25 @@ impl Page {
         page
     }
 
-    fn eval(&mut self, js: &str) -> String {
+    pub(crate) fn eval(&mut self, js: &str) -> String {
         let value = self.realm.eval(js).unwrap();
         self.realm.drain_microtasks().unwrap();
         self.realm.format_value(value)
     }
 
-    fn turn(&mut self, advance_ms: f64) -> Turn {
+    /// Drop every element that nothing refers to.
+    fn collect_garbage(&mut self) {
+        let _ = self.realm.collect_garbage();
+        crate::js::dom_node_budget::reclaim_dead_detached_dom_nodes(self.realm.vm_mut());
+    }
+
+    /// Run the tasks that wait, without a media turn.
+    pub(crate) fn run_tasks(&mut self) {
+        crate::js::web_apis::drain_timers(self.realm.vm_mut(), Some(0), None).unwrap();
+        self.realm.drain_microtasks().unwrap();
+    }
+
+    pub(crate) fn turn(&mut self, advance_ms: f64) -> Turn {
         self.now_ms += advance_ms;
         self.state
             .borrow_mut()
@@ -79,7 +91,7 @@ impl Page {
         Turn { output, commands }
     }
 
-    fn deliver(&mut self, event: WireRealtimeEvent) {
+    pub(crate) fn deliver(&mut self, event: WireRealtimeEvent) {
         deliver_media_event(self.realm.vm_mut(), event).unwrap();
         self.realm.drain_microtasks().unwrap();
     }
@@ -102,6 +114,8 @@ impl Page {
             picture: WireMediaPicture {
                 start_us,
                 next_us: (start_us < 900_000).then_some(start_us + 100_000),
+                natural_width: 640,
+                natural_height: 360,
                 width: 1,
                 height: 1,
                 rgba: vec![7, 7, 7, 255],
@@ -117,13 +131,13 @@ impl Page {
         });
     }
 
-    fn take_log(&mut self) -> String {
+    pub(crate) fn take_log(&mut self) -> String {
         self.eval("log.splice(0).join(' ')")
     }
 }
 
 impl Turn {
-    fn opens(&self) -> Vec<(u64, WireMediaSource)> {
+    pub(crate) fn opens(&self) -> Vec<(u64, WireMediaSource)> {
         self.commands
             .iter()
             .filter_map(|command| match command {
@@ -135,7 +149,7 @@ impl Turn {
             .collect()
     }
 
-    fn closes(&self) -> Vec<u64> {
+    pub(crate) fn closes(&self) -> Vec<u64> {
         self.commands
             .iter()
             .filter_map(|command| match command {
@@ -481,4 +495,76 @@ fn only_playable_types_are_promised() {
     ] {
         assert_eq!(can_play_mime(mime), answer, "{mime}");
     }
+}
+
+#[test]
+fn frame_callbacks_and_quality_tell_about_each_picture() {
+    let mut page = Page::new(r#"<video id="v" src="a.mp4"></video>"#);
+    page.eval(
+        r#"
+        var frames = [];
+        function next(now, facts) {
+            frames.push(facts.mediaTime + '/' + facts.presentedFrames + '/' + facts.width);
+            v.requestVideoFrameCallback(next);
+        }
+        v.requestVideoFrameCallback(next);
+        v.cancelVideoFrameCallback(v.requestVideoFrameCallback(() => frames.push('cancelled')));
+        "#,
+    );
+    let (id, _) = page.turn(0.0).only_open();
+    page.opened(id, false);
+    page.turn(5.0);
+    page.picture(id, 0);
+    page.turn(5.0);
+    page.eval("v.play();");
+    page.turn(5.0);
+    page.picture(id, 100_000);
+    page.turn(100.0);
+    // The decoder is late: two pictures never reach the screen.
+    page.picture(id, 400_000);
+    page.turn(300.0);
+    assert_eq!(page.eval("frames.join()"), "0/1/640,0.1/2/640,0.4/3/640");
+    let quality = page.eval(
+        "var q = v.getVideoPlaybackQuality(); [q.totalVideoFrames, q.droppedVideoFrames].join()",
+    );
+    assert_eq!(quality, "5,2");
+    assert_eq!(
+        page.eval("typeof new Audio().requestVideoFrameCallback"),
+        "undefined"
+    );
+}
+
+#[test]
+fn a_new_audio_plays_to_its_end_without_a_reference() {
+    let mut page = Page::new("");
+    let facts = page.eval(
+        "var a = new Audio(); [a instanceof HTMLAudioElement, a.preload, a.src === '',
+          Audio.prototype === HTMLAudioElement.prototype].join()",
+    );
+    assert_eq!(facts, "true,auto,true,true");
+    page.eval(
+        r#"
+        a = null;
+        (() => {
+            const sound = new Audio('ping.mp3');
+            sound.addEventListener('ended', e => log.push('end of ' + e.target.src));
+            sound.muted = true;
+            sound.play();
+        })();
+        "#,
+    );
+    page.collect_garbage();
+    let (id, _) = page.turn(0.0).only_open();
+    page.opened(id, true);
+    page.collect_garbage();
+    page.turn(5.0);
+    page.collect_garbage();
+    page.turn(600.0);
+    page.collect_garbage();
+    page.turn(600.0);
+    page.turn(5.0);
+    assert_eq!(page.take_log(), "end of https://example.com/watch/ping.mp3");
+    // Nothing holds the element after its end.
+    page.collect_garbage();
+    assert_eq!(page.turn(5.0).closes(), [id]);
 }

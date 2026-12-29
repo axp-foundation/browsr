@@ -11,6 +11,7 @@ use axp_browser_ipc::{
 use crate::decode::VideoClip;
 use crate::error::MediaError;
 use crate::sound::SoundTrack;
+use crate::stream::StreamMedia;
 
 /// Longest side of a picture sent to the host.
 const MAX_PICTURE_WIDTH: u32 = 1920;
@@ -147,9 +148,10 @@ impl<L: MediaLink> Seek for HostFile<L> {
 /// Answer the host until it closes `link`.
 ///
 /// A file that cannot play is reported to the host and ends the loop without an error.
-pub fn serve_media(link: impl MediaLink + Send + 'static) -> Result<(), IpcError> {
+pub fn serve_media<L: MediaLink + Send + 'static>(link: L) -> Result<(), IpcError> {
     let link = Arc::new(Mutex::new(link));
-    let mut media = None;
+    let mut media: Option<Media<L>> = None;
+    let mut stream: Option<StreamMedia<HostFile<L>>> = None;
     loop {
         let request = match locked(&link).recv() {
             Ok(request) => request,
@@ -163,6 +165,19 @@ pub fn serve_media(link: impl MediaLink + Send + 'static) -> Result<(), IpcError
                     MediaToHost::Opened(info)
                 })
             }
+            HostToMedia::Stream(order) => Ok(MediaToHost::Stream(
+                stream.get_or_insert_with(StreamMedia::new).follow(order),
+            )),
+            HostToMedia::Show {
+                time_us,
+                max_width,
+                max_height,
+            } if stream.is_some() => stream
+                .as_mut()
+                .map_or(Ok(None), |stream| {
+                    stream.show(time_us, picture_bounds(max_width, max_height))
+                })
+                .map(|picture| picture.map_or(MediaToHost::NoPicture, MediaToHost::Picture)),
             HostToMedia::Show {
                 time_us,
                 max_width,
@@ -173,15 +188,22 @@ pub fn serve_media(link: impl MediaLink + Send + 'static) -> Result<(), IpcError
                 .ok_or_else(|| MediaError::InvalidState("no video is open".to_owned()))
                 .and_then(|clip| show(clip, time_us, max_width, max_height))
                 .map(MediaToHost::Picture),
-            HostToMedia::Sound { start, frames } => media
-                .as_mut()
-                .ok_or_else(|| MediaError::InvalidState("no media file is open".to_owned()))
-                .map(|media| match media.sound(start, frames) {
+            HostToMedia::Sound { start, frames } => {
+                let frames = frames.min(MAX_SOUND_BLOCK_FRAMES) as usize;
+                let block = match (&mut stream, &mut media) {
+                    (Some(stream), _) => stream.sound(start, frames),
+                    (None, Some(media)) => media.sound(start, frames),
+                    (None, None) => {
+                        Err(MediaError::InvalidState("no media file is open".to_owned()))
+                    }
+                };
+                Ok(match block {
                     Ok(block) => MediaToHost::Sound(block),
                     Err(err) => MediaToHost::NoSound {
                         message: err.to_string(),
                     },
-                }),
+                })
+            }
             HostToMedia::Bytes { .. } | HostToMedia::ReadFailed => Err(MediaError::InvalidState(
                 "bytes arrived that nothing asked for".to_owned(),
             )),
@@ -250,7 +272,7 @@ impl<L: MediaLink + Send + 'static> Media<L> {
     fn sound(
         &mut self,
         start: Option<WireSoundStart>,
-        frames: u32,
+        frames: usize,
     ) -> Result<WireSoundBlock, MediaError> {
         let track = match &mut self.sound {
             Some(track) => track,
@@ -259,12 +281,19 @@ impl<L: MediaLink + Send + 'static> Media<L> {
         if let Some(start) = start {
             track.start(start.time_us, start.speed_milli, start.keep_pitch)?;
         }
-        let block = track.read(frames.min(MAX_SOUND_BLOCK_FRAMES) as usize)?;
+        let block = track.read(frames)?;
         Ok(WireSoundBlock {
             samples: block.samples,
             ended: block.ended,
         })
     }
+}
+
+fn picture_bounds(max_width: u32, max_height: u32) -> (u32, u32) {
+    (
+        max_width.min(MAX_PICTURE_WIDTH),
+        max_height.min(MAX_PICTURE_HEIGHT),
+    )
 }
 
 fn show<L: MediaLink>(
@@ -274,13 +303,14 @@ fn show<L: MediaLink>(
     max_height: u32,
 ) -> Result<WireMediaPicture, MediaError> {
     let start_us = clip.show(time_us)?;
-    let picture = clip.render(
-        max_width.min(MAX_PICTURE_WIDTH),
-        max_height.min(MAX_PICTURE_HEIGHT),
-    )?;
+    let bounds = picture_bounds(max_width, max_height);
+    let picture = clip.render(bounds.0, bounds.1)?;
+    let info = clip.info();
     Ok(WireMediaPicture {
         start_us,
         next_us: clip.next_change_us(),
+        natural_width: info.width,
+        natural_height: info.height,
         width: picture.width,
         height: picture.height,
         rgba: picture.rgba,

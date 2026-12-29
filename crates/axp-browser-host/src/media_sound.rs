@@ -16,6 +16,8 @@ const REPORT_EVERY: Duration = Duration::from_millis(500);
 /// Pause between two looks at a voice that plays, and at one that is not heard yet.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 const FIRST_LOOK_EVERY: Duration = Duration::from_millis(5);
+/// Pause before another try when a page did not append the next sound yet.
+const RETRY_EVERY: Duration = Duration::from_millis(100);
 
 /// Join `next` with an order that the player did not take yet.
 pub(crate) fn merge_orders(waiting: &mut Option<WireMediaSound>, next: Option<WireMediaSound>) {
@@ -59,6 +61,8 @@ struct Playing {
     /// The first block must come from a new position.
     starts: bool,
     complete: bool,
+    /// The page did not append the next sound. Decoding goes on at this time.
+    retry_at: Option<Instant>,
     reported_at: Option<Instant>,
 }
 
@@ -98,6 +102,7 @@ impl PlayerSound {
             late_since: (!order.clock_waits).then(Instant::now),
             starts: true,
             complete: false,
+            retry_at: None,
             reported_at: None,
         });
     }
@@ -123,7 +128,8 @@ impl PlayerSound {
             self.playing = None;
             return Some(SoundWork::Report { run, time_us: None });
         };
-        if queued < ENOUGH_FRAMES && !playing.complete {
+        let dry = playing.retry_at.is_some_and(|at| Instant::now() < at);
+        if queued < ENOUGH_FRAMES && !playing.complete && !dry {
             return Some(SoundWork::Decode { start: None });
         }
         let due = playing
@@ -154,10 +160,19 @@ impl PlayerSound {
             .voice
             .get_or_insert_with(|| output.voice(playing.volume, playing.late_since));
         voice.push(&block.samples);
+        let is_short = block.samples.len() < BLOCK_FRAMES as usize * 2 && !block.ended;
+        playing.retry_at = is_short.then(|| Instant::now() + RETRY_EVERY);
         playing.before = None;
         if block.ended {
             playing.complete = true;
             voice.complete();
+        }
+    }
+
+    /// The page appended data, so decoding goes on at once.
+    pub(crate) fn more_can_follow(&mut self) {
+        if let Some(playing) = &mut self.playing {
+            playing.retry_at = None;
         }
     }
 
@@ -237,6 +252,29 @@ mod tests {
             reports[1].is_some_and(|us| (1_900_000..2_400_000).contains(&us)),
             "{reports:?}"
         );
+    }
+
+    #[test]
+    fn a_stream_without_data_waits_without_spinning() {
+        let mut sound = PlayerSound::new(Some(output().0));
+        sound.follow(Some(order(1, Some(0))));
+        let start = Some(order(1, Some(0)).start.expect("start"));
+        assert_eq!(sound.next_work(), Some(SoundWork::Decode { start }));
+        let nothing = || {
+            Some(WireSoundBlock {
+                samples: Vec::new(),
+                ended: false,
+            })
+        };
+        sound.decoded(nothing());
+        assert_eq!(sound.next_work(), None);
+        sound.more_can_follow();
+        let again = Some(SoundWork::Decode { start: None });
+        assert_eq!(sound.next_work(), again);
+        sound.decoded(nothing());
+        assert_eq!(sound.next_work(), None);
+        std::thread::sleep(RETRY_EVERY);
+        assert_eq!(sound.next_work(), again);
     }
 
     #[test]

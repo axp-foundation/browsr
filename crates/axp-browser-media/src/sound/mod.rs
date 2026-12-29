@@ -4,7 +4,8 @@ mod codec;
 mod feed;
 mod track;
 
-pub(crate) use codec::first_playable;
+pub(crate) use codec::{SoundCodec, first_playable};
+pub(crate) use feed::{NextSound, Packet};
 pub use track::{SOUND_CHANNELS, SOUND_RATE, SoundBlock, SoundTrack};
 
 #[cfg(test)]

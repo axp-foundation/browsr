@@ -95,6 +95,14 @@ pub(crate) fn core_iface_proto(vm: &mut Vm, name: &str) -> Option<Handle> {
         .filter(|h| matches!(h.kind(), HeapKind::Object | HeapKind::Function))
 }
 
+/// Prototype for event targets whose own interface does not exist here.
+pub(crate) fn event_target_proto(vm: &mut Vm) -> Option<Handle> {
+    crate::js::element::dom_prototypes(vm)
+        .map(|protos| protos.event_target_proto)
+        .or_else(|| core_iface_proto(vm, "EventTarget"))
+        .or_else(|| vm.object_proto())
+}
+
 /// Set `obj`'s internal prototype to `globalThis[iface_name].prototype` when installed.
 pub(crate) fn set_instance_proto(vm: &mut Vm, obj: Handle, iface_name: &str) {
     let Some(proto) = core_iface_proto(vm, iface_name) else {

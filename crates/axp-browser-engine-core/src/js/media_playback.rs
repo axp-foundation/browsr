@@ -1,31 +1,33 @@
 //! Loading and playback of media elements: picks the source, runs players in the host, and
 //! dispatches the media events.
 
-use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use axp_browser_ipc::{WireMediaSource, WireRealtimeCommand, WireRealtimeEvent};
-use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
+use axp_browser_ipc::{WireMediaInfo, WireMediaSource, WireRealtimeCommand, WireRealtimeEvent};
+use ecmar::{EcmaResult, Vm};
 
 use crate::dom::SlabDom;
 use crate::js::autoplay::{AutoplayDecision, check_and_record_autoplay};
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
-use crate::js::ecmar_rt::{
-    get_vm_data, get_vm_data_mut, js_undef, make_dom_exception_obj, make_pending_promise,
-    pin_internal_gc_root, set_vm_data, type_error,
-};
+use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, type_error};
 use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_with_options;
 use crate::js::focus_forms::resolve_url_attr;
 use crate::js::iframe::read_doc_dom;
 use crate::js::iframe_store::ChildFrameDoc;
 use crate::js::media_clock::PlayFlags;
+use crate::js::media_frame_callbacks::{drop_frame_callbacks, run_frame_callbacks};
+use crate::js::media_plays::{keep_alive, release_idle_elements, settle_plays, take_plays};
 use crate::js::media_ranges::is_http_media_url;
+use crate::js::media_source::{
+    attach_element, detach_element, dispatch_source_events, element_failed, has_source_events,
+    is_source_url, receive_stream_state,
+};
 use crate::js::media_state::{
-    HAVE_CURRENT_DATA, HAVE_FUTURE_DATA, HAVE_METADATA, HAVE_NOTHING, MediaElementState, MediaFeed,
-    MediaKey, MediaPlayer, MediaShowRequest, MediaStore, MediaTurnOutput, NETWORK_EMPTY,
-    NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE, VideoBoxUpdate,
+    HAVE_CURRENT_DATA, HAVE_FUTURE_DATA, HAVE_METADATA, MediaElementState, MediaFeed, MediaKey,
+    MediaPlayer, MediaShowRequest, MediaStore, MediaTurnOutput, NETWORK_EMPTY, NETWORK_IDLE,
+    NETWORK_LOADING, NETWORK_NO_SOURCE, VideoBoxUpdate,
 };
 use crate::js::media_types::can_play_mime;
 
@@ -33,8 +35,6 @@ use crate::js::media_types::can_play_mime;
 const MAX_INLINE_FILE_BYTES: usize = 12 * 1024 * 1024;
 /// Paused players that keep their decoder. Others open again on `play()` or a seek.
 const MAX_IDLE_PLAYERS: usize = 6;
-/// Most `play()` promises that wait for one element.
-const MAX_WAITING_PLAYS: usize = 64;
 
 /// Player number, unique among all documents of this process.
 static NEXT_PLAYER_ID: AtomicU64 = AtomicU64::new(1);
@@ -46,7 +46,7 @@ const ERR_SRC_NOT_SUPPORTED: u32 = 4;
 /// What the document says about a media element.
 #[derive(Debug, Clone)]
 pub(crate) struct MediaFacts {
-    key: MediaKey,
+    pub(super) key: MediaKey,
     is_video: bool,
     connected: bool,
     /// Raw `src` attribute.
@@ -201,6 +201,8 @@ impl MediaStore {
 
 /// Drop the present file of an element and select a source again.
 pub(crate) fn load_element(vm: &mut Vm, facts: &MediaFacts) -> EcmaResult<()> {
+    keep_alive(vm, facts.key)?;
+    detach_element(vm, facts.key)?;
     let store = store_mut(vm)?;
     store.state_of(facts);
     store.close_player(facts.key);
@@ -251,24 +253,103 @@ fn select_source(vm: &mut Vm, facts: &MediaFacts) -> EcmaResult<()> {
             Err(("NotSupportedError", "The element has no supported source.")),
         );
     };
-    let is_object = store.object_urls.contains_key(&url);
     let st = store.state_of(facts);
     st.tried_sources += 1;
     st.current_src.clone_from(&url);
     st.queue("loadstart");
-    if is_object {
-        st.feed = MediaFeed::Object;
-        st.ready_state = HAVE_METADATA;
-        st.network_state = NETWORK_IDLE;
-        return Ok(());
+    if is_source_url(vm, &url) {
+        return open_stream(vm, facts, &source, &url);
     }
     if url.is_empty() {
         let message = "the src attribute is empty or not a valid address";
         return fail_source(vm, facts, &source, ERR_SRC_NOT_SUPPORTED, message);
     }
+    let st = store_mut(vm)?.state_of(facts);
     st.feed = MediaFeed::File;
     st.network_state = NETWORK_IDLE;
     open_if_wanted(vm, facts)
+}
+
+/// Start a player that waits for the data of a `MediaSource`.
+fn open_stream(
+    vm: &mut Vm,
+    facts: &MediaFacts,
+    source: &ElementHandle,
+    url: &str,
+) -> EcmaResult<()> {
+    let player_id = NEXT_PLAYER_ID.fetch_add(1, Ordering::Relaxed);
+    if !attach_element(vm, url, facts.key, player_id)? {
+        let message = "another element plays the MediaSource already";
+        return fail_source(vm, facts, source, ERR_SRC_NOT_SUPPORTED, message);
+    }
+    let store = store_mut(vm)?;
+    let st = store.state_of(facts);
+    st.feed = MediaFeed::Stream;
+    st.network_state = NETWORK_LOADING;
+    st.player = Some(MediaPlayer {
+        id: player_id,
+        ..MediaPlayer::default()
+    });
+    store.commands.push_back(WireRealtimeCommand::MediaOpen {
+        player_id,
+        source: WireMediaSource::Stream,
+    });
+    Ok(())
+}
+
+/// The stream of the element at `key` ended with an error.
+pub(crate) fn fail_element(vm: &mut Vm, key: MediaKey, code: u32, message: &str) -> EcmaResult<()> {
+    let Ok(facts) = facts_of(vm, &key.handle()) else {
+        return Ok(());
+    };
+    let known = store_mut(vm)?.state_of(&facts).metadata_loaded;
+    let code = if known { code } else { ERR_SRC_NOT_SUPPORTED };
+    fail_current(vm, &facts, code, message)
+}
+
+/// The stream of the element at `key` has track data for `info`.
+pub(crate) fn element_has_metadata(
+    vm: &mut Vm,
+    key: MediaKey,
+    info: WireMediaInfo,
+) -> EcmaResult<()> {
+    let Ok(facts) = facts_of(vm, &key.handle()) else {
+        return Ok(());
+    };
+    let st = store_mut(vm)?.state_of(&facts);
+    let Some(player) = &mut st.player else {
+        return Ok(());
+    };
+    let had_pictures = player.pictures;
+    player.pictures = facts.is_video && info.width > 0;
+    // A later size belongs to pictures that are not on screen yet.
+    let size = player.info.filter(|_| had_pictures);
+    player.info = Some(WireMediaInfo {
+        width: size.map_or(info.width, |size| size.width),
+        height: size.map_or(info.height, |size| size.height),
+        ..info
+    });
+    st.has_audio = info.has_audio;
+    if st.metadata_loaded {
+        return Ok(());
+    }
+    take_metadata(vm, &facts, info)
+}
+
+/// Take the size of the media, and tell the page that it is known.
+fn take_metadata(vm: &mut Vm, facts: &MediaFacts, info: WireMediaInfo) -> EcmaResult<()> {
+    let st = store_mut(vm)?.state_of(facts);
+    st.metadata_loaded = true;
+    st.ready_state = HAVE_METADATA;
+    if facts.is_video {
+        (st.video_width, st.video_height) = (info.width, info.height);
+        st.queue("resize");
+    }
+    st.queue("loadedmetadata");
+    if facts.is_video && info.width > 0 {
+        set_natural_size(vm, facts.key, (info.width, info.height))?;
+    }
+    Ok(())
 }
 
 /// Start a player when the element has a file, no player, and a reason to load.
@@ -359,6 +440,8 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
     let player_id = match &event {
         WireRealtimeEvent::MediaOpened { player_id, .. }
         | WireRealtimeEvent::MediaPicture { player_id, .. }
+        | WireRealtimeEvent::MediaNoPicture { player_id }
+        | WireRealtimeEvent::MediaStream { player_id, .. }
         | WireRealtimeEvent::MediaSound { player_id, .. }
         | WireRealtimeEvent::MediaFailed { player_id, .. } => *player_id,
         _ => return Ok(()),
@@ -381,20 +464,11 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
             st.has_audio = info.has_audio;
             st.duration = info.duration_us as f64 / 1e6;
             st.current_time = st.current_time.min(st.duration);
-            if !st.metadata_loaded {
-                st.metadata_loaded = true;
-                st.ready_state = HAVE_METADATA;
-                st.queue("durationchange");
-                if facts.is_video {
-                    (st.video_width, st.video_height) = (info.width, info.height);
-                    st.queue("resize");
-                }
-                st.queue("loadedmetadata");
+            if st.metadata_loaded {
+                return Ok(());
             }
-            if facts.is_video && info.width > 0 {
-                set_natural_size(vm, key, (info.width, info.height))?;
-            }
-            Ok(())
+            st.queue("durationchange");
+            take_metadata(vm, &facts, info)
         }
         WireRealtimeEvent::MediaPicture { picture, .. } => {
             if st.receive(picture) {
@@ -402,6 +476,11 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
             }
             Ok(())
         }
+        WireRealtimeEvent::MediaNoPicture { .. } => {
+            st.receive_nothing();
+            Ok(())
+        }
+        WireRealtimeEvent::MediaStream { state, .. } => receive_stream_state(vm, key, state),
         WireRealtimeEvent::MediaSound { run, time_us, .. } => {
             if let Some(player) = &mut st.player {
                 player.sound.hear(run, time_us);
@@ -413,6 +492,8 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
         } => {
             // The host already ended this player.
             st.player = None;
+            element_failed(vm, key)?;
+            let st = store_mut(vm)?.state_of(&facts);
             let code = match (st.metadata_loaded, network) {
                 (false, _) => ERR_SRC_NOT_SUPPORTED,
                 (true, true) => ERR_NETWORK,
@@ -449,7 +530,11 @@ pub(crate) fn run_media_turn(vm: &mut Vm) -> EcmaResult<()> {
     let store = store_mut(vm)?;
     store.next_due_ms = due;
     park_idle_players(store);
-    dispatch_queued_events(vm)
+    dispatch_queued_events(vm)?;
+    dispatch_source_events(vm)?;
+    run_frame_callbacks(vm, now_ms)?;
+    release_idle_elements(vm);
+    Ok(())
 }
 
 /// Set the videos of the page that nobody sees now, by slot.
@@ -465,7 +550,11 @@ pub(crate) fn next_media_due_ms(vm: &Vm) -> Option<u64> {
     let has_work = !store.commands.is_empty()
         || !store.failed_sources.is_empty()
         || store.elements.values().any(|st| !st.events.is_empty());
-    if has_work { Some(0) } else { store.next_due_ms }
+    if has_work || has_source_events(vm) {
+        Some(0)
+    } else {
+        store.next_due_ms
+    }
 }
 
 /// Take what the turn produced, with at most `max_commands` commands for the host.
@@ -501,7 +590,9 @@ fn drop_dead_elements(vm: &mut Vm, all: &[MediaFacts]) -> EcmaResult<()> {
         store.elements.remove(key);
     }
     for key in dead {
+        detach_element(vm, key)?;
         let _ = take_plays(vm, key);
+        drop_frame_callbacks(vm, key);
     }
     Ok(())
 }
@@ -603,7 +694,18 @@ fn step_element(vm: &mut Vm, facts: &MediaFacts, now_ms: f64) -> EcmaResult<Opti
             natural: (info.width, info.height),
         });
     }
-    if let Some(picture) = step.show.filter(|_| facts.is_video) {
+    let shown = step.show.filter(|_| facts.is_video);
+    let size = shown.as_ref().map(|p| (p.natural_width, p.natural_height));
+    let resized = size
+        .filter(|size| st.feed == MediaFeed::Stream && *size != (st.video_width, st.video_height));
+    if let Some((width, height)) = resized {
+        (st.video_width, st.video_height) = (width, height);
+        if let Some(info) = st.player.as_mut().and_then(|player| player.info.as_mut()) {
+            (info.width, info.height) = (width, height);
+        }
+        st.queue("resize");
+    }
+    if let Some(picture) = shown {
         store.output.boxes.push(VideoBoxUpdate {
             doc_id,
             slot,
@@ -611,6 +713,9 @@ fn step_element(vm: &mut Vm, facts: &MediaFacts, now_ms: f64) -> EcmaResult<Opti
         });
     }
     let due_ms = step.due_ms;
+    if let Some(size) = resized {
+        set_natural_size(vm, facts.key, size)?;
+    }
     if step.resumes {
         settle_plays(vm, facts.key, Ok(()))?;
     }
@@ -623,6 +728,7 @@ fn park_idle_players(store: &mut MediaStore) {
         .iter()
         .filter(|(_, st)| {
             st.paused
+                && st.feed == MediaFeed::File
                 && !st.seeking
                 && st.ready_state >= HAVE_CURRENT_DATA
                 && st.player.as_ref().is_some_and(|player| {
@@ -684,82 +790,4 @@ pub(crate) fn pause_element(vm: &mut Vm, facts: &MediaFacts) -> EcmaResult<()> {
             "The play() request was interrupted by pause().",
         )),
     )
-}
-
-#[derive(Clone, Copy)]
-struct WaitingPlaysRoot(Handle);
-
-/// `(resolve, reject)` of the `play()` promises that wait for data.
-#[derive(Default)]
-struct WaitingPlays {
-    by_element: HashMap<MediaKey, Vec<(JsValue, JsValue)>>,
-}
-
-impl HostData for WaitingPlays {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        for (resolve, reject) in self.by_element.values().flatten() {
-            visitor(*resolve);
-            visitor(*reject);
-        }
-    }
-}
-
-/// Return a promise that settles when the element plays or gives up.
-pub(crate) fn wait_for_play(vm: &mut Vm, facts: &MediaFacts) -> EcmaResult<JsValue> {
-    let root = match get_vm_data::<WaitingPlaysRoot>(vm).copied() {
-        Some(root) => root.0,
-        None => {
-            let holder = vm.heap.alloc_object(None)?;
-            vm.set_host_data(holder, Box::new(WaitingPlays::default()))?;
-            pin_internal_gc_root(vm, holder);
-            set_vm_data(vm, WaitingPlaysRoot(holder));
-            holder
-        }
-    };
-    let (promise, resolve, reject) = make_pending_promise(vm)?;
-    if let Some(plays) = vm.host_data_mut::<WaitingPlays>(root) {
-        let waiting = plays.by_element.entry(facts.key).or_default();
-        if waiting.len() < MAX_WAITING_PLAYS {
-            waiting.push((resolve, reject));
-        }
-    }
-    Ok(JsValue::from_handle(promise))
-}
-
-fn take_plays(vm: &mut Vm, key: MediaKey) -> Vec<(JsValue, JsValue)> {
-    get_vm_data::<WaitingPlaysRoot>(vm)
-        .copied()
-        .and_then(|root| vm.host_data_mut::<WaitingPlays>(root.0))
-        .and_then(|plays| plays.by_element.remove(&key))
-        .unwrap_or_default()
-}
-
-/// Resolve the waiting `play()` promises, or reject them with an error name and message.
-fn settle_plays(vm: &mut Vm, key: MediaKey, result: Result<(), (&str, &str)>) -> EcmaResult<()> {
-    for (resolve, reject) in take_plays(vm, key) {
-        match result {
-            Ok(()) => vm.call_value(resolve, js_undef(), &[js_undef()])?,
-            Err((name, message)) => {
-                let error = make_dom_exception_obj(vm, name, message)?;
-                vm.call_value(reject, js_undef(), &[error])?
-            }
-        };
-    }
-    Ok(())
-}
-
-/// `true` when the element has data to play from its present position.
-pub(crate) fn can_play_now(st: &MediaElementState) -> bool {
-    st.feed == MediaFeed::Object || st.ready_state >= HAVE_FUTURE_DATA
-}
-
-/// `true` when the element has a source that failed.
-pub(crate) fn has_no_usable_source(st: &MediaElementState) -> bool {
-    st.ready_state == HAVE_NOTHING && (st.network_state == NETWORK_NO_SOURCE || st.error.is_some())
 }

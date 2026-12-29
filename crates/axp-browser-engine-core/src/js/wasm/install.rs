@@ -12,6 +12,7 @@ use wasmtime::{
     StoreContextMut, StoreLimits, StoreLimitsBuilder, Val, ValType,
 };
 
+use crate::js::buffer_source::buffer_source_bytes;
 use crate::js::ecmar_rt::{
     alloc_object, alloc_object_with_proto, arg, define_accessor, define_method,
     define_stateless_method, dom_exception, get_this_data, js_null, js_num, js_undef,
@@ -404,50 +405,6 @@ pub(super) fn with_store_ctx<R: Send + 'static>(
     with_runtime_store_ctx(&rt, f)
 }
 
-pub(super) fn extract_wasm_bytes(vm: &Vm, val: JsValue) -> EcmaResult<Vec<u8>> {
-    let handle = val
-        .as_handle()
-        .ok_or_else(|| type_error("expected BufferSource"))?;
-    if let Some(bytes) = vm.heap.buffer_bytes(handle) {
-        return Ok(bytes.to_vec());
-    }
-    match vm.heap.cell(handle) {
-        Some(ecmar::heap::CellRef::TypedArray(ta)) => {
-            let byte_off = ta.byte_offset;
-            let byte_len = ta
-                .length
-                .checked_mul(ta.kind.byte_width())
-                .ok_or_else(|| range_error("TypedArray bounds overflow"))?;
-            let data = vm
-                .heap
-                .buffer_bytes(ta.buffer)
-                .ok_or_else(|| type_error("ArrayBuffer is detached"))?;
-            let end = byte_off
-                .checked_add(byte_len)
-                .ok_or_else(|| range_error("TypedArray bounds overflow"))?;
-            let slice = data
-                .get(byte_off..end)
-                .ok_or_else(|| range_error("TypedArray out of bounds"))?;
-            Ok(slice.to_vec())
-        }
-        Some(ecmar::heap::CellRef::DataView(dv)) => {
-            let data = vm
-                .heap
-                .buffer_bytes(dv.buffer)
-                .ok_or_else(|| type_error("ArrayBuffer is detached"))?;
-            let end = dv
-                .byte_offset
-                .checked_add(dv.byte_length)
-                .ok_or_else(|| range_error("DataView bounds overflow"))?;
-            let slice = data
-                .get(dv.byte_offset..end)
-                .ok_or_else(|| range_error("DataView out of bounds"))?;
-            Ok(slice.to_vec())
-        }
-        _ => Err(type_error("expected BufferSource")),
-    }
-}
-
 pub(super) fn opt_u32_prop(vm: &mut Vm, obj: Handle, key: &str) -> EcmaResult<Option<u32>> {
     let v = vm.get_property(JsValue::from_handle(obj), key)?;
     if v.is_nullish() {
@@ -578,7 +535,7 @@ fn wasm_module_custom_sections(
 
 fn wasm_module_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let _ = ensure_wasm_ready(vm)?;
-    let bytes = extract_wasm_bytes(vm, arg(args, 0))?;
+    let bytes = buffer_source_bytes(vm, arg(args, 0))?;
     let data = compile_module_from_bytes(vm, &bytes)?;
     Ok(JsValue::from_handle(build_module_object(vm, data)?))
 }
@@ -587,7 +544,7 @@ fn wasm_compile(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     if !wasm_allowed(vm) {
         return reject_wasm_disabled(vm);
     }
-    let res = extract_wasm_bytes(vm, arg(args, 0)).and_then(|b| compile_module_from_bytes(vm, &b));
+    let res = buffer_source_bytes(vm, arg(args, 0)).and_then(|b| compile_module_from_bytes(vm, &b));
     match res {
         Ok(data) => {
             let mod_obj = build_module_object(vm, data)?;
@@ -619,7 +576,7 @@ fn wasm_instantiate(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
             }
         };
     }
-    let res = extract_wasm_bytes(vm, src).and_then(|bytes| {
+    let res = buffer_source_bytes(vm, src).and_then(|bytes| {
         let data = compile_module_from_bytes(vm, &bytes)?;
         let inst_obj = instantiate_module(vm, &data.module, &data.func_export_indices, imports)?;
         let mod_obj = build_module_object(vm, data)?;

@@ -2,21 +2,63 @@
 
 use std::io::{Read, Seek};
 
-use containr::Packet;
 use voxr::{AudioPacketDecoder, AudioReader, AudioReaderOptions};
 
 use super::codec::{SoundCodec, first_playable};
 use crate::decode::{Demuxer, Timeline, unreadable};
 use crate::error::MediaError;
+use crate::stream::StreamFeed;
 
 /// Decoded interleaved samples.
-pub(super) struct Piece {
+pub(crate) struct Piece {
     /// Time of the first frame on the page's timeline. Can be negative.
-    pub(super) at_us: i64,
-    pub(super) rate: u32,
-    pub(super) channels: u16,
-    pub(super) layout: Option<u64>,
-    pub(super) samples: Vec<f32>,
+    pub(crate) at_us: i64,
+    pub(crate) rate: u32,
+    pub(crate) channels: u16,
+    pub(crate) layout: Option<u64>,
+    pub(crate) samples: Vec<f32>,
+}
+
+/// What comes next.
+pub(crate) enum NextSound {
+    Piece(Piece),
+    /// The page did not append the next sound yet.
+    Missing,
+    Over,
+}
+
+/// One encoded packet of a track.
+pub(crate) struct Packet<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at_us: i64,
+    /// Time after which the track has padding only.
+    pub(crate) end_us: i64,
+    /// Padding at the end of the packet.
+    pub(crate) padding_us: i64,
+}
+
+impl Packet<'_> {
+    /// Decode the packet without its padding. `None` when nothing is left, or when it is broken.
+    /// The gap plays as silence then.
+    pub(crate) fn decode(&self, decoder: &mut AudioPacketDecoder) -> Option<Piece> {
+        let sound = decoder.decode_packet(self.bytes, 0).ok()?;
+        let mut samples = sound.samples;
+        let keep = sound
+            .frames
+            .saturating_sub(frames_in(self.padding_us, sound.sample_rate))
+            .min(frames_in(
+                self.end_us.saturating_sub(self.at_us),
+                sound.sample_rate,
+            ));
+        samples.truncate(keep.saturating_mul(usize::from(sound.channels)));
+        (!samples.is_empty()).then_some(Piece {
+            at_us: self.at_us,
+            rate: sound.sample_rate,
+            channels: sound.channels,
+            layout: sound.layout,
+            samples,
+        })
+    }
 }
 
 /// Source of decoded sound.
@@ -25,6 +67,8 @@ pub(super) enum Feed<R> {
     Track(Box<TrackFeed<R>>),
     /// A sound file: MP3, WAV, Ogg, FLAC, AAC, AIFF, or CAF.
     File(Box<AudioReader<'static>>),
+    /// Sound that a page appends.
+    Stream(StreamFeed),
 }
 
 impl<R: Read + Seek + Send + Sync + Clone + 'static> Feed<R> {
@@ -65,26 +109,32 @@ impl<R: Read + Seek> Feed<R> {
                 file.seek(u64::try_from(frame).unwrap_or(u64::MAX))
                     .map_err(unreadable)
             }
+            Self::Stream(stream) => {
+                stream.seek(i64::try_from(time_us).unwrap_or(i64::MAX));
+                Ok(())
+            }
         }
     }
 
-    /// Decode the next piece. `None` at the end.
-    pub(super) fn next(&mut self) -> Result<Option<Piece>, MediaError> {
-        match self {
-            Self::Track(track) => track.next(),
+    /// Decode the next piece.
+    pub(super) fn next(&mut self) -> Result<NextSound, MediaError> {
+        let piece = match self {
+            Self::Stream(stream) => return stream.next(),
+            Self::Track(track) => track.next()?,
             Self::File(file) => {
                 let at_us = i64::try_from(us_of(file.position(), file.sample_rate()));
                 let mut samples = Vec::new();
                 let frames = file.read(&mut samples).map_err(unreadable)?;
-                Ok((frames > 0).then(|| Piece {
+                (frames > 0).then(|| Piece {
                     at_us: at_us.unwrap_or(i64::MAX),
                     rate: file.sample_rate(),
                     channels: file.channels(),
                     layout: file.layout(),
                     samples,
-                }))
+                })
             }
-        }
+        };
+        Ok(piece.map_or(NextSound::Over, NextSound::Piece))
     }
 }
 
@@ -96,7 +146,7 @@ fn us_of(frames: u64, rate: u32) -> u64 {
 /// The sound track of an MP4 or Matroska file.
 pub(super) struct TrackFeed<R> {
     demuxer: Demuxer<R>,
-    packets: Vec<Packet>,
+    packets: Vec<containr::Packet>,
     timeline: Timeline,
     codec: SoundCodec,
     decoder: AudioPacketDecoder,
@@ -140,7 +190,7 @@ impl<R: Read + Seek> TrackFeed<R> {
         })
     }
 
-    fn time_of(&self, packet: &Packet) -> i64 {
+    fn time_of(&self, packet: &containr::Packet) -> i64 {
         self.timeline
             .us(packet.pts)
             .saturating_sub(self.codec.priming_us)
@@ -163,30 +213,16 @@ impl<R: Read + Seek> TrackFeed<R> {
             }
             self.next += 1;
             self.demuxer.read(&packet, &mut self.bytes)?;
-            // A broken packet leaves a gap, which plays as silence.
-            let Ok(sound) = self.decoder.decode_packet(&self.bytes, 0) else {
-                continue;
-            };
-            let mut samples = sound.samples;
-            let mut keep = sound.frames;
-            if let Some(padding) = packet.discard_padding.filter(|ns| *ns > 0) {
-                keep = keep.saturating_sub(frames_in(padding / 1000, sound.sample_rate));
-            }
-            keep = keep.min(frames_in(
-                self.end_us.saturating_sub(at_us),
-                sound.sample_rate,
-            ));
-            samples.truncate(keep * usize::from(sound.channels));
-            if samples.is_empty() {
-                continue;
-            }
-            return Ok(Some(Piece {
+            let piece = Packet {
+                bytes: &self.bytes,
                 at_us,
-                rate: sound.sample_rate,
-                channels: sound.channels,
-                layout: sound.layout,
-                samples,
-            }));
+                end_us: self.end_us,
+                padding_us: packet.discard_padding.unwrap_or(0) / 1000,
+            }
+            .decode(&mut self.decoder);
+            if piece.is_some() {
+                return Ok(piece);
+            }
         }
         Ok(None)
     }

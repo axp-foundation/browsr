@@ -9,6 +9,7 @@ use rkyv::util::AlignedVec;
 use crate::aligned::AlignedBytes;
 use crate::error::IpcError;
 use crate::frame::MessageTag;
+use crate::media_stream_wire::{WireStreamOrder, WireStreamState};
 use crate::pixels::{CarriesPixels as _, attach_pixels};
 use crate::transport::FramedTransport;
 
@@ -83,6 +84,8 @@ pub enum HostToMedia {
         /// Largest useful picture height in pixels.
         max_height: u32,
     },
+    /// Change a stream that the page appends. The first order starts the stream.
+    Stream(WireStreamOrder),
     /// Decode the next sound.
     Sound {
         /// Jump to this position first. `None` goes on after the last block.
@@ -109,6 +112,10 @@ pub enum MediaToHost {
     Opened(WireMediaInfo),
     /// Answer to [`HostToMedia::Show`].
     Picture(WireMediaPicture),
+    /// Answer to [`HostToMedia::Show`] when the page did not append that part of its stream yet.
+    NoPicture,
+    /// Answer to [`HostToMedia::Stream`].
+    Stream(WireStreamState),
     /// Answer to [`HostToMedia::Sound`].
     Sound(WireSoundBlock),
     /// Answer to [`HostToMedia::Sound`] when the sound of the file cannot play. Its pictures can.
@@ -149,6 +156,10 @@ pub struct WireMediaPicture {
     pub start_us: u64,
     /// Time at which the next picture appears. `None` for the last one.
     pub next_us: Option<u64>,
+    /// Width of the video on screen in pixels, before scaling.
+    pub natural_width: u32,
+    /// Height of the video on screen in pixels, before scaling.
+    pub natural_height: u32,
     /// Width of `rgba` in pixels.
     pub width: u32,
     /// Height of `rgba` in pixels.
@@ -218,6 +229,11 @@ impl MediaToHost {
             Self::Sound(block) if !block.is_consistent() => Err(IpcError::Codec(format!(
                 "sound block with {} samples",
                 block.samples.len()
+            ))),
+            Self::Stream(state) if !state.is_consistent() => Err(IpcError::Codec(format!(
+                "stream buffer {} with {} ranges out of order",
+                state.buffer,
+                state.ranges.len()
             ))),
             _ => Ok(message),
         }
@@ -293,6 +309,8 @@ mod tests {
         MediaToHost::Picture(WireMediaPicture {
             start_us: 40_000,
             next_us: Some(80_000),
+            natural_width: width,
+            natural_height: height,
             width,
             height,
             rgba: vec![7; len],

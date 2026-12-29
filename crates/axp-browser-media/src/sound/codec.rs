@@ -7,12 +7,12 @@ use crate::error::MediaError;
 
 /// Setup of a decoder, with the timing rules of its codec.
 #[derive(Debug, Clone)]
-pub(super) struct SoundCodec {
-    pub(super) config: AudioPacketConfig,
+pub(crate) struct SoundCodec {
+    pub(crate) config: AudioPacketConfig,
     /// Sound before a position that the decoder needs to get that position right.
-    pub(super) preroll_us: i64,
+    pub(crate) preroll_us: i64,
     /// Time stamps of the track run ahead of its sound by this much.
-    pub(super) priming_us: i64,
+    pub(crate) priming_us: i64,
 }
 
 /// Preroll of lossy codecs. Opus asks for 80 ms. MP3 packets use data of the nine before them.
@@ -30,7 +30,7 @@ pub(crate) fn first_playable(tracks: &[Track]) -> Option<&Track> {
 
 impl SoundCodec {
     /// Name the codec of `track`, or refuse a codec without a decoder.
-    pub(super) fn of_track(track: &Track) -> Result<Self, MediaError> {
+    pub(crate) fn of_track(track: &Track) -> Result<Self, MediaError> {
         if track.matroska.is_some() {
             Self::of_matroska(track)
         } else {
@@ -57,6 +57,16 @@ impl SoundCodec {
             preroll_us: if lossless { 0 } else { LOSSY_PREROLL_US },
             priming_us: 0,
         }
+    }
+
+    /// Setup for a stream without a container.
+    pub(crate) fn bare(
+        codec: AudioPacketCodec,
+        rate: u32,
+        channels: u64,
+        extradata: Vec<u8>,
+    ) -> Result<Self, MediaError> {
+        Self::new(codec, rate, channels, extradata).checked("bare frames")
     }
 
     fn of_mp4(track: &Track) -> Result<Self, MediaError> {

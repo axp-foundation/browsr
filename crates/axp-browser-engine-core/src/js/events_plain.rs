@@ -2,23 +2,27 @@
 
 use std::any::Any;
 
-use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
+use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, PropertyAttributes, Vm};
 
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
-use crate::js::ecmar_rt::{arg, js_bool, js_null, js_undef, range_error, type_error};
+use crate::js::ecmar_rt::{
+    arg, define_readonly_prop, get_prop, install_host_data_object, js_bool, js_null, js_undef,
+    range_error, type_error,
+};
 use crate::js::event_ctors::{
-    EVENT_PHASE_NONE, EventPathEntry, build_dispatched_event_object, clear_event_composed_path,
-    event_flags, finalize_in_place_event, has_event_state, prepare_in_place_event,
-    set_event_composed_path, set_event_cursor, set_event_dispatching,
+    EVENT_PHASE_NONE, EventPathEntry, build_dispatched_event_object, build_event_object,
+    clear_event_composed_path, event_flags, finalize_in_place_event, has_event_state,
+    prepare_in_place_event, set_event_composed_path, set_event_cursor, set_event_dispatching,
     set_event_in_passive_listener, sync_source_event,
 };
 use crate::js::events::{
     EVENT_PHASE_AT_TARGET, enter_dispatch, exit_dispatch, invoke_event_listener_in_realm,
-    is_valid_listener, parse_dispatch_event_args, parse_listener_options,
+    is_callable, is_valid_listener, parse_dispatch_event_args, parse_listener_options,
     parse_listener_options_full,
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::uncaught::call_listener;
 use crate::js::web_apis::{arg_str_cow, string_args};
 
 #[derive(Default)]
@@ -42,6 +46,69 @@ impl HostData for PlainEventTargetListeners {
     }
 }
 
+/// Hidden property of an object with a state of its own. It names the object with its listeners.
+const COMPANION: &str = "__axp_listeners";
+
+/// Object that holds the listeners of `target`.
+fn listener_holder(vm: &Vm, target: Handle) -> Option<Handle> {
+    if vm.host_data::<PlainEventTargetListeners>(target).is_some() {
+        return Some(target);
+    }
+    let (holder, _) = vm
+        .heap
+        .get_property_descriptor(target, COMPANION, &vm.shapes)?;
+    holder.as_handle()
+}
+
+fn listeners_of(vm: &Vm, target: Handle) -> Option<&PlainEventTargetListeners> {
+    vm.host_data(listener_holder(vm, target)?)
+}
+
+fn listeners_of_mut(vm: &mut Vm, target: Handle) -> Option<&mut PlainEventTargetListeners> {
+    let holder = listener_holder(vm, target)?;
+    vm.host_data_mut(holder)
+}
+
+/// Give `target` a place for listeners without touching the state that it has.
+fn create_listeners(vm: &mut Vm, target: Handle) -> EcmaResult<()> {
+    let has_state = vm.heap.obj(target).is_some_and(|obj| obj.has_host_data());
+    if !has_state {
+        return vm.set_host_data(target, Box::new(PlainEventTargetListeners::default()));
+    }
+    let holder = install_host_data_object(vm, None, PlainEventTargetListeners::default())?;
+    let hidden = PropertyAttributes::new(false, false, false);
+    vm.define_property(target, COMPANION, JsValue::from_handle(holder), hidden)
+}
+
+/// Dispatch a new event `event_type` on `target`: first to `on<event_type>`, then to the
+/// listeners. `extra` adds properties to the event.
+pub(crate) fn fire_plain_event(
+    vm: &mut Vm,
+    target: Handle,
+    doc_id: Option<u32>,
+    event_type: &str,
+    extra: &[(&str, JsValue)],
+) -> EcmaResult<()> {
+    let receiver = JsValue::from_handle(target);
+    let mark = save_gc_roots(vm);
+    push_gc_root(vm, receiver);
+    let fired = (|| {
+        let event = build_event_object(vm, event_type, false, false, None, receiver)?;
+        let value = JsValue::from_handle(event);
+        push_gc_root(vm, value);
+        for (name, extra) in extra {
+            define_readonly_prop(vm, event, name, *extra)?;
+        }
+        let handler = get_prop(vm, target, &format!("on{event_type}"))?;
+        if is_callable(handler) {
+            call_listener(vm, doc_id, handler, receiver, &[value])?;
+        }
+        dispatch_plain_listeners(vm, target, event_type, event)
+    })();
+    restore_gc_roots(vm, mark);
+    fired
+}
+
 fn plain_target_handle(this: JsValue) -> Option<Handle> {
     this.as_handle().filter(|h| h.kind() == HeapKind::Object)
 }
@@ -53,7 +120,7 @@ enum PlainListenerSnapshot {
 }
 
 fn snapshot_plain_listeners(vm: &Vm, target: Handle, event_type: &str) -> PlainListenerSnapshot {
-    let Some(data) = vm.host_data::<PlainEventTargetListeners>(target) else {
+    let Some(data) = listeners_of(vm, target) else {
         return PlainListenerSnapshot::Empty;
     };
     let mut out = PlainListenerSnapshot::Empty;
@@ -103,14 +170,11 @@ pub(crate) fn plain_add_event_listener(
     let event_type = event_type.into_owned();
     let (capture, once, passive_opt) = parse_listener_options_full(vm, arg(args, 2));
     let passive = passive_opt.unwrap_or(false);
-    if vm
-        .host_data_mut::<PlainEventTargetListeners>(target)
-        .is_none()
-    {
-        vm.set_host_data(target, Box::new(PlainEventTargetListeners::default()))?;
+    if listeners_of_mut(vm, target).is_none() {
+        create_listeners(vm, target)?;
     }
     let doc_id = active_doc_id(vm);
-    let Some(data) = vm.host_data_mut::<PlainEventTargetListeners>(target) else {
+    let Some(data) = listeners_of_mut(vm, target) else {
         return Err(type_error("invalid EventTarget listener store"));
     };
     if data.entries.len() >= max_per_el {
@@ -138,15 +202,14 @@ pub(crate) fn plain_remove_event_listener(
     let (capture, _) = parse_listener_options(vm, arg(args, 2));
     let pos = {
         let event_type = arg_str_cow(vm, args, 0);
-        vm.host_data::<PlainEventTargetListeners>(target)
-            .and_then(|data| {
-                data.entries.iter().position(|(t, c, _, _, _, cb)| {
-                    t == event_type.as_ref() && *c == capture && *cb == callback
-                })
+        listeners_of(vm, target).and_then(|data| {
+            data.entries.iter().position(|(t, c, _, _, _, cb)| {
+                t == event_type.as_ref() && *c == capture && *cb == callback
             })
+        })
     };
     if let Some(pos) = pos
-        && let Some(data) = vm.host_data_mut::<PlainEventTargetListeners>(target)
+        && let Some(data) = listeners_of_mut(vm, target)
         && pos < data.entries.len()
     {
         data.entries.remove(pos);
@@ -168,7 +231,7 @@ fn invoke_plain_entry(
     }
     let (capture, once, passive, doc_id, callback) = entry;
     if once
-        && let Some(data) = vm.host_data_mut::<PlainEventTargetListeners>(target)
+        && let Some(data) = listeners_of_mut(vm, target)
         && let Some(pos) = data.entries.iter().position(|(t, c, o, _, _, cb)| {
             *t == event_type && *c == capture && *o && *cb == callback
         })
@@ -189,12 +252,11 @@ fn invoke_plain_entry(
 }
 
 pub(crate) fn has_plain_listeners(vm: &Vm, target: Handle, event_type: &str) -> bool {
-    vm.host_data::<PlainEventTargetListeners>(target)
-        .is_some_and(|data| {
-            data.entries
-                .iter()
-                .any(|(t, _, _, _, _, _)| t == event_type)
-        })
+    listeners_of(vm, target).is_some_and(|data| {
+        data.entries
+            .iter()
+            .any(|(t, _, _, _, _, _)| t == event_type)
+    })
 }
 
 pub(crate) fn dispatch_plain_listeners(

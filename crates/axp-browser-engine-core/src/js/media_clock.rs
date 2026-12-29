@@ -42,7 +42,9 @@ impl MediaElementState {
         let has_data = match self.feed {
             MediaFeed::None => false,
             MediaFeed::Object => true,
-            MediaFeed::File => self.player.as_ref().is_some_and(|p| p.info.is_some()),
+            MediaFeed::File | MediaFeed::Stream => {
+                self.player.as_ref().is_some_and(|p| p.info.is_some())
+            }
         };
         has_data
             && !self.paused
@@ -57,9 +59,10 @@ impl MediaElementState {
             .last_step_ms
             .map_or(0.0, |last| (now_ms - last).max(0.0));
         self.last_step_ms = Some(now_ms);
-        let arrives = self.needs_no_picture();
-        let resumes = arrives && self.data_arrived();
-        if arrives {
+        let is_stream = self.feed == MediaFeed::Stream;
+        let arrives = !is_stream && self.needs_no_picture();
+        let resumes = (arrives && self.data_arrived()) || (is_stream && self.follow_stream());
+        if arrives || resumes {
             elapsed_ms = 0.0;
         }
         // The order goes first, because the clock waits for the sound that it starts.
@@ -131,6 +134,14 @@ impl MediaElementState {
                 self.queue("waiting");
             }
         }
+        let data_end = self.stream_end_s().filter(|end| next > *end);
+        if let Some(end) = data_end {
+            next = end.max(self.current_time);
+            self.ready_state = HAVE_CURRENT_DATA;
+            if !std::mem::replace(&mut self.stalled, true) {
+                self.queue("waiting");
+            }
+        }
         if !self.duration.is_finite() || self.duration <= 0.0 || next < self.duration {
             self.current_time = next;
             return;
@@ -174,18 +185,22 @@ impl MediaElementState {
         }
         self.ended = false;
         self.queue("seeking");
-        if self.feed != MediaFeed::File {
+        if !matches!(self.feed, MediaFeed::File | MediaFeed::Stream) {
             self.queue("timeupdate");
             self.queue("seeked");
             return;
         }
         self.seeking = true;
         self.wants_data = true;
+        if self.feed == MediaFeed::Stream {
+            self.wait_for_stream();
+        }
         if let Some(player) = &mut self.player {
             player.skip_answer = player.asked_us.is_some();
             player.ready = None;
             player.shown_until = None;
             player.next_round = false;
+            player.starved = false;
             player.sound.jump();
         }
     }
@@ -200,7 +215,8 @@ impl MediaElementState {
             return false;
         }
         player.ready = Some(picture);
-        self.data_arrived()
+        // The next step also looks at the data after the picture of a stream.
+        self.feed != MediaFeed::Stream && self.data_arrived()
     }
 
     /// The position has its data. Return `true` when playback can go on from now.
@@ -237,15 +253,34 @@ impl MediaElementState {
         let picture = player
             .ready
             .take_if(|picture| is_first || picture.start_us <= now_us)?;
+        let seen = !std::mem::take(&mut player.unseen);
+        if seen
+            && let Some(Some(expected_us)) = player.shown_until
+            && let Some(next_us) = picture.next_us
+        {
+            let missed_us = picture.start_us.saturating_sub(expected_us);
+            let length_us = next_us.saturating_sub(picture.start_us).max(1);
+            let missed = u32::try_from(missed_us / length_us).unwrap_or(u32::MAX);
+            self.frames.dropped = self.frames.dropped.saturating_add(missed);
+        }
         player.shown_until = Some(picture.next_us);
+        self.frames.shown = self.frames.shown.saturating_add(1);
+        self.frames.news = Some((
+            picture.start_us,
+            picture.natural_width,
+            picture.natural_height,
+        ));
         Some(picture)
     }
 
     fn next_request(&mut self, flags: PlayFlags) -> Option<u64> {
         let now_us = self.current_us();
         let playing = !self.paused;
+        let is_stream = self.feed == MediaFeed::Stream;
+        let goes_on = is_stream && !self.stream.ended;
         let player = self.player.as_mut()?;
-        if player.info.is_none()
+        if player.starved
+            || player.info.is_none()
             || !player.pictures
             || player.ready.is_some()
             || player.asked_us.is_some()
@@ -254,18 +289,25 @@ impl MediaElementState {
         }
         // The first picture after a load or a seek decides about `readyState` and events.
         if flags.out_of_view && player.shown_until.is_some() {
+            player.unseen = true;
             return None;
         }
         let target = match player.shown_until {
             None => now_us,
             // A late decoder skips the pictures that are over already.
             Some(Some(next_us)) => next_us.max(now_us),
+            // The page appended more after the end.
+            Some(None) if goes_on => now_us,
             Some(None) if flags.looped && playing => {
                 player.next_round = true;
                 0
             }
             Some(None) => return None,
         };
+        if is_stream && self.stream.range_at(target).is_none() {
+            player.next_round = false;
+            return None;
+        }
         player.asked_us = Some(target);
         Some(target)
     }
@@ -278,6 +320,9 @@ impl MediaElementState {
         let mut due = (TIMEUPDATE_MS - (now_ms - self.last_timeupdate_ms)).max(0.0);
         if self.duration.is_finite() {
             due = due.min(until(self.duration));
+        }
+        if let Some(end) = self.stream_end_s() {
+            due = due.min(until(end));
         }
         if let Some(player) = &self.player
             && !player.next_round
@@ -325,6 +370,8 @@ mod tests {
         WireMediaPicture {
             start_us: index * PICTURE_US,
             next_us: (index + 1 < count).then(|| (index + 1) * PICTURE_US),
+            natural_width: 1,
+            natural_height: 1,
             width: 1,
             height: 1,
             rgba: vec![0; 4],

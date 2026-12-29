@@ -14,6 +14,8 @@ mod ctors;
 mod ext;
 #[path = "idb_string_list.rs"]
 mod idb_string_list;
+#[path = "indexed_db_tx.rs"]
+mod tx;
 
 use ctors::{
     build_request_with_proto, build_versionchange_tx, dispatch_idb_event, idb_databases,
@@ -240,6 +242,13 @@ fn schedule_request_resolution_with_version(
     let cb = vm.alloc_host_method(Box::new(fire_next_idb_callback))?;
     crate::js::web_apis::push_zero_delay_task(vm, cb, None)?;
     Ok(())
+}
+
+/// `true` while a request waits for its result event.
+fn has_waiting_results(vm: &Vm) -> bool {
+    get_vm_data::<IdbQueueRoot>(vm)
+        .and_then(|root| vm.host_data::<IdbCallbackQueue>(root.0))
+        .is_some_and(|queue| !queue.entries.is_empty())
 }
 
 fn fire_next_idb_callback(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -499,8 +508,8 @@ fn db_transaction(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
         set_prop(vm, tx_obj, name, js_null())?;
     }
     define_method(vm, tx_obj, "objectStore", Box::new(tx_object_store))?;
-    define_method(vm, tx_obj, "abort", Box::new(ext::tx_abort))?;
-    ext::schedule_tx_complete(vm, tx_obj)?;
+    define_method(vm, tx_obj, "abort", Box::new(tx::tx_abort))?;
+    tx::schedule_tx_complete(vm, tx_obj)?;
     Ok(JsValue::from_handle(tx_obj))
 }
 

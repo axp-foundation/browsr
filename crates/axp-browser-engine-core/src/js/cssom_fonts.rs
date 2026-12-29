@@ -5,11 +5,13 @@ use std::any::Any;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::font_face::{FontFaceLoadState, FontFaceRegistry, FontFaceRule, FontFaceSrc};
+use crate::js::buffer_source::buffer_source_bytes;
 use crate::js::ecmar_rt::{
     alloc_array, arg, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
     get_this_data, get_this_data_mut, install_host_data_object, js_bool, js_num, js_str,
     make_resolved_promise, set_prop, type_error,
 };
+use crate::js::idl_core_ctors::event_target_proto;
 
 #[derive(Default)]
 struct FontSetState {
@@ -52,7 +54,8 @@ pub(super) fn install_font_apis(vm: &mut Vm, window: Handle, doc: Handle) -> Ecm
     set_prop(vm, window, "FontFace", ctor_val)?;
     vm.set_global("FontFace", ctor_val);
 
-    let set_obj = install_host_data_object(vm, vm.object_proto(), FontSetState::default())?;
+    let proto = event_target_proto(vm);
+    let set_obj = install_host_data_object(vm, proto, FontSetState::default())?;
     crate::js::ecmar_rt::define_to_string_tag(vm, set_obj, "FontFaceSet")?;
     define_accessor(vm, set_obj, "size", Some(Box::new(fonts_get_size)), None)?;
     define_accessor(
@@ -69,20 +72,6 @@ pub(super) fn install_font_apis(vm: &mut Vm, window: Handle, doc: Handle) -> Ecm
     define_method(vm, set_obj, "delete", Box::new(fonts_delete))?;
     define_readonly_prop(vm, doc, "fonts", JsValue::from_handle(set_obj))?;
     Ok(())
-}
-
-fn extract_buffer_source_bytes(vm: &Vm, val: JsValue) -> Option<Vec<u8>> {
-    let handle = val.as_handle()?;
-    match vm.heap.cell(handle)? {
-        ecmar::heap::CellRef::ArrayBuffer(ab) => Some(ab.data.clone()),
-        ecmar::heap::CellRef::TypedArray(ta) => {
-            let bytes = vm.heap.buffer_bytes(ta.buffer)?;
-            let len = ta.length.checked_mul(ta.kind.byte_width())?;
-            let end = ta.byte_offset.checked_add(len)?;
-            bytes.get(ta.byte_offset..end).map(<[u8]>::to_vec)
-        }
-        _ => None,
-    }
 }
 
 fn extract_font_url(raw: &str) -> String {
@@ -119,32 +108,31 @@ fn font_face_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<J
         return Err(type_error("FontFace requires a font family name"));
     }
     let source_arg = arg(args, 1);
-    let (sources, load_state, bytes) =
-        if let Some(raw_bytes) = extract_buffer_source_bytes(vm, source_arg) {
-            match crate::font_decode::decode_web_font(&raw_bytes) {
-                Ok(sfnt) => (Vec::new(), FontFaceLoadState::Loaded, Some(sfnt)),
-                Err(_) => (Vec::new(), FontFaceLoadState::Error, None),
+    let (sources, load_state, bytes) = if let Ok(raw_bytes) = buffer_source_bytes(vm, source_arg) {
+        match crate::font_decode::decode_web_font(&raw_bytes) {
+            Ok(sfnt) => (Vec::new(), FontFaceLoadState::Loaded, Some(sfnt)),
+            Err(_) => (Vec::new(), FontFaceLoadState::Error, None),
+        }
+    } else {
+        let raw_source = arg_str(vm, args, 1);
+        let url = extract_font_url(&raw_source);
+        let src_list = if url.is_empty() {
+            Vec::new()
+        } else {
+            vec![FontFaceSrc::Url {
+                url: url.clone(),
+                format: None,
+            }]
+        };
+        if let Some(res) = decode_inline_data_font(&url) {
+            match res {
+                Ok(sfnt) => (src_list, FontFaceLoadState::Loaded, Some(sfnt)),
+                Err(()) => (src_list, FontFaceLoadState::Error, None),
             }
         } else {
-            let raw_source = arg_str(vm, args, 1);
-            let url = extract_font_url(&raw_source);
-            let src_list = if url.is_empty() {
-                Vec::new()
-            } else {
-                vec![FontFaceSrc::Url {
-                    url: url.clone(),
-                    format: None,
-                }]
-            };
-            if let Some(res) = decode_inline_data_font(&url) {
-                match res {
-                    Ok(sfnt) => (src_list, FontFaceLoadState::Loaded, Some(sfnt)),
-                    Err(()) => (src_list, FontFaceLoadState::Error, None),
-                }
-            } else {
-                (src_list, FontFaceLoadState::Unloaded, None)
-            }
-        };
+            (src_list, FontFaceLoadState::Unloaded, None)
+        }
+    };
     let (weight_min, weight_max) = read_weight_descriptor(vm, arg(args, 2))?.unwrap_or((400, 400));
     let font_id = bytes.as_ref().map(|_| crate::fonts::FontId::next());
     let rule = FontFaceRule {

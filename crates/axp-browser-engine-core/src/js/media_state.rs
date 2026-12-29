@@ -1,14 +1,11 @@
 //! State of `<video>` and `<audio>` elements, and the media types this browser plays.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::rc::Rc;
 
 use axp_browser_ipc::{WireMediaInfo, WireMediaPicture, WireRealtimeCommand};
 use ecmar::Vm;
 
 use crate::js::element::ElementHandle;
-use crate::js::media_mse::{MediaSourceState, MseAppendedChunk};
 use crate::js::media_sound::PlayerSound;
 
 pub(crate) const NETWORK_EMPTY: u32 = 0;
@@ -55,8 +52,20 @@ pub(crate) enum MediaFeed {
     None,
     /// A file that a player decodes.
     File,
-    /// A `MediaSource`, or an object in `srcObject`. Neither shows pictures.
+    /// A `MediaSource` that the page fills.
+    Stream,
+    /// An object in `srcObject`. It shows no pictures.
     Object,
+}
+
+/// Data that the `MediaSource` of an element has.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct StreamView {
+    /// Parts of the timeline with data for all tracks, in microseconds.
+    pub(crate) ranges: Vec<(u64, u64)>,
+    /// No more data follows.
+    pub(crate) ended: bool,
+    pub(crate) live_seekable: Option<(f64, f64)>,
 }
 
 /// Decoder of one element in the host.
@@ -76,7 +85,23 @@ pub(crate) struct MediaPlayer {
     pub(crate) next_round: bool,
     /// The element shows pictures of the file. Without them the clock needs only the file.
     pub(crate) pictures: bool,
+    /// The stream had no picture for the last request. New data clears this.
+    pub(crate) starved: bool,
+    /// The stream had data for a position at least once.
+    pub(crate) had_data: bool,
+    /// Playback went on without pictures because nobody saw the box.
+    pub(crate) unseen: bool,
     pub(crate) sound: PlayerSound,
+}
+
+/// Pictures of one file that went to the screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ShownFrames {
+    pub(crate) shown: u32,
+    /// Pictures that a late decoder skipped.
+    pub(crate) dropped: u32,
+    /// Picture that the frame callbacks do not know yet: start in microseconds, width, height.
+    pub(crate) news: Option<(u64, u32, u32)>,
 }
 
 /// Per-element state for `<video>` and `<audio>` nodes.
@@ -116,6 +141,8 @@ pub(crate) struct MediaElementState {
     /// `MediaError` code and message.
     pub(crate) error: Option<(u32, String)>,
     pub(crate) player: Option<MediaPlayer>,
+    pub(crate) stream: StreamView,
+    pub(crate) frames: ShownFrames,
     /// Page time of the last clock step in milliseconds.
     pub(crate) last_step_ms: Option<f64>,
     pub(crate) last_timeupdate_ms: f64,
@@ -153,6 +180,8 @@ impl Default for MediaElementState {
             metadata_loaded: false,
             error: None,
             player: None,
+            stream: StreamView::default(),
+            frames: ShownFrames::default(),
             last_step_ms: None,
             last_timeupdate_ms: 0.0,
             events: VecDeque::new(),
@@ -213,39 +242,10 @@ pub(crate) struct MediaStore {
     pub(crate) failed_sources: Vec<ElementHandle>,
     /// Milliseconds until a playing element needs a turn.
     pub(crate) next_due_ms: Option<u64>,
-    pub(crate) object_urls: HashMap<String, Rc<RefCell<MediaSourceState>>>,
     pub(crate) next_url_id: u64,
-    pub(crate) mse_chunks: Vec<MseAppendedChunk>,
-    pub(crate) mse_chunk_bytes: usize,
 }
 
 /// Insert a fresh [`MediaStore`] into `vm`.
 pub(crate) fn install_media_store(vm: &mut Vm) {
     crate::js::ecmar_rt::init_vm_data(vm, MediaStore::default());
-}
-
-/// `true` for types that a `SourceBuffer` accepts.
-#[must_use]
-pub(crate) fn is_known_media_mime(mime: &str) -> bool {
-    let base = mime
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "video/mp4"
-            | "video/webm"
-            | "video/ogg"
-            | "audio/mp4"
-            | "audio/mpeg"
-            | "audio/webm"
-            | "audio/ogg"
-            | "audio/wav"
-            | "audio/x-wav"
-            | "audio/aac"
-            | "audio/flac"
-            | "audio/opus"
-    )
 }

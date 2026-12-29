@@ -1,6 +1,7 @@
 //! Bounded `rkyv` + `bytecheck` wire types for WebSocket realtime messaging and
 //! IndexedDB persistence across the host/renderer IPC boundary.
 
+use crate::media_stream_wire::{WireStreamOrder, WireStreamState};
 use crate::media_wire::{WireMediaInfo, WireMediaPicture, WireSoundStart};
 
 /// Maximum number of outbound WebSocket/realtime commands emitted in a single `TickFrameResult`.
@@ -71,6 +72,18 @@ pub enum WireRealtimeEvent {
         /// Picture on screen at the requested time.
         picture: WireMediaPicture,
     },
+    /// The page did not append the picture that it asked for yet.
+    MediaNoPicture {
+        /// Player identifier.
+        player_id: u64,
+    },
+    /// Answer to [`WireRealtimeCommand::MediaStream`].
+    MediaStream {
+        /// Player identifier.
+        player_id: u64,
+        /// State of the buffer after the order.
+        state: WireStreamState,
+    },
     /// Where the sound of a player is.
     MediaSound {
         /// Player identifier.
@@ -102,6 +115,8 @@ pub enum WireMediaSource {
     Url(String),
     /// Whole file, for `blob:` and `data:` addresses.
     Bytes(Vec<u8>),
+    /// Data that the page appends with [`WireRealtimeCommand::MediaStream`].
+    Stream,
 }
 
 /// How the sound of a media player plays.
@@ -165,6 +180,13 @@ pub enum WireRealtimeCommand {
         player_id: u64,
         /// File to play.
         source: WireMediaSource,
+    },
+    /// Change the stream of a player that plays [`WireMediaSource::Stream`].
+    MediaStream {
+        /// Player identifier.
+        player_id: u64,
+        /// What to do with which buffer.
+        order: WireStreamOrder,
     },
     /// Decode the picture on screen at `time_us`.
     MediaShow {

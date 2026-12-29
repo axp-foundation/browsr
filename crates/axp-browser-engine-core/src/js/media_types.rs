@@ -41,6 +41,23 @@ pub(crate) fn can_play_mime(mime: &str) -> &'static str {
     }
 }
 
+/// `true` when a `SourceBuffer` takes data of type `mime`.
+#[must_use]
+pub(crate) fn can_append_mime(mime: &str) -> bool {
+    let base = mime.split(';').next().unwrap_or("").trim();
+    let known = ["video/mp4", "audio/mp4", "video/webm", "audio/webm"]
+        .iter()
+        .any(|known| base.eq_ignore_ascii_case(known));
+    (known || is_bare_sound(mime)) && !can_play_mime(mime).is_empty()
+}
+
+/// `true` for streams of bare sound frames, which have no time stamps.
+#[must_use]
+pub(crate) fn is_bare_sound(mime: &str) -> bool {
+    let base = mime.split(';').next().unwrap_or("").trim();
+    base.eq_ignore_ascii_case("audio/mpeg") || base.eq_ignore_ascii_case("audio/aac")
+}
+
 /// `true` when `codec` is one of `allowed` with a profile that decodes.
 fn codec_plays(codec: &str, allowed: &[&str]) -> bool {
     let mut fields = codec.split('.');

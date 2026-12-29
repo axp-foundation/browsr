@@ -5,8 +5,9 @@ use std::io::{Read, Seek};
 use voxr::resample::{StreamResampler, downmix_to_stereo};
 use voxr::stretch::TempoStream;
 
-use super::feed::{Feed, Piece};
+use super::feed::{Feed, NextSound, Piece};
 use crate::error::MediaError;
+use crate::stream::{SharedStream, StreamFeed};
 
 /// Sample rate of all sound blocks in Hz.
 pub const SOUND_RATE: u32 = 48_000;
@@ -66,7 +67,18 @@ impl<R: Read + Seek + Send + Sync + Clone + 'static> SoundTrack<R> {
     /// Open the first sound track that has a decoder.
     pub fn open(reader: R) -> Result<Self, MediaError> {
         let (feed, duration_us) = Feed::open(reader)?;
-        Ok(Self {
+        Ok(Self::new(feed, duration_us))
+    }
+}
+
+impl<R: Read + Seek> SoundTrack<R> {
+    /// The sound that a page appends to `stream`.
+    pub(crate) fn of_stream(stream: SharedStream) -> Self {
+        Self::new(Feed::Stream(StreamFeed::new(stream)), 0)
+    }
+
+    fn new(feed: Feed<R>, duration_us: u64) -> Self {
+        Self {
             feed,
             duration_us,
             from_us: 0,
@@ -76,11 +88,9 @@ impl<R: Read + Seek + Send + Sync + Clone + 'static> SoundTrack<R> {
             waiting: None,
             ready: Vec::new(),
             ended: false,
-        })
+        }
     }
-}
 
-impl<R: Read + Seek> SoundTrack<R> {
     /// Length of the sound in microseconds.
     #[must_use]
     pub fn duration_us(&self) -> u64 {
@@ -109,15 +119,17 @@ impl<R: Read + Seek> SoundTrack<R> {
         self.feed.seek(from_us)
     }
 
-    /// Give the next `frames` frames. Only the last block has fewer.
+    /// Give the next `frames` frames. The last block has fewer, and so has one that waits for the
+    /// page to append more.
     pub fn read(&mut self, frames: usize) -> Result<SoundBlock, MediaError> {
         while self.ready.len() < frames * STEREO && !self.ended {
             if self.play_waiting()? {
                 continue;
             }
             match self.feed.next()? {
-                Some(piece) => self.take(piece)?,
-                None => {
+                NextSound::Piece(piece) => self.take(piece)?,
+                NextSound::Missing => break,
+                NextSound::Over => {
                     self.ended = true;
                     self.finish_line()?;
                 }

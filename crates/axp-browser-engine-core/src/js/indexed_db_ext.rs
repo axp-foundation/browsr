@@ -11,18 +11,17 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use super::{
     DatabaseState, IndexedDbStore, MAX_DATABASES, MAX_RECORDS_PER_STORE, MAX_STORES_PER_DB,
-    MAX_TOTAL_IDB_BYTES, ObjectStoreState, build_request_object, dispatch_idb_event, entry_bytes,
-    parse_value, require_db, require_store, resolve_put_key, schedule_request_resolution,
-    stringify_value, subtract_total_bytes,
+    MAX_TOTAL_IDB_BYTES, ObjectStoreState, build_request_object, entry_bytes, parse_value,
+    require_db, require_store, resolve_put_key, schedule_request_resolution, stringify_value,
+    subtract_total_bytes,
 };
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_array, arg, arg_bool, arg_str, define_accessor, define_ctor_meta, define_method,
-    define_readonly_prop, define_to_string_tag, dom_exception, get_prop, get_this_data,
-    get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_null, js_num, js_str,
-    js_undef, range_error, set_prop, type_error,
+    define_readonly_prop, define_to_string_tag, dom_exception, get_this_data, get_vm_data,
+    get_vm_data_mut, install_host_data_object, js_bool, js_null, js_num, js_str, js_undef,
+    range_error, set_prop, type_error,
 };
-use crate::js::iframe_lifecycle::active_doc_id;
 
 const MAX_PENDING_IDB_OPS_QUEUE: usize = 2_048;
 
@@ -743,33 +742,6 @@ fn index_count(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
     let req = build_request_object(vm)?;
     schedule_request_resolution(vm, req, js_num(count as f64), js_null(), false, false)?;
     Ok(JsValue::from_handle(req))
-}
-
-/// Implementation of `IDBTransaction.abort()`.
-pub(super) fn tx_abort(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let this_h = this
-        .as_handle()
-        .ok_or_else(|| type_error("invalid IDBTransaction receiver"))?;
-    set_prop(vm, this_h, "__aborted", js_bool(true))?;
-    let doc_id = active_doc_id(vm);
-    let _ = dispatch_idb_event(vm, doc_id, this_h, "onabort", "abort", None);
-    Ok(js_undef())
-}
-
-/// Schedule an `oncomplete` (or skipped if aborted) event on `tx_obj` as a macrotask.
-pub(super) fn schedule_tx_complete(vm: &mut Vm, tx_obj: Handle) -> EcmaResult<()> {
-    let doc_id = active_doc_id(vm);
-    let cb = vm.alloc_host_method(Box::new(move |vm: &mut Vm, _this, _args| {
-        let aborted = get_prop(vm, tx_obj, "__aborted")
-            .ok()
-            .is_some_and(|v| v.as_bool() == Some(true));
-        if !aborted {
-            let _ = dispatch_idb_event(vm, doc_id, tx_obj, "oncomplete", "complete", None);
-        }
-        Ok(js_undef())
-    }))?;
-    crate::js::web_apis::push_zero_delay_task(vm, cb, None)?;
-    Ok(())
 }
 
 #[cfg(test)]

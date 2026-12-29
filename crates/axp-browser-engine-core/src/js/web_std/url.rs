@@ -13,7 +13,7 @@ use crate::js::ecmar_rt::{
     define_symbol_iterator, get_prop, get_this_data, install_host_data_object, js_bool, js_null,
     js_num, js_str, js_undef, range_error, type_error,
 };
-use crate::js::media_mse::{url_create_object_url, url_revoke_object_url};
+use crate::js::media_source::{url_create_object_url, url_revoke_object_url};
 
 use super::helpers::{
     MAX_COLLECTION_ENTRIES, collect_pairs_from_object, is_callable, max_str_bytes, read_str_arg,

@@ -16,6 +16,7 @@ mod playback;
 mod process;
 mod range_stream;
 mod sound;
+mod stream;
 mod video;
 mod video_frame;
 

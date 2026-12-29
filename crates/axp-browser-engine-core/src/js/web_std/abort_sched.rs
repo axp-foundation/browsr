@@ -14,6 +14,7 @@ use crate::js::ecmar_rt::{
     type_error,
 };
 use crate::js::gc_roots::{push_gc_root, push_gc_roots, restore_gc_roots, save_gc_roots};
+use crate::js::idl_core_ctors::core_iface_proto;
 use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::observer::drain_mutation_observers;
 use crate::js::uncaught::{call_in_realm, call_listener};
@@ -390,7 +391,8 @@ fn default_abort_reason(vm: &mut Vm) -> EcmaResult<JsValue> {
 }
 
 fn build_abort_signal_object(vm: &mut Vm, id: u64) -> EcmaResult<Handle> {
-    let obj = install_host_data_object(vm, vm.object_proto(), AbortHandle { id })?;
+    let proto = core_iface_proto(vm, "AbortSignal").or_else(|| vm.object_proto());
+    let obj = install_host_data_object(vm, proto, AbortHandle { id })?;
     define_accessor(vm, obj, "aborted", Some(Box::new(signal_get_aborted)), None)?;
     define_accessor(vm, obj, "reason", Some(Box::new(signal_get_reason)), None)?;
     define_accessor(
@@ -420,7 +422,8 @@ fn build_abort_signal_object(vm: &mut Vm, id: u64) -> EcmaResult<Handle> {
 fn abort_controller_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let id = alloc_abort_entry(vm, false, js_undef())?;
     let signal = build_abort_signal_object(vm, id)?;
-    let ctrl = install_host_data_object(vm, vm.object_proto(), AbortHandle { id })?;
+    let proto = core_iface_proto(vm, "AbortController").or_else(|| vm.object_proto());
+    let ctrl = install_host_data_object(vm, proto, AbortHandle { id })?;
     define_readonly_prop(vm, ctrl, "signal", JsValue::from_handle(signal))?;
     define_method(vm, ctrl, "abort", Box::new(controller_abort))?;
     Ok(JsValue::from_handle(ctrl))

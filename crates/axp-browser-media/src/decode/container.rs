@@ -102,6 +102,16 @@ impl Timeline {
         }
     }
 
+    /// A timeline that counts microseconds.
+    pub(crate) fn microseconds() -> Self {
+        Self {
+            num: 1,
+            den: 1_000_000,
+            start: 0,
+            delay_us: 0,
+        }
+    }
+
     /// Time at which the edit list of `track` ends the track.
     pub(crate) fn end_us(self, track: &Track) -> Option<i64> {
         let edits = &track.edit_list;

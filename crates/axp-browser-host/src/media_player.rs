@@ -1,7 +1,8 @@
 //! Media players of open pages: one locked-down process per playing file.
 //!
 //! A page asks for pictures with media commands. The host starts a process for each player,
-//! loads the bytes that the process asks for, and sends the pictures to the page's renderer. It plays the sound itself.
+//! loads the bytes that the process asks for, and sends the pictures to the page's renderer.
+//! It plays the sound itself. A page can also append the bytes of a stream.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use axp_browser_ipc::{
     FramedTransport, HostToMedia, MediaToHost, WireMediaInfo, WireMediaPicture, WireMediaSound,
     WireMediaSource, WireRealtimeCommand, WireRealtimeEvent, WireSoundBlock, WireSoundStart,
+    WireStreamOrder, WireStreamState,
 };
 use tokio::sync::{Semaphore, mpsc, watch};
 
@@ -26,6 +28,9 @@ const MAX_PLAYERS_PER_TAB: usize = 16;
 const MAX_TRACKED_PLAYERS_PER_TAB: usize = 64;
 /// Pictures a page can ask for before the player takes the first one.
 const MAX_QUEUED_SHOWS: usize = 8;
+/// Stream orders of one player that wait. A page waits for each answer before it appends more,
+/// so only a broken renderer reaches the limit.
+const MAX_QUEUED_STREAM_ORDERS: usize = 256;
 /// Longest time that a media process has for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 /// Time between checks that the page of an idle player still exists.
@@ -95,6 +100,7 @@ struct Show {
 
 struct Player {
     shows: mpsc::Sender<Show>,
+    stream: mpsc::Sender<WireStreamOrder>,
     sound: watch::Sender<Option<WireMediaSound>>,
     task: tokio::task::AbortHandle,
 }
@@ -156,9 +162,11 @@ impl TabPlayers {
                 let key = page.key(player_id);
                 self.players.remove(&key);
                 let (shows, queue) = mpsc::channel(MAX_QUEUED_SHOWS);
+                let (stream, pieces) = mpsc::channel(MAX_QUEUED_STREAM_ORDERS);
                 let (sound, orders) = watch::channel(None);
                 let orders = Orders {
                     shows: queue,
+                    stream: pieces,
                     sound: orders,
                     output: output.cloned(),
                 };
@@ -170,7 +178,13 @@ impl TabPlayers {
                     wake: Arc::clone(wake),
                 };
                 let task = tokio::spawn(run_player(sink, slots, source, orders)).abort_handle();
-                self.players.insert(key, Player { shows, sound, task });
+                let player = Player {
+                    shows,
+                    stream,
+                    sound,
+                    task,
+                };
+                self.players.insert(key, player);
             }
             WireRealtimeCommand::MediaShow {
                 player_id,
@@ -185,6 +199,27 @@ impl TabPlayers {
                         max_width,
                         max_height,
                     });
+                }
+            }
+            WireRealtimeCommand::MediaStream { player_id, order } => {
+                let key = page.key(player_id);
+                let full = self.players.get(&key).is_some_and(|player| {
+                    matches!(
+                        player.stream.try_send(order),
+                        Err(mpsc::error::TrySendError::Full(_))
+                    )
+                });
+                if full {
+                    // A stream with a hole must not play on as if nothing was lost.
+                    self.players.remove(&key);
+                    let sink = Sink {
+                        page: page.clone(),
+                        player_id,
+                        wake: Arc::clone(wake),
+                    };
+                    let message =
+                        format!("more than {MAX_QUEUED_STREAM_ORDERS} changes of the stream wait");
+                    tokio::spawn(async move { sink.fail(false, message).await });
                 }
             }
             WireRealtimeCommand::MediaSound { player_id, sound } => {
@@ -211,6 +246,7 @@ pub(crate) fn is_media_command(command: &WireRealtimeCommand) -> bool {
         command,
         WireRealtimeCommand::MediaOpen { .. }
             | WireRealtimeCommand::MediaShow { .. }
+            | WireRealtimeCommand::MediaStream { .. }
             | WireRealtimeCommand::MediaSound { .. }
             | WireRealtimeCommand::MediaClose { .. }
     )
@@ -233,6 +269,15 @@ impl Sink {
         Ok(())
     }
 
+    async fn fail(&self, network: bool, message: String) {
+        let failed = WireRealtimeEvent::MediaFailed {
+            player_id: self.player_id,
+            network,
+            message,
+        };
+        let _ = self.send(failed).await;
+    }
+
     async fn page_exists(&self) -> bool {
         self.page
             .adapter
@@ -244,6 +289,8 @@ impl Sink {
 /// What the page asks of a player.
 struct Orders {
     shows: mpsc::Receiver<Show>,
+    /// Changes of a stream that the page appends.
+    stream: mpsc::Receiver<WireStreamOrder>,
     /// The present wish for sound.
     sound: watch::Receiver<Option<WireMediaSound>>,
     output: Option<SoundOutput>,
@@ -276,25 +323,27 @@ async fn run_player(
         Err(Ended::Network(message)) => (true, message),
         Err(Ended::Decode(message)) => (false, message),
     };
-    let _ = sink
-        .send(WireRealtimeEvent::MediaFailed {
-            player_id: sink.player_id,
-            network,
-            message,
-        })
-        .await;
+    sink.fail(network, message).await;
 }
 
-async fn play(sink: &Sink, source: WireMediaSource, orders: &mut Orders) -> Result<(), Ended> {
-    let file = match (source, &sink.page.network) {
-        (WireMediaSource::Bytes(bytes), _) => MediaFile::from_bytes(bytes),
-        (WireMediaSource::Url(url), Some(network)) => MediaFile::open(network.clone(), url)
-            .await
-            .map_err(Ended::Network)?,
+/// Open the file of a player. `None` for a stream, which the page appends.
+async fn open_file(page: &MediaPage, source: WireMediaSource) -> Result<Option<MediaFile>, Ended> {
+    Ok(match (source, &page.network) {
+        (WireMediaSource::Bytes(bytes), _) => Some(MediaFile::from_bytes(bytes)),
+        (WireMediaSource::Stream, _) => None,
+        (WireMediaSource::Url(url), Some(network)) => Some(
+            MediaFile::open(network.clone(), url)
+                .await
+                .map_err(Ended::Network)?,
+        ),
         (WireMediaSource::Url(_), None) => {
             return Err(Ended::Network("the page has no network access".to_owned()));
         }
-    };
+    })
+}
+
+async fn play(sink: &Sink, source: WireMediaSource, orders: &mut Orders) -> Result<(), Ended> {
+    let file = open_file(&sink.page, source).await?;
     let child = sink
         .page
         .child
@@ -308,10 +357,12 @@ async fn play(sink: &Sink, source: WireMediaSource, orders: &mut Orders) -> Resu
         file,
         _handle: handle,
     };
-    let info = process.open().await?;
     let player_id = sink.player_id;
-    sink.send(WireRealtimeEvent::MediaOpened { player_id, info })
-        .await?;
+    // The page learns the facts of a stream from the answers to its orders.
+    if let Some(info) = process.open().await? {
+        sink.send(WireRealtimeEvent::MediaOpened { player_id, info })
+            .await?;
+    }
     let mut sound = PlayerSound::new(orders.output.take());
     let mut page_seen_at = Instant::now();
     loop {
@@ -357,6 +408,15 @@ async fn play(sink: &Sink, source: WireMediaSource, orders: &mut Orders) -> Resu
                 let order = *orders.sound.borrow_and_update();
                 sound.follow(order);
             }
+            order = orders.stream.recv() => {
+                let Some(order) = order else {
+                    return Ok(());
+                };
+                let state = process.stream(order).await?;
+                sound.more_can_follow();
+                sink.send(WireRealtimeEvent::MediaStream { player_id, state })
+                    .await?;
+            }
             show = orders.shows.recv() => {
                 let Some(mut show) = show else {
                     return Ok(());
@@ -364,9 +424,11 @@ async fn play(sink: &Sink, source: WireMediaSource, orders: &mut Orders) -> Resu
                 while let Ok(newer) = orders.shows.try_recv() {
                     show = newer;
                 }
-                let picture = process.show(show).await?;
-                sink.send(WireRealtimeEvent::MediaPicture { player_id, picture })
-                    .await?;
+                let event = match process.show(show).await? {
+                    Some(picture) => WireRealtimeEvent::MediaPicture { player_id, picture },
+                    None => WireRealtimeEvent::MediaNoPicture { player_id },
+                };
+                sink.send(event).await?;
             }
             () = tokio::time::sleep(pause) => {}
         }
@@ -375,27 +437,39 @@ async fn play(sink: &Sink, source: WireMediaSource, orders: &mut Orders) -> Resu
 
 struct MediaProcess {
     transport: FramedTransport,
-    file: MediaFile,
+    /// `None` for a stream that the page appends.
+    file: Option<MediaFile>,
     _handle: ChildRendererHandle,
 }
 
 impl MediaProcess {
-    async fn open(&mut self) -> Result<WireMediaInfo, Ended> {
-        let total_len = self.file.len();
+    async fn open(&mut self) -> Result<Option<WireMediaInfo>, Ended> {
+        let Some(total_len) = self.file.as_ref().map(MediaFile::len) else {
+            return Ok(None);
+        };
         match self.ask(HostToMedia::Open { total_len }).await? {
-            MediaToHost::Opened(info) => Ok(info),
+            MediaToHost::Opened(info) => Ok(Some(info)),
             _ => Err(wrong_answer()),
         }
     }
 
-    async fn show(&mut self, show: Show) -> Result<WireMediaPicture, Ended> {
+    async fn stream(&mut self, order: WireStreamOrder) -> Result<WireStreamState, Ended> {
+        match self.ask(HostToMedia::Stream(order)).await? {
+            MediaToHost::Stream(state) => Ok(state),
+            _ => Err(wrong_answer()),
+        }
+    }
+
+    /// Decode a picture. `None` when the page did not append it yet.
+    async fn show(&mut self, show: Show) -> Result<Option<WireMediaPicture>, Ended> {
         let request = HostToMedia::Show {
             time_us: show.time_us,
             max_width: show.max_width,
             max_height: show.max_height,
         };
         match self.ask(request).await? {
-            MediaToHost::Picture(picture) => Ok(picture),
+            MediaToHost::Picture(picture) => Ok(Some(picture)),
+            MediaToHost::NoPicture => Ok(None),
             _ => Err(wrong_answer()),
         }
     }
@@ -436,7 +510,11 @@ impl MediaProcess {
                 .map_err(process_ended)?;
             message = match self.transport.recv_from_media().await {
                 Ok(MediaToHost::ReadBytes { offset, len }) => {
-                    match self.file.read(offset, len).await {
+                    let read = match &mut self.file {
+                        Some(file) => file.read(offset, len).await,
+                        None => Err("a stream has no file".to_owned()),
+                    };
+                    match read {
                         Ok(bytes) => HostToMedia::Bytes { bytes },
                         Err(err) => {
                             load_error = Some(err);

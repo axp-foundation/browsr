@@ -274,6 +274,8 @@ pub(crate) fn wire_to_realtime_event(event: axp_browser_ipc::WireRealtimeEvent) 
         }
         media @ (axp_browser_ipc::WireRealtimeEvent::MediaOpened { .. }
         | axp_browser_ipc::WireRealtimeEvent::MediaPicture { .. }
+        | axp_browser_ipc::WireRealtimeEvent::MediaNoPicture { .. }
+        | axp_browser_ipc::WireRealtimeEvent::MediaStream { .. }
         | axp_browser_ipc::WireRealtimeEvent::MediaSound { .. }
         | axp_browser_ipc::WireRealtimeEvent::MediaFailed { .. }) => RealtimeEvent::Media(media),
     }

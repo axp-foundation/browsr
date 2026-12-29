@@ -81,6 +81,18 @@ impl StreamingDemuxer {
         }
     }
 
+    /// Length in microseconds that a WebM header names.
+    #[must_use]
+    pub fn duration_us(&self) -> Option<u64> {
+        let InnerPushDemuxer::Mkv(demuxer) = &self.inner else {
+            return None;
+        };
+        let info = demuxer.info();
+        let us = info.duration? * info.timestamp_scale as f64 / 1000.0;
+        // The cast saturates.
+        (us > 0.0).then_some(us.round() as u64)
+    }
+
     /// Borrow parsed container tracks once headers have been read.
     #[must_use]
     pub fn tracks(&self) -> Option<&[Track]> {

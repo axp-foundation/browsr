@@ -11,6 +11,7 @@ mod animations;
 mod autoplay;
 mod backend;
 mod blob;
+mod buffer_source;
 pub(crate) mod child_realm;
 #[cfg(test)]
 mod child_realm_tests;
@@ -75,6 +76,8 @@ mod event_legacy;
 mod events;
 mod events_dispatch;
 mod events_plain;
+#[cfg(test)]
+mod events_plain_tests;
 mod fetch_api;
 mod fetch_form_data;
 mod fetch_response;
@@ -106,14 +109,16 @@ mod live_collections;
 pub(crate) mod location;
 mod media_api;
 mod media_clock;
-mod media_mse;
+mod media_frame_callbacks;
 mod media_playback;
 #[cfg(test)]
 mod media_playback_tests;
-mod media_probe;
+mod media_plays;
 mod media_ranges;
 mod media_sound;
+mod media_source;
 mod media_state;
+mod media_stream_clock;
 mod media_types;
 mod module_async;
 mod module_imports;
