@@ -121,9 +121,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat libdbus-1-dev pkg-config
       - name: Install axp-conformance (pinned to 71a7ca7)
         run: cargo install --git https://github.com/ml-rust/axp.git --rev 71a7ca7 axp-conformance
-      - name: Build browsr binary
-        run: cargo build -p browsr-bin --bin browsr
-      - name: Run AXP 1.0 conformance (browser.diagnostics) against browsr serve
+      - name: Build browsr release binary
+        run: cargo build --release --locked -p browsr-bin --bin browsr
+      - name: Run fault-injection suite against real host path
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.152
+      - name: Execute fault-injection tests
+        run: cargo nextest run --release -p browsr-host --test all fault_injection
+      - name: Run AXP 1.0 conformance (browser.diagnostics) against release browsr serve
         run: |
           set -euo pipefail
           WORKDIR="$(mktemp -d)"
@@ -138,7 +144,7 @@ jobs:
             rm -rf "$WORKDIR"
           }
           trap cleanup EXIT
-          ./target/debug/browsr serve --socket "$SOCK" &
+          ./target/release/browsr serve --socket "$SOCK" --enforce-agent-grants &
           SERVER_PID=$!
           for _ in $(seq 1 50); do
             if [ -S "$SOCK" ]; then break; fi
