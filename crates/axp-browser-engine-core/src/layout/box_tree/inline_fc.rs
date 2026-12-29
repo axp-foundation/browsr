@@ -458,39 +458,15 @@ fn break_into_lines(
 
     for item in items {
         if item.is_block() {
-            if cur_items.iter().any(|it| !it.is_boundary_token()) {
-                trim_trailing_space(&mut cur_items, &mut cur_w);
-                let (lh, baseline_offset) = compute_line_metrics(&cur_items, strut, true);
-                lines.push(LineBox {
-                    items: std::mem::take(&mut cur_items),
-                    y,
-                    left_edge,
-                    right_edge,
-                    width: cur_w,
-                    height: lh,
-                    baseline_offset,
-                    has_indent: is_first,
-                });
-                y += lh;
-            }
-            let block_h = item.height();
-            let block_w = item.advance();
-            cur_items.push(item);
-            lines.push(LineBox {
-                items: std::mem::take(&mut cur_items),
-                y,
-                left_edge,
-                right_edge,
-                width: block_w,
-                height: block_h,
-                baseline_offset: block_h,
-                has_indent: false,
-            });
-            y += block_h;
-            cur_w = 0.0;
-            is_first = false;
-            (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
-            line_avail = (right_edge - left_edge).max(0.0);
+            (y, is_first, left_edge, right_edge, line_avail) = flush_block_in_inline(
+                item,
+                &mut cur_items,
+                &mut cur_w,
+                &mut lines,
+                (y, left_edge, right_edge, is_first),
+                (avail_w, default_lh, strut),
+                floats,
+            );
             continue;
         }
         if item.is_forced_break() {
@@ -709,24 +685,19 @@ fn place_single_line(
                 is_block,
             } => {
                 tracker.mark_content();
-                let (placed_x, y) = if is_block {
-                    let px = x + margin_left;
-                    x = px + fragment.width + margin_right;
-                    (px, line.y + margin_top)
-                } else {
-                    let y = resolve_vertical_align_y(
-                        vertical_align,
-                        line.y,
-                        line.height,
-                        baseline_y,
-                        fragment.height + margin_top + margin_bottom,
-                        fragment.baseline.map(|b| b + margin_top),
-                        strut,
-                    ) + margin_top;
-                    let px = x + margin_left;
-                    x = px + fragment.width + margin_right;
-                    (px, y)
-                };
+                let y = atomic_item_y(
+                    is_block,
+                    vertical_align,
+                    line.y,
+                    line.height,
+                    baseline_y,
+                    margin_top,
+                    margin_bottom,
+                    &fragment,
+                    strut,
+                );
+                let placed_x = x + margin_left;
+                x = placed_x + fragment.width + margin_right;
                 max_x = max_x.max(x);
                 placed_children.push(PlacedChild {
                     box_id,
@@ -745,4 +716,81 @@ fn place_single_line(
     }
     tracker.end_line(x, baseline_y);
     (max_x, line.y + line.height, baseline)
+}
+
+fn flush_block_in_inline(
+    item: InlineItem,
+    cur_items: &mut Vec<InlineItem>,
+    cur_w: &mut f32,
+    lines: &mut Vec<LineBox>,
+    cursor: (f32, f32, f32, bool),
+    metrics: (f32, f32, LineStrut),
+    floats: &FloatSpace,
+) -> (f32, bool, f32, f32, f32) {
+    let (mut y, left_edge, right_edge, is_first) = cursor;
+    let (avail_w, default_lh, strut) = metrics;
+    if cur_items.iter().any(|it| !it.is_boundary_token()) {
+        trim_trailing_space(cur_items, cur_w);
+        let (lh, baseline_offset) = compute_line_metrics(cur_items, strut, true);
+        lines.push(LineBox {
+            items: std::mem::take(cur_items),
+            y,
+            left_edge,
+            right_edge,
+            width: *cur_w,
+            height: lh,
+            baseline_offset,
+            has_indent: is_first,
+        });
+        y += lh;
+    }
+    let block_h = item.height();
+    let block_w = item.advance();
+    cur_items.push(item);
+    lines.push(LineBox {
+        items: std::mem::take(cur_items),
+        y,
+        left_edge,
+        right_edge,
+        width: block_w,
+        height: block_h,
+        baseline_offset: block_h,
+        has_indent: false,
+    });
+    y += block_h;
+    *cur_w = 0.0;
+    let (next_left, next_right) = floats.band_edges(y, default_lh, avail_w);
+    (
+        y,
+        false,
+        next_left,
+        next_right,
+        (next_right - next_left).max(0.0),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn atomic_item_y(
+    is_block: bool,
+    vertical_align: crate::css::VerticalAlign,
+    line_y: f32,
+    line_height: f32,
+    baseline_y: f32,
+    margin_top: f32,
+    margin_bottom: f32,
+    fragment: &Fragment,
+    strut: LineStrut,
+) -> f32 {
+    if is_block {
+        return line_y + margin_top;
+    }
+    resolve_vertical_align_y(
+        vertical_align,
+        line_y,
+        line_height,
+        baseline_y,
+        fragment.height + margin_top + margin_bottom,
+        fragment.baseline.map(|b| b + margin_top),
+        strut,
+    ) + margin_top
 }
