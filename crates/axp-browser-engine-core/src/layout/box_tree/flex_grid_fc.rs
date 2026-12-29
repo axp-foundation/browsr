@@ -4,10 +4,8 @@
 //! and each child item delegates back into the unified box-tree layout engine so flex and grid
 //! items can hold blocks, inlines, floats, or nested flex/grid containers.
 
-use std::sync::Arc;
-
 use crate::opentype_cache::FxHashMap;
-
+use std::sync::Arc;
 use taffy::{
     AvailableSpace, CacheTree, CalcHandle, CoreStyle, DetailedGridInfo, Layout,
     LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
@@ -617,7 +615,21 @@ impl LayoutPartialTree for BoxTreeTaffyAdapter<'_, '_, '_, '_> {
         let output = compute_cached_layout(self, node_id, inputs, |tree, _nid, inp| {
             let mut oof = Vec::new();
             let frag = tree.layout_child_node(cid, inp, &mut oof);
-            let out = fragment_to_layout_output(&frag);
+            let mut out = fragment_to_layout_output(&frag);
+            if tree.is_grid {
+                let ds = ComputedStyle::default();
+                let child_vertical = tree
+                    .tree
+                    .box_style_of(cid, tree.styles, &ds)
+                    .writing_mode
+                    .is_vertical();
+                if child_vertical != tree.is_vertical_grid {
+                    out.baselines = taffy::Baselines {
+                        first: None,
+                        last: None,
+                    };
+                }
+            }
             if is_perform {
                 computed_frag = Some(frag);
                 computed_oof = oof;
@@ -776,11 +788,12 @@ pub(super) fn layout_flex_grid_box(
     };
 
     let is_grid = node.formatting_context == FormattingContext::Grid;
-    let output = if is_grid {
-        compute_grid_layout(&mut adapter, root_id, inputs)
+    let run = if is_grid {
+        compute_grid_layout
     } else {
-        compute_flexbox_layout(&mut adapter, root_id, inputs)
+        compute_flexbox_layout
     };
+    let output = run(&mut adapter, root_id, inputs);
     adapter.root_layout.size = output.size;
     adapter.finish(output, run_mode, container.edges, is_grid, parent_oof)
 }
