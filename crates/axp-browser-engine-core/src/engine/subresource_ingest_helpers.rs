@@ -1,7 +1,6 @@
 //! Script-slot tracking and OOPIF attachment helpers for [`super::subresource_ingest`].
 
 use url::Url;
-
 use super::frame_state::{FrameState, normalized_origin};
 
 /// Resolve `raw` against `base_url` if possible, falling back to `raw`.
@@ -483,7 +482,8 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
                 && f.bytes.is_some())
             .then(|| (f.bytes.clone(), f.font_id))
         }) {
-            (rule.bytes, rule.font_id, rule.load_state) = (bytes, font_id, crate::font_face::FontFaceLoadState::Loaded);
+            (rule.bytes, rule.font_id, rule.load_state) =
+                (bytes, font_id, crate::font_face::FontFaceLoadState::Loaded);
             frame.font_faces.register(rule);
             frame.font_faces_epoch = frame.font_faces_epoch.wrapping_add(1);
             (frame.styles_dirty, frame.layout_dirty) = (true, true);
