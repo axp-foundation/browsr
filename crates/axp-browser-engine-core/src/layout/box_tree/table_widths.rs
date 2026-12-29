@@ -511,6 +511,50 @@ fn measure_cell_widths(
     (min_frag.width.max(0.0), max_frag.width.max(0.0))
 }
 
+/// Compute final table content width and auto-table caption min-content width,
+/// expanding columns when captions exceed the grid width.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_table_content_width(
+    tree: &BoxTree,
+    parts: &TableParts,
+    col_widths: &mut [f32],
+    content_w: f32,
+    is_auto_w: bool,
+    h_bp: f32,
+    gap_h: f32,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+) -> (f32, f32) {
+    let num_cols = col_widths.len();
+    let total_gap_h = if num_cols > 0 {
+        gap_h * (num_cols + 1) as f32
+    } else {
+        0.0
+    };
+    let grid_w = col_widths.iter().sum::<f32>() + total_gap_h;
+    if is_auto_w {
+        let cap_min_w = measure_caption_min_width(
+            tree,
+            &parts.top_captions,
+            &parts.bottom_captions,
+            styles,
+            space,
+            fonts,
+            memo,
+        );
+        let cap_c = (cap_min_w - h_bp).max(0.0);
+        let target = grid_w.max(cap_c);
+        if target > grid_w {
+            expand_columns_to_width(col_widths, (target - total_gap_h).max(0.0));
+        }
+        (target, cap_c)
+    } else {
+        (content_w.max(grid_w), 0.0)
+    }
+}
+
 /// Expand solved column widths proportionally (or equally when all are zero)
 /// so their sum matches `target_inner_w`.
 pub(super) fn expand_columns_to_width(widths: &mut [f32], target_inner_w: f32) {
@@ -612,123 +656,6 @@ fn caption_min_width_for(
             } else {
                 0.0
             }
-        }
-    }
-}
-
-fn col_placed(
-    box_id: BoxId,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    children: Vec<super::fc::PlacedChild>,
-) -> super::fc::PlacedChild {
-    super::fc::PlacedChild {
-        box_id,
-        x,
-        y,
-        fragment: std::sync::Arc::new(super::fc::Fragment {
-            width: w,
-            height: h,
-            overflow_width: w,
-            overflow_height: h,
-            children,
-            ..super::fc::Fragment::default()
-        }),
-    }
-}
-
-fn collect_col_nodes(t: &BoxTree, table_id: BoxId, s: &StyleMap, d: &ComputedStyle) -> Vec<BoxId> {
-    use super::table_fc::{is_anon_col_only_cell, is_col_or_group};
-    let mut out = Vec::new();
-    for &cid in t.children(table_id) {
-        if is_col_or_group(t, cid, s, d) {
-            out.push(cid);
-        } else if t
-            .get(cid)
-            .is_some_and(|n| n.kind == super::tree::BoxKind::TableRow && n.dom_slot.is_none())
-        {
-            for &cell in t.children(cid) {
-                if is_anon_col_only_cell(t, cell, s, d) {
-                    out.extend(
-                        t.children(cell)
-                            .iter()
-                            .copied()
-                            .filter(|&g| is_col_or_group(t, g, s, d)),
-                    );
-                }
-            }
-        }
-    }
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_table_col_boxes(
-    tree: &BoxTree,
-    table_id: BoxId,
-    col_widths: &[f32],
-    origin_x: f32,
-    origin_y: f32,
-    gap_h: f32,
-    gap_v: f32,
-    total_grid_h: f32,
-    styles: &StyleMap,
-    out: &mut Vec<super::fc::PlacedChild>,
-) {
-    let default_style = ComputedStyle::default();
-    let col_h = (total_grid_h - 2.0 * gap_v).max(0.0);
-    let col_y = origin_y + gap_v;
-    let mut col_idx = 0usize;
-    let mut cur_x = origin_x + gap_h;
-
-    for cid in collect_col_nodes(tree, table_id, styles, &default_style) {
-        let disp = tree
-            .box_style_of(cid, styles, &default_style)
-            .display_computed
-            .as_deref();
-        if disp == Some("table-column-group") {
-            let group_cols: Vec<BoxId> = tree
-                .children(cid)
-                .iter()
-                .copied()
-                .filter(|&gid| {
-                    tree.box_style_of(gid, styles, &default_style)
-                        .display_computed
-                        .as_deref()
-                        == Some("table-column")
-                })
-                .collect();
-            let mut group_w = 0.0f32;
-            let mut group_children = Vec::with_capacity(group_cols.len());
-            for (idx, col_id) in group_cols.iter().copied().enumerate() {
-                if idx > 0 {
-                    group_w += gap_h;
-                }
-                let cw = col_widths.get(col_idx).copied().unwrap_or(0.0);
-                group_children.push(col_placed(col_id, group_w, 0.0, cw, col_h, Vec::new()));
-                group_w += cw;
-                col_idx += 1;
-            }
-            if group_cols.is_empty() {
-                group_w = col_widths.get(col_idx).copied().unwrap_or(0.0);
-                col_idx += 1;
-            }
-            out.push(col_placed(
-                cid,
-                cur_x,
-                col_y,
-                group_w,
-                col_h,
-                group_children,
-            ));
-            cur_x += group_w + gap_h;
-        } else if disp == Some("table-column") {
-            let cw = col_widths.get(col_idx).copied().unwrap_or(0.0);
-            out.push(col_placed(cid, cur_x, col_y, cw, col_h, Vec::new()));
-            cur_x += cw + gap_h;
-            col_idx += 1;
         }
     }
 }
