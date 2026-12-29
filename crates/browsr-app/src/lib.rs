@@ -5,6 +5,7 @@ mod error;
 mod policy;
 mod port;
 mod receipt;
+mod settings_policy;
 
 pub use command::{
     ActorContext, AgentControlAction, BookmarkCommand, BrowserCommand, BrowserQuery,
@@ -20,3 +21,6 @@ pub use policy::{
 };
 pub use port::{AppDispatcher, AppFuture, PersistencePort};
 pub use receipt::{DomainEvent, ExecutionReceipt};
+pub use settings_policy::{
+    NormalizedSetting, is_allowed_desktop_control_command, normalize_setting_for_host,
+};

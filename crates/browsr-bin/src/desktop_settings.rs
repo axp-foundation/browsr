@@ -6,59 +6,16 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use browsr_app::{HOME_URL, next_sidebar_mode, resolve_default_tab_url};
+pub(crate) use browsr_app::{
+    HOME_URL, NormalizedSetting, is_allowed_desktop_control_command, next_sidebar_mode,
+    normalize_setting_for_host, resolve_default_tab_url,
+};
 use browsr_host::{ActorContext, BrowserServerState, EngineAdapter, ExecOptions};
-use browsr_proto::{BrowserSettings, ShellControlCommand};
+use browsr_proto::BrowserSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Return `true` if `command` is whitelisted for the privileged desktop shell control channel.
-pub(crate) fn is_allowed_desktop_control_command(command: &ShellControlCommand) -> bool {
-    use ShellControlCommand as C;
-    // No catch-all arm: a new command must get its answer here.
-    match command {
-        C::OpenExternalUrl { .. }
-        | C::TakeOver { .. }
-        | C::ResumeAgent { .. }
-        | C::SwitchWorkspace { .. }
-        | C::Navigate { .. }
-        | C::Back { .. }
-        | C::Forward { .. }
-        | C::Reload { .. }
-        | C::ResendForm { .. }
-        | C::CreateTab { .. }
-        | C::CreateBackgroundTab { .. }
-        | C::SaveAddress { .. }
-        | C::PlaceDownload { .. }
-        | C::CloseTab { .. }
-        | C::ActivateTab { .. }
-        | C::ApprovePermission { .. }
-        | C::SetSitePermission { .. }
-        | C::RevokePermission { .. }
-        | C::ClearPermissions
-        | C::PauseDownload { .. }
-        | C::ResumeDownload { .. }
-        | C::CancelDownload { .. }
-        | C::RetryDownload { .. }
-        | C::ClearDownloads
-        | C::OpenDownloadFolder { .. }
-        | C::DeleteCrashReport { .. }
-        | C::ClearCrashReports
-        | C::ApplyUpdateOnRestart
-        | C::SetDevToolsOpen { .. }
-        | C::AgentControl { .. }
-        | C::SettingsUpdate { .. }
-        | C::SyncConfigure { .. }
-        | C::SyncTrigger
-        | C::ExtensionSetEnabled { .. }
-        | C::SetZoom { .. }
-        | C::ResetZoom { .. }
-        | C::ToggleSplitPane { .. } => true,
-        C::GrantAgent { .. } | C::FillCredential { .. } | C::KillRendererSlot { .. } => false,
-    }
-}
-
-/// Authoritative zoom math lives in [`browsr_app`].
+/// Authoritative zoom math and setting normalization policies live in [`browsr_app`].
 
 /// Extended desktop-shell settings hydrated from `browsr-host` `SETTINGS_TABLE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,51 +49,35 @@ impl DesktopExtraSettings {
     pub(crate) fn from_host_state<A: EngineAdapter + 'static>(
         state: &BrowserServerState<A>,
     ) -> Self {
-        let mut extra = Self::default();
+        let mut e = Self::default();
         let Ok(snap) = state.commands().get_settings() else {
-            return extra;
+            return e;
         };
-        if let Some(v) = snap.extra.get("bookmarks_bar").and_then(Value::as_bool) {
-            extra.bookmarks_bar = v;
+        let b = |k| snap.extra.get(k).and_then(Value::as_bool);
+        let s = |k| snap.extra.get(k).and_then(Value::as_str).map(str::to_owned);
+        if let Some(v) = b("bookmarks_bar") {
+            e.bookmarks_bar = v;
         }
-        if let Some(v) = snap.extra.get("sidebar_mode").and_then(Value::as_str) {
-            extra.sidebar_mode = v.to_owned();
+        if let Some(v) = s("sidebar_mode") {
+            e.sidebar_mode = v;
         }
-        if let Some(v) = snap.extra.get("open_on_startup").and_then(Value::as_str) {
-            extra.open_on_startup = v.to_owned();
+        if let Some(v) = s("open_on_startup") {
+            e.open_on_startup = v;
         }
-        if let Some(v) = snap
-            .extra
-            .get("confirm_before_closing")
-            .and_then(Value::as_bool)
-        {
-            extra.confirm_before_closing = v;
+        if let Some(v) = b("confirm_before_closing") {
+            e.confirm_before_closing = v;
         }
-        if let Some(v) = snap.extra.get("toolbar_density").and_then(Value::as_str) {
-            extra.toolbar_density = v.to_owned();
+        if let Some(v) = s("toolbar_density") {
+            e.toolbar_density = v;
         }
-        if let Some(v) = snap.extra.get("show_tab_previews").and_then(Value::as_bool) {
-            extra.show_tab_previews = v;
+        if let Some(v) = b("show_tab_previews") {
+            e.show_tab_previews = v;
         }
-        if let Some(v) = snap
-            .extra
-            .get("restore_pinned_tabs")
-            .and_then(Value::as_bool)
-        {
-            extra.restore_pinned_tabs = v;
+        if let Some(v) = b("restore_pinned_tabs") {
+            e.restore_pinned_tabs = v;
         }
-        extra
+        e
     }
-}
-
-/// Normalized setting update parsed from `ShellControlCommand::SettingsUpdate`.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum NormalizedSetting {
-    HostCommand { key: String, value: Value },
-    ToggleExtraBool(&'static str),
-    ToggleSidebarMode,
-    TabMute(Option<bool>),
-    Bookmark { add: bool, value: String },
 }
 
 /// Per-session desktop host UI projection state for split panes.
@@ -194,139 +135,6 @@ impl DesktopControlState {
             "split_pane_windows": self.split_pane_windows,
         });
         serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
-    }
-}
-
-/// Parse and route any `SettingsUpdate` key/value sent by `browsr://settings`.
-pub(crate) fn normalize_setting_for_host(
-    key: &str,
-    value: &str,
-) -> Result<NormalizedSetting, String> {
-    use NormalizedSetting as N;
-    if key.starts_with("filter_list.") {
-        return Ok(N::HostCommand {
-            key: key.to_owned(),
-            value: Value::Bool(parse_bool_value(key, value)?),
-        });
-    }
-    if matches!(
-        key,
-        "theme_dark"
-            | "search_suggestions"
-            | "show_home_button"
-            | "check_for_updates"
-            | "ask_download_location"
-            | "javascript_enabled"
-            | "do_not_track"
-            | "onboarding_completed"
-    ) {
-        return Ok(N::HostCommand {
-            key: key.to_owned(),
-            value: Value::Bool(parse_bool_value(key, value)?),
-        });
-    }
-    let lower = value.trim().to_ascii_lowercase();
-    match key {
-        "theme" => Ok(match lower.as_str() {
-            "dark" | "true" => N::HostCommand {
-                key: "theme_dark".to_owned(),
-                value: Value::Bool(true),
-            },
-            "light" | "false" => N::HostCommand {
-                key: "theme_dark".to_owned(),
-                value: Value::Bool(false),
-            },
-            _ => N::HostCommand {
-                key: "theme".to_owned(),
-                value: Value::String(value.to_owned()),
-            },
-        }),
-        "default_zoom_percent" | "default_zoom" => {
-            let n: u64 = value
-                .parse()
-                .map_err(|err| format!("invalid `{key}` value `{value}`: {err}"))?;
-            Ok(N::HostCommand {
-                key: "default_zoom".to_owned(),
-                value: Value::from(n),
-            })
-        }
-        "default_zoom_milli" | "max_concurrent_downloads" => {
-            let n: u64 = value
-                .parse()
-                .map_err(|err| format!("invalid `{key}` value `{value}`: {err}"))?;
-            Ok(N::HostCommand {
-                key: key.to_owned(),
-                value: Value::from(n),
-            })
-        }
-        "download_dir" | "crash_report_endpoint" => Ok(N::HostCommand {
-            key: key.to_owned(),
-            value: (!value.trim().is_empty()).then(|| value.to_owned()).into(),
-        }),
-        "home_url"
-        | "search_engine"
-        | "layout"
-        | "accent_rgb"
-        | "shield_mode"
-        | "autoplay_policy"
-        | "last_tab_close_behavior"
-        | "open_on_startup"
-        | "toolbar_density" => Ok(N::HostCommand {
-            key: key.to_owned(),
-            value: Value::String(value.to_owned()),
-        }),
-        "bookmarks_bar" => parse_extra_toggle("bookmarks_bar", value),
-        "confirm_before_closing" => parse_extra_toggle("confirm_before_closing", value),
-        "show_tab_previews" => parse_extra_toggle("show_tab_previews", value),
-        "restore_pinned_tabs" => parse_extra_toggle("restore_pinned_tabs", value),
-        "sidebar_mode" => {
-            if lower == "toggle" {
-                Ok(N::ToggleSidebarMode)
-            } else {
-                Ok(N::HostCommand {
-                    key: "sidebar_mode".to_owned(),
-                    value: Value::String(value.to_owned()),
-                })
-            }
-        }
-        "tab.mute" => Ok(N::TabMute(parse_bool_or_toggle(key, value)?)),
-        "bookmark.add" | "bookmark.remove" => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return Err(format!("{key} requires a non-empty value"));
-            }
-            Ok(N::Bookmark {
-                add: key == "bookmark.add",
-                value: trimmed.to_owned(),
-            })
-        }
-        _ => Err(format!("unsupported setting key `{key}`")),
-    }
-}
-
-fn parse_extra_toggle(key: &'static str, value: &str) -> Result<NormalizedSetting, String> {
-    match parse_bool_or_toggle(key, value)? {
-        Some(b) => Ok(NormalizedSetting::HostCommand {
-            key: key.to_owned(),
-            value: Value::Bool(b),
-        }),
-        None => Ok(NormalizedSetting::ToggleExtraBool(key)),
-    }
-}
-
-fn parse_bool_value(key: &str, value: &str) -> Result<bool, String> {
-    value
-        .trim()
-        .parse::<bool>()
-        .map_err(|err| format!("invalid boolean value `{value}` for `{key}`: {err}"))
-}
-
-fn parse_bool_or_toggle(key: &str, value: &str) -> Result<Option<bool>, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "true" => Ok(Some(true)),
-        "false" => Ok(Some(false)),
-        "toggle" => Ok(None),
-        _ => Err(format!("invalid boolean/toggle `{value}` for `{key}`")),
     }
 }
 
