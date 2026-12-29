@@ -1206,6 +1206,33 @@ for jit_file in ALLOW_JIT_CHECK_FILES:
                 f"{rel_jit}:{lineno}: hardcoded `allow_jit: true` is forbidden in runtime entrypoint"
             )
 
+# (j) W7 single-layout / single-compositor / no-heuristic-split bans (non-test code)
+W7_BANNED_PATTERNS: list[tuple[pathlib.Path, re.Pattern[str], str]] = [
+    (
+        CRATES_DIR / "browsr-shell" / "src" / "shell" / "layout.rs",
+        re.compile(r"(?:\blayout\.panes\s*=|\blayout\.devtools_dock\s*=|\bclamp_top_tab_strip_rects\b)"),
+        "post-layout override forbidden in shell layout.rs (compute in browsr-ui)",
+    ),
+    (
+        CRATES_DIR / "browsr-compositor" / "src" / "scene.rs",
+        re.compile(r"\b(?:COLOR_CHROME_LIGHT|COLOR_OMNIBOX_LIGHT)\b"),
+        "hardcoded placeholder chrome color forbidden in compositor scene.rs",
+    ),
+    (
+        CRATES_DIR / "browsr-bin" / "src" / "shell_chrome_renderer.rs",
+        re.compile(r"\bbuild_split_node_from_panes\b"),
+        "heuristic `build_split_node_from_panes` forbidden in shell_chrome_renderer.rs",
+    ),
+]
+for target_file, pat, msg in W7_BANNED_PATTERNS:
+    if not target_file.is_file():
+        continue
+    rel_t = target_file.relative_to(ROOT)
+    cl = strip_rust_comments_and_strings(target_file.read_text(encoding="utf-8")).splitlines()
+    for lineno, line in non_test_lines_brace_aware(cl):
+        if pat.search(line):
+            errors.append(f"{rel_t}:{lineno}: {msg}")
+
 # 3. Public-doc hygiene
 PUBLIC_DOCS = [
     ROOT / "README.md",

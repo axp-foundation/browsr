@@ -4,13 +4,13 @@
 
 [caps]
 max_total_file_lines = 1500
-browsr_bin_non_test_loc = 13569
+browsr_bin_non_test_loc = 13540
 clippy_allow_non_test_total = 588
 
 # Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).
 # Each value is the maximum allowed total line count.
 [total_file_lines_legacy]
-"crates/browsr-bin/src/desktop_control.rs" = 1563
+"crates/browsr-bin/src/desktop_control.rs" = 1560
 "crates/browsr-engine-core/src/css/anim_eval.rs" = 2046
 "crates/browsr-engine-core/src/css/cascade.rs" = 1529
 "crates/browsr-engine-core/src/css/cascade_decl.rs" = 1741
