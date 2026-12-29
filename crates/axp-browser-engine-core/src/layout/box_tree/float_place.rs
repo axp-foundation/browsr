@@ -71,3 +71,28 @@ pub(super) fn place_float_child(
         fragment: Arc::new(frag),
     }
 }
+
+pub(super) fn block_child_pct_height(
+    box_id: BoxId,
+    tree: &BoxTree,
+    parent_style: &ComputedStyle,
+    border: [f32; 4],
+    padding: [f32; 4],
+    explicit_h: Option<f32>,
+    space: ConstraintSpace,
+) -> Option<f32> {
+    let v_bp = border[0] + border[2] + padding[0] + padding[2];
+    let in_flow_definite = parent_style.float == crate::css::Float::None
+        && !matches!(
+            parent_style.position,
+            crate::css::Position::Absolute | crate::css::Position::Fixed
+        )
+        && matches!(space.available_height, AvailableSize::Definite(_));
+    explicit_h
+        .or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height))
+        .or_else(|| {
+            in_flow_definite
+                .then_some(space.pct_base_height?)
+                .map(|bh| (bh - v_bp).max(0.0))
+        })
+}
