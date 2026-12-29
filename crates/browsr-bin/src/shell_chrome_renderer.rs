@@ -110,10 +110,7 @@ fn build_shell_state(input: &browsr_ui::LayoutInput) -> ShellState {
                 tab.can_go_forward = src.active && input.can_go_forward;
             }
         }
-        ws.split_layout = input
-            .split_panes
-            .as_deref()
-            .and_then(build_split_node_from_panes);
+        ws.split_layout = input.split_tree.as_ref().map(ui_split_to_shell_split);
     }
 
     let omnibox_text = strip_url_credentials(&input.omnibox_text);
@@ -157,53 +154,30 @@ fn sync_profile_rows(state: &mut ShellState, rows: &[browsr_ui::ProfileRowInput]
     }
 }
 
-fn build_split_node_from_panes(panes: &[(u64, browsr_ui::PixelRect)]) -> Option<SplitNode> {
-    let (first_id, first_rect) = *panes.first()?;
-    if panes.len() < 2 {
-        return None;
-    }
-    let mut tree = SplitNode::Leaf { tab_id: first_id };
-    let mut prev_rect = first_rect;
-    for &(tab_id, rect) in &panes[1..] {
-        let dx = i64::from(rect.x).abs_diff(i64::from(prev_rect.x));
-        let dy = i64::from(rect.y).abs_diff(i64::from(prev_rect.y));
-        let (axis, ratio) = if dx >= dy {
-            let total = prev_rect.width.saturating_add(rect.width).max(1);
-            (SplitAxis::Horizontal, prev_rect.width as f32 / total as f32)
-        } else {
-            let total = prev_rect.height.saturating_add(rect.height).max(1);
-            (SplitAxis::Vertical, prev_rect.height as f32 / total as f32)
-        };
-        tree = SplitNode::Split {
+fn ui_split_to_shell_split(node: &browsr_ui::SplitNode) -> SplitNode {
+    match node {
+        browsr_ui::SplitNode::Leaf { tab_id } => SplitNode::Leaf { tab_id: *tab_id },
+        browsr_ui::SplitNode::Split {
             axis,
-            ratio: SplitNode::clamp_ratio(ratio),
-            first: Box::new(tree),
-            second: Box::new(SplitNode::Leaf { tab_id }),
-        };
-        let x0 = prev_rect.x.min(rect.x);
-        let y0 = prev_rect.y.min(rect.y);
-        let x1 = prev_rect
-            .x
-            .saturating_add(prev_rect.width)
-            .max(rect.x.saturating_add(rect.width));
-        let y1 = prev_rect
-            .y
-            .saturating_add(prev_rect.height)
-            .max(rect.y.saturating_add(rect.height));
-        prev_rect = browsr_ui::PixelRect {
-            x: x0,
-            y: y0,
-            width: x1.saturating_sub(x0),
-            height: y1.saturating_sub(y0),
-        };
+            ratio_milli,
+            first,
+            second,
+        } => SplitNode::Split {
+            axis: match axis {
+                browsr_ui::SplitAxis::Horizontal => SplitAxis::Horizontal,
+                browsr_ui::SplitAxis::Vertical => SplitAxis::Vertical,
+            },
+            ratio: browsr_ui::SplitNode::ratio_f32(*ratio_milli),
+            first: Box::new(ui_split_to_shell_split(first)),
+            second: Box::new(ui_split_to_shell_split(second)),
+        },
     }
-    Some(tree)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browsr_ui::{LayoutInput, PixelRect, ProfileRowInput, TabLayoutItem};
+    use browsr_ui::{LayoutInput, ProfileRowInput, TabLayoutItem};
 
     fn layout_for_url(url: &str, title: &str) -> LayoutInput {
         LayoutInput {
@@ -300,26 +274,12 @@ mod tests {
                 name: "Work".to_owned(),
             },
         ];
-        input.split_panes = Some(vec![
-            (
-                1,
-                PixelRect {
-                    x: 240,
-                    y: 52,
-                    width: 520,
-                    height: 748,
-                },
-            ),
-            (
-                2,
-                PixelRect {
-                    x: 760,
-                    y: 52,
-                    width: 520,
-                    height: 748,
-                },
-            ),
-        ]);
+        input.split_tree = Some(browsr_ui::SplitNode::Split {
+            axis: browsr_ui::SplitAxis::Horizontal,
+            ratio_milli: browsr_ui::SplitNode::DEFAULT_RATIO_MILLI,
+            first: Box::new(browsr_ui::SplitNode::Leaf { tab_id: 1 }),
+            second: Box::new(browsr_ui::SplitNode::Leaf { tab_id: 2 }),
+        });
         let state = build_shell_state(&input);
         assert!(state.profile_switcher.open);
         assert_eq!(state.profile_switcher.scroll_offset, 1);
