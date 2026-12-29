@@ -346,16 +346,34 @@ fn normalize_whitespace_owned(text: &str, white_space: WhiteSpace, trim_edges: b
 
 fn normalize_collapsed_ws(text: &str, trim_edges: bool) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
     let mut prev_space = false;
-    for ch in text.chars() {
+    let mut prev_was_zwsp = false;
+    while let Some(ch) = chars.next() {
         if matches!(ch, ' ' | '\t' | '\n' | '\r') {
-            if !prev_space {
+            let mut has_seg_break = matches!(ch, '\n' | '\r');
+            while let Some(&next) = chars.peek() {
+                if matches!(next, ' ' | '\t' | '\n' | '\r') {
+                    has_seg_break |= matches!(next, '\n' | '\r');
+                    let _ = chars.next();
+                } else {
+                    break;
+                }
+            }
+            let next_is_zwsp = chars.peek() == Some(&'\u{200B}');
+            // CSS Text §4.1.2: remove a segment break (and adjacent collapsible spaces)
+            // when immediately preceded or followed by U+200B.
+            if !(has_seg_break && (prev_was_zwsp || next_is_zwsp)) && !prev_space {
                 out.push(' ');
                 prev_space = true;
             }
+            prev_was_zwsp = false;
+        } else if ch == '\u{200B}' {
+            prev_was_zwsp = true;
         } else if !is_ignorable_control_char(ch) {
             out.push(ch);
             prev_space = false;
+            prev_was_zwsp = false;
         }
     }
     if trim_edges {
@@ -729,5 +747,30 @@ mod tests {
             },
         );
         assert!((w_on - 90.0).abs() < 0.05 && (w_off - 70.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn segment_break_adjacent_to_zwsp_collapses_to_empty() {
+        let cases = [
+            "ภาษา\u{200B}\nไทย",
+            "ภาษา\u{200B}   \nไทย",
+            "ภาษา\u{200B}\n        ไทย",
+            "ภาษา\u{200B}   \n     ไทย",
+            "ภาษา\u{200B}\n\n\nไทย",
+            "ภาษา\u{200B}  \n   \n   \n   ไทย",
+            "ภาษา\n\u{200B}ไทย",
+        ];
+        for input in cases {
+            assert_eq!(
+                normalize_whitespace(input, WhiteSpace::Normal, false),
+                "ภาษาไทย",
+                "input={input:?}"
+            );
+        }
+        // Regular spaces without a segment break still collapse to a single space.
+        assert_eq!(
+            normalize_whitespace("ภาษา\u{200B}   ไทย", WhiteSpace::Normal, false),
+            "ภาษา ไทย"
+        );
     }
 }
