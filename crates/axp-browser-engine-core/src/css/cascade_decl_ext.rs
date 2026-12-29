@@ -12,7 +12,7 @@ use super::cascade_decl::{
 use super::color_value::{is_color4_property, is_inherited_color_property};
 use super::custom_props::{CustomPropScope, resolve_var_references, resolve_var_template};
 use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
-use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags};
+use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags, NO_LONGHAND};
 use super::wide_keywords::{apply_all_shorthand_with_layer, mark_all_inherited_flags};
 
 const MAX_VAR_CACHE_ENTRIES: usize = 4_096;
@@ -316,6 +316,23 @@ pub(super) fn apply_with_vars(
             &decl.value,
             &decl.normalized_value,
         );
+        if !decl.flags.has(DeclFlags::IS_CORE_ONLY)
+            && !decl.flags.has(DeclFlags::IS_SHORTHAND)
+            && decl.longhand_id != NO_LONGHAND
+            && WideKeyword::parse(&decl.normalized_value).is_none()
+        {
+            let chosen = if decl.flags.has(DeclFlags::RARE_USE_RAW) {
+                &decl.value
+            } else {
+                &decl.normalized_value
+            };
+            super::rare_style::set_rare_by_id(
+                &mut style.rare,
+                decl.longhand_id,
+                chosen,
+                style.color,
+            );
+        }
         return;
     }
     let Some(value) = resolve_decl_var_cached(decl, props, var_cache) else {
