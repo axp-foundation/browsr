@@ -9,7 +9,7 @@ use super::anim_eval_props::{
 };
 use super::anim_eval_transitions::{
     TransitionTarget, apply_interpolated_transition, apply_matching_transitions,
-    has_active_transition, is_discrete_prop, matching_active_overrides,
+    has_active_transition, is_discrete_prop, matching_active_overrides, prune_stale_transitions,
 };
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
@@ -611,6 +611,7 @@ fn apply_css_transitions_inner(
     } else {
         extract_inline_anim_props(slot)
     };
+    if !read_only { prune_stale_transitions(target, &next); }
     let overrides = matching_active_overrides(target, &next, &next_custom, &next_sizing);
     for ov in &overrides {
         if ov.behavior == TransitionBehavior::AllowDiscrete || !is_discrete_prop(&ov.property) {

@@ -324,6 +324,14 @@ pub(super) fn record_or_sample_transition(
     })
 }
 
+/// Remove non-scrubbed active transitions whose spec no longer matches `next`.
+pub(super) fn prune_stale_transitions(target: TransitionTarget, next: &ComputedStyle) {
+    ACTIVE_TRANSITIONS.with(|cell| {
+        cell.borrow_mut()
+            .retain(|e| e.target != target || e.scrubbed || has_matching_spec(next, e));
+    });
+}
+
 /// Active transition override entry for applying during cascade.
 pub(super) struct TransitionOverride {
     pub(super) property: String,
@@ -1439,5 +1447,43 @@ mod tests {
             Some(PseudoElementKind::Before),
             "background-color",
         );
+    }
+
+    #[test]
+    fn prune_stale_transitions_prevents_cross_transition_retarget() {
+        let dom_ptr = 0xCAFE_BABE_usize;
+        let t = elem_target(dom_ptr, 42, 1);
+        let spec = TransitionSpec {
+            property: "margin-inline-start".to_owned(),
+            duration_ms: 10_000.0,
+            timing_function: TimingFunction::Linear,
+            delay_ms: -5_000.0,
+            behavior: TransitionBehavior::Normal,
+        };
+        assert_eq!(
+            record_or_sample_transition(t, "margin-left", "0px", "100px", &spec, false),
+            None
+        );
+
+        let cleared = ComputedStyle::default();
+        prune_stale_transitions(t, &cleared);
+        assert_eq!(
+            get_active_transition_time(dom_ptr, 42, 1, None, "margin-left"),
+            None
+        );
+        assert_eq!(
+            retarget_from_active(t, "margin-left", "100px", "200px"),
+            None
+        );
+
+        // Scrubbed transitions survive spec removal.
+        assert_eq!(
+            record_or_sample_transition(t, "margin-left", "0px", "100px", &spec, false),
+            None
+        );
+        assert!(set_active_transition_time(dom_ptr, 42, 1, None, "margin-left", 1_000.0).is_some());
+        prune_stale_transitions(t, &cleared);
+        assert!(get_active_transition_time(dom_ptr, 42, 1, None, "margin-left").is_some());
+        cancel_active_transition(dom_ptr, 42, 1, None, "margin-left");
     }
 }
