@@ -420,13 +420,19 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
 }
 
 pub(super) fn ua_default_style_in_dom(
-    _dom: &crate::dom::SlabDom,
+    dom: &crate::dom::SlabDom,
     tag: &str,
     slot: &NodeSlot,
     parent_style: &ComputedStyle,
     nested_list: bool,
 ) -> (ComputedStyle, bool) {
-    ua_default_style(tag, slot, parent_style, nested_list)
+    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
+    if dom.quirks_mode() == markup5ever::interface::tree_builder::QuirksMode::Quirks
+        && tag == "table"
+    {
+        style.font_italic = false;
+    }
+    (style, direction_set)
 }
 
 fn resolve_ua_color_and_decoration(tag: &str, slot: &NodeSlot) -> (TextDecoration, Option<Color>) {
@@ -1032,5 +1038,38 @@ mod tests {
             let s = ua_style("input", &[("type", ty)]);
             assert_eq!(s.text_align, TextAlign::Center, "{ty}");
         }
+    }
+
+    #[test]
+    fn quirks_table_resets_inherited_font_style() {
+        let italic_parent = ComputedStyle {
+            font_italic: true,
+            ..ComputedStyle::default()
+        };
+        let table_slot = make_slot("table", &[]);
+
+        let quirks_dom = crate::dom::parse_html_chunked(
+            r#"<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN"><table></table>"#,
+        );
+        assert_eq!(
+            quirks_dom.quirks_mode(),
+            markup5ever::interface::tree_builder::QuirksMode::Quirks
+        );
+        assert!(
+            !ua_default_style_in_dom(&quirks_dom, "table", &table_slot, &italic_parent, false)
+                .0
+                .font_italic
+        );
+
+        let std_dom = crate::dom::parse_html_chunked("<!doctype html><table></table>");
+        assert_eq!(
+            std_dom.quirks_mode(),
+            markup5ever::interface::tree_builder::QuirksMode::NoQuirks
+        );
+        assert!(
+            ua_default_style_in_dom(&std_dom, "table", &table_slot, &italic_parent, false)
+                .0
+                .font_italic
+        );
     }
 }
