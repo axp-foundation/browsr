@@ -102,6 +102,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "text-emphasis-position",
     "text-emphasis-style",
     "text-underline-position",
+    "alignment-baseline",
     "dominant-baseline",
     "z-index",
     "transform",
@@ -788,6 +789,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "text-underline-position"
             | "background-image"
             | "border-collapse"
+            | "alignment-baseline"
             | "dominant-baseline"
             | "color-interpolation-filters"
     )

@@ -192,6 +192,7 @@ fn format_indent_length(len: super::types::Length) -> String {
 /// Return the CSS initial value for masking or wave properties tracked in `computed_colors`.
 pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
     match property {
+        "alignment-baseline" => Some("baseline"),
         "baseline-shift" | "text-indent" => Some("0px"),
         "color-interpolation-filters" => Some("linearrgb"),
         "flood-color" => Some("rgb(0, 0, 0)"),
@@ -247,6 +248,7 @@ pub(super) fn is_wave_computed_non_inherited(property: &str) -> bool {
             | "resize"
             | "user-select"
             | "transform-box"
+            | "alignment-baseline"
             | "baseline-shift"
             | "flood-color"
             | "flood-opacity"
