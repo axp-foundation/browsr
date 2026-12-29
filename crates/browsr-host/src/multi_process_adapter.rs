@@ -531,6 +531,14 @@ impl EngineAdapter for MultiProcessEngine {
         result
     }
 
+    async fn set_page_zoom(&self, frame_id: u64, zoom_milli: u32) -> Result<(), HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        route
+            .renderer
+            .set_page_zoom(route.child_frame_id, zoom_milli)
+            .await
+    }
+
     async fn capture(
         &self,
         frame_id: u64,

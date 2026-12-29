@@ -190,3 +190,91 @@ async fn bookmark_history_extension_and_human_control_guard() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn zoom_is_authoritative_per_tab_and_resets_cleanly() -> TestResult {
+    let (disp, dir) = make_dispatcher("zoom-isolation")?;
+    let t1 = disp
+        .state()
+        .commands()
+        .create_tab(
+            &browsr_host::ActorContext::Human,
+            1,
+            None,
+            "https://one.test/",
+            &browsr_host::ExecOptions::default(),
+        )
+        .await?
+        .tab_id;
+    let t2 = disp
+        .state()
+        .commands()
+        .create_tab(
+            &browsr_host::ActorContext::Human,
+            1,
+            None,
+            "https://two.test/",
+            &browsr_host::ExecOptions::default(),
+        )
+        .await?
+        .tab_id;
+
+    let r1 = disp
+        .execute(
+            BrowserCommand::SetTabZoom {
+                tab_id: t1,
+                delta_milli: 1000,
+            },
+            CommandContext::human(),
+        )
+        .await?;
+    assert_eq!(r1.command_name, "ui.set_zoom");
+    assert_eq!(
+        disp.query(BrowserQuery::GetTabZoom { tab_id: t1 }).await?,
+        QueryResponse::TabZoom {
+            tab_id: t1,
+            zoom_milli: 2000
+        }
+    );
+    assert_eq!(
+        disp.query(BrowserQuery::GetTabZoom { tab_id: t2 }).await?,
+        QueryResponse::TabZoom {
+            tab_id: t2,
+            zoom_milli: 1000
+        }
+    );
+
+    disp.execute(
+        BrowserCommand::ResetTabZoom { tab_id: t1 },
+        CommandContext::human(),
+    )
+    .await?;
+    assert_eq!(
+        disp.query(BrowserQuery::GetTabZoom { tab_id: t1 }).await?,
+        QueryResponse::TabZoom {
+            tab_id: t1,
+            zoom_milli: 1000
+        }
+    );
+
+    // Fresh dispatcher over the same BrowserServerState sees identical authoritative zoom.
+    let disp2 = HostAppDispatcher::new(Arc::clone(disp.state()));
+    disp2
+        .execute(
+            BrowserCommand::SetTabZoom {
+                tab_id: t1,
+                delta_milli: 250,
+            },
+            CommandContext::human(),
+        )
+        .await?;
+    assert_eq!(
+        disp.query(BrowserQuery::GetTabZoom { tab_id: t1 }).await?,
+        QueryResponse::TabZoom {
+            tab_id: t1,
+            zoom_milli: 1250
+        }
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

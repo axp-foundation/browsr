@@ -32,6 +32,7 @@ pub struct HostUiState {
     page_window: PageWindow,
     attached: bool,
     view_epoch: u64,
+    tab_zoom_milli: std::collections::BTreeMap<u64, u32>,
     cached_capture: Option<(u64, String, String)>,
 }
 
@@ -86,6 +87,7 @@ impl HostUiState {
             page_window: PageWindow::default(),
             attached: false,
             view_epoch: 1,
+            tab_zoom_milli: std::collections::BTreeMap::new(),
             cached_capture: None,
         }
     }
@@ -118,6 +120,22 @@ impl HostUiState {
     /// Store the size of the page area. Returns `false` when it stays the same.
     pub fn set_page_size(&mut self, size: (u32, u32)) -> bool {
         std::mem::replace(&mut self.page_size, size) != size
+    }
+
+    /// Return the authoritative per-tab zoom override in milli-scale units, if set.
+    #[must_use]
+    pub(crate) fn tab_zoom_milli(&self, tab_id: u64) -> Option<u32> {
+        self.tab_zoom_milli.get(&tab_id).copied()
+    }
+
+    /// Store the authoritative per-tab zoom level in milli-scale units and return the full map.
+    pub(crate) fn set_tab_zoom_milli(
+        &mut self,
+        tab_id: u64,
+        zoom_milli: u32,
+    ) -> std::collections::BTreeMap<u64, u32> {
+        self.tab_zoom_milli.insert(tab_id, zoom_milli);
+        self.tab_zoom_milli.clone()
     }
 
     /// Return the window that shows the pages.

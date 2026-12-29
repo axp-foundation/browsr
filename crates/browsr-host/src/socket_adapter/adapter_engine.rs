@@ -261,6 +261,19 @@ impl EngineAdapter for SocketPairAdapter {
         }
     }
 
+    async fn set_page_zoom(&self, frame_id: u64, zoom_milli: u32) -> Result<(), HostError> {
+        match self
+            .call(HostToRenderer::SetPageZoom {
+                frame_id,
+                zoom_milli,
+            })
+            .await?
+        {
+            RendererToHost::ControlGenAck { .. } => Ok(()),
+            other => Err(unexpected_or_error(other, "ControlGenAck")),
+        }
+    }
+
     async fn capture(
         &self,
         frame_id: u64,

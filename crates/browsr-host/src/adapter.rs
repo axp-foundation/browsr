@@ -253,6 +253,17 @@ pub trait EngineAdapter: Send + Sync {
         async { Ok(()) }
     }
 
+    /// Set the per-frame page zoom level in milli-scale units (`1000` = 100%).
+    ///
+    /// Adapters without a layout engine keep the default, which does nothing.
+    fn set_page_zoom(
+        &self,
+        _frame_id: u64,
+        _zoom_milli: u32,
+    ) -> impl Future<Output = Result<(), HostError>> + Send {
+        async { Ok(()) }
+    }
+
     /// Capture a bounded RGBA8 visual snapshot of `frame_id`. Only the person at the screen sees it.
     fn capture(
         &self,

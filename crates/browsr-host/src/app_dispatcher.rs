@@ -1,6 +1,6 @@
 //! Authoritative [`browsr_app::AppDispatcher`] implementation backed by [`BrowserServerState`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use browsr_app::{
@@ -28,7 +28,6 @@ pub(super) const WORKSPACES_URI: &str = "state://browser/workspaces";
 /// Host-owned [`AppDispatcher`] executing typed commands against [`BrowserServerState`].
 pub struct HostAppDispatcher<A: EngineAdapter + 'static> {
     pub(super) state: Arc<BrowserServerState<A>>,
-    tab_zoom_milli: StdMutex<BTreeMap<u64, u32>>,
     pub(super) split_pane_windows: StdMutex<BTreeSet<u64>>,
 }
 
@@ -38,7 +37,6 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
     pub fn new(state: Arc<BrowserServerState<A>>) -> Self {
         Self {
             state,
-            tab_zoom_milli: StdMutex::new(BTreeMap::new()),
             split_pane_windows: StdMutex::new(BTreeSet::new()),
         }
     }
@@ -202,7 +200,7 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
         ))
     }
 
-    fn exec_zoom(
+    async fn exec_zoom(
         &self,
         cmd: &BrowserCommand,
         ctx: &CommandContext,
@@ -215,11 +213,11 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             ));
         }
         let prev = self.check_uri_rev(UI_URI, ctx)?;
-        let mut guard = self
-            .tab_zoom_milli
-            .lock()
-            .map_err(|_| AppError::Engine("zoom mutex poisoned".to_owned()))?;
-        let cur = guard.get(&tab_id).copied().unwrap_or(ZOOM_DEFAULT_MILLI);
+        let cur = self
+            .state
+            .with_ui_state(|ui| ui.tab_zoom_milli(tab_id))
+            .map_err(|e| AppError::Engine(e.to_string()))?
+            .unwrap_or(ZOOM_DEFAULT_MILLI);
         let next = match delta {
             Some(d) => step_zoom_milli(cur, d)?,
             None => ZOOM_DEFAULT_MILLI,
@@ -234,20 +232,46 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
                 Vec::new(),
             ));
         }
-        guard.insert(tab_id, next);
+        if let Ok(tab) = self.state.get_tab(tab_id).await
+            && tab.root_frame_id != 0
+            && next != cur
+        {
+            self.state
+                .adapter()
+                .set_page_zoom(tab.root_frame_id, next)
+                .await
+                .map_err(|e| Self::map_host_error(UI_URI, tab_id, e))?;
+        }
+        let zoom_map = self
+            .state
+            .with_ui_state(|ui| ui.set_tab_zoom_milli(tab_id, next))
+            .map_err(|e| AppError::Engine(e.to_string()))?;
+        let snapshot_json = serde_json::to_string(&json!({
+            "tab_id": tab_id,
+            "zoom_milli": next,
+            "tab_zoom_milli": zoom_map,
+        }))
+        .unwrap_or_else(|_| "{}".to_owned());
         let rev = self.state.next_rev();
         self.state.notify_state_changed(UI_URI, rev);
-        let ev = DomainEvent::TabZoomChanged {
-            tab_id,
-            zoom_milli: next,
-        };
+        let events = vec![
+            DomainEvent::TabZoomChanged {
+                tab_id,
+                zoom_milli: next,
+            },
+            DomainEvent::StateChanged {
+                uri: UI_URI,
+                revision: rev,
+                snapshot_json,
+            },
+        ];
         Ok(Self::make_receipt(
             cmd,
             ctx,
             prev,
             rev,
             vec![UI_URI],
-            vec![ev],
+            events,
         ))
     }
 
@@ -341,10 +365,11 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             } => {
                 self.check_agent_control(*tab_id, &ctx).await?;
                 self.exec_zoom(&cmd, &ctx, *tab_id, Some(*delta_milli))
+                    .await
             }
             BrowserCommand::ResetTabZoom { tab_id } => {
                 self.check_agent_control(*tab_id, &ctx).await?;
-                self.exec_zoom(&cmd, &ctx, *tab_id, None)
+                self.exec_zoom(&cmd, &ctx, *tab_id, None).await
             }
             BrowserCommand::CreateTab { .. }
             | BrowserCommand::CloseTab { .. }
@@ -432,11 +457,9 @@ impl<A: EngineAdapter + 'static> AppDispatcher for HostAppDispatcher<A> {
                 }
                 BrowserQuery::GetTabZoom { tab_id } => {
                     let zoom_milli = self
-                        .tab_zoom_milli
-                        .lock()
-                        .map_err(|_| AppError::Engine("zoom mutex poisoned".to_owned()))?
-                        .get(&tab_id)
-                        .copied()
+                        .state
+                        .with_ui_state(|ui| ui.tab_zoom_milli(tab_id))
+                        .map_err(|e| AppError::Engine(e.to_string()))?
                         .unwrap_or(ZOOM_DEFAULT_MILLI);
                     Ok(QueryResponse::TabZoom { tab_id, zoom_milli })
                 }
