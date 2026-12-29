@@ -25,25 +25,16 @@ browsr-engine-layout = { workspace = true }
 browsr-engine-paint = { workspace = true }
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
-rastr = { workspace = true, default-features = false, features = ["cpu"] }
 shapr = { workspace = true, features = ["bundled-fonts"] }
-stylr = { workspace = true }
-brotli = { workspace = true }
-cssparser = { workspace = true }
 ecmar = { workspace = true }
 ecmar-wasm = { workspace = true, default-features = false }
 encoding_rs = { workspace = true }
-flate2 = { workspace = true }
 getrandom = { workspace = true }
-html5ever = { workspace = true }
 image = { workspace = true }
-markup5ever = { workspace = true }
 ring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 skrifa = { workspace = true }
-taffy = { workspace = true }
-tendril = { workspace = true }
 thiserror = { workspace = true }
 unicode-segmentation = { workspace = true }
 url = { workspace = true }
