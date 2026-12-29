@@ -350,6 +350,8 @@ fn apply_flex_shorthand(s: &mut ComputedStyle, value: &str, ctx: &LengthContext)
                     (grow, after_grow) = (Some(n), true);
                 } else if shrink.is_none() && after_grow {
                     shrink = Some(n);
+                } else if basis.is_none() && n == 0.0 {
+                    (basis, after_grow) = (Some(Length::Px(0.0)), false);
                 } else {
                     return;
                 }
@@ -887,6 +889,9 @@ mod tests {
             ("auto", 1.0, 1.0, Length::Auto),
             ("initial", 0.0, 1.0, Length::Auto),
             ("1", 1.0, 1.0, Length::Percent(0.0)),
+            ("1 1 0", 1.0, 1.0, Length::Px(0.0)),
+            ("1 0 0", 1.0, 0.0, Length::Px(0.0)),
+            ("0 0 0", 0.0, 0.0, Length::Px(0.0)),
             ("2 3", 2.0, 3.0, Length::Percent(0.0)),
             ("4 5 6px", 4.0, 5.0, Length::Px(6.0)),
             ("7% 8", 8.0, 1.0, Length::Percent(7.0)),
