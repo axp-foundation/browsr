@@ -39,7 +39,7 @@ function printHelp() {
 Options:
   --only S01,S14             Run only comma-separated site IDs.
   --compare <old.json>       Compare results against an older result JSON file.
-  --binary <path>            Path to axp-browser binary (default: /mnt/tmp/axp-bench/<sha>/axp-browser).
+  --binary <path>            Path to browsr binary (default: /mnt/tmp/axp-bench/<sha>/browsr).
   --snapshot <name>          Snapshot name under ${SITE_COVERAGE_ROOT}/ (default: ${FALLBACK_SNAPSHOT}; falls back to ${FALLBACK_SNAPSHOT} per missing site).
   --out <path>               Output JSON path (default: ${RESULTS_ROOT}/<sha>-<timestamp>.json).
   --timeout-secs <n>         Per-page timeout in seconds (default: 20).
@@ -50,7 +50,7 @@ Options:
   --first-diff <site>        Print the first elements in document order that differ while their parent matches.
   --results <path>           Result JSON file to inspect with --first-diff or --sheet (default: latest in ${RESULTS_ROOT}).
   --limit <n>                Maximum diffs printed by --first-diff (default: 25).
-  --sheet <out.png>          Build side-by-side Chrome vs axp-browser comparison sheet image(s) using ffmpeg.
+  --sheet <out.png>          Build side-by-side Chrome vs browsr comparison sheet image(s) using ffmpeg.
   --help, -h                 Show this help message.
 `);
 }
@@ -1956,12 +1956,12 @@ async function main() {
     console.log(`Note: Chrome boxes cache not found (${chromeBoxesPath}); reporting boxes=n/a.`);
   }
 
-  const binaryPath = opts.binary ?? `/mnt/tmp/axp-bench/${sha}/axp-browser`;
-  if (path.basename(binaryPath) !== "axp-browser") {
-    throw new Error(`--binary must keep file name 'axp-browser', got: ${binaryPath}`);
+  const binaryPath = opts.binary ?? `/mnt/tmp/axp-bench/${sha}/browsr`;
+  if (path.basename(binaryPath) !== "browsr") {
+    throw new Error(`--binary must keep file name 'browsr', got: ${binaryPath}`);
   }
   if (!fs.existsSync(binaryPath)) {
-    throw new Error(`axp-browser binary not found: ${binaryPath}`);
+    throw new Error(`browsr binary not found: ${binaryPath}`);
   }
 
   const outPath = opts.out ?? path.join(RESULTS_ROOT, `${sha}-${stamp}.json`);

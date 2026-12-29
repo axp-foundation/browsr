@@ -9,13 +9,13 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 1
 fi
 
-cargo build --release -p axp-browser-bin --no-default-features --features desktop --bin axp-browser
+cargo build --release -p browsr-bin --no-default-features --features desktop --bin browsr
 
 target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
-bin="${target_dir}/release/axp-browser"
+bin="${target_dir}/release/browsr"
 
 if [[ ! -x "$bin" ]]; then
-    echo "axp-browser binary not found at $bin" >&2
+    echo "browsr binary not found at $bin" >&2
     exit 1
 fi
 

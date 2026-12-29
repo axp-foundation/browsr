@@ -18,79 +18,79 @@ errors: list[str] = []
 MAX_NON_TEST_LINES = 800
 MAX_MAIN_LINES = 30
 UNSAFE_ALLOWED_CRATES = {
-    "axp-browser-ipc",
-    "axp-browser-sandbox",
-    "axp-browser-macos-events",
+    "browsr-ipc",
+    "browsr-sandbox",
+    "browsr-macos-events",
 }
 
 ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
-    "axp-browser-proto": set(),
-    "axp-browser-sandbox": set(),
-    "axp-browser-macos-events": set(),
-    "axp-browser-store": set(),
-    "axp-browser-ui": {"axp-browser-proto"},
-    "axp-browser-compositor": {
-        "axp-browser-proto",
-        "axp-browser-present",
-        "axp-browser-ui",
+    "browsr-proto": set(),
+    "browsr-sandbox": set(),
+    "browsr-macos-events": set(),
+    "browsr-store": set(),
+    "browsr-ui": {"browsr-proto"},
+    "browsr-compositor": {
+        "browsr-proto",
+        "browsr-present",
+        "browsr-ui",
     },
-    "axp-browser-offscreen": {
-        "axp-browser-proto",
-        "axp-browser-present",
-        "axp-browser-ui",
-        "axp-browser-compositor",
+    "browsr-offscreen": {
+        "browsr-proto",
+        "browsr-present",
+        "browsr-ui",
+        "browsr-compositor",
     },
-    "axp-browser-ipc": {"axp-browser-proto"},
-    "axp-browser-engine-core": {"axp-browser-proto", "axp-browser-ipc"},
-    "axp-browser-net": {"axp-browser-proto"},
-    "axp-browser-projection": {"axp-browser-proto"},
-    "axp-browser-present": {"axp-browser-proto", "axp-browser-ipc"},
-    "axp-browser-host": {
-        "axp-browser-proto",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
-        "axp-browser-store",
-        "axp-browser-net",
-        "axp-browser-projection",
-        "axp-browser-present",
-        "axp-browser-ui",
-        "axp-browser-compositor",
-        "axp-browser-offscreen",
-        "axp-browser-sync",
-        "axp-browser-ai",
-        "axp-browser-ext",
+    "browsr-ipc": {"browsr-proto"},
+    "browsr-engine-core": {"browsr-proto", "browsr-ipc"},
+    "browsr-net": {"browsr-proto"},
+    "browsr-projection": {"browsr-proto"},
+    "browsr-present": {"browsr-proto", "browsr-ipc"},
+    "browsr-host": {
+        "browsr-proto",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-store",
+        "browsr-net",
+        "browsr-projection",
+        "browsr-present",
+        "browsr-ui",
+        "browsr-compositor",
+        "browsr-offscreen",
+        "browsr-sync",
+        "browsr-ai",
+        "browsr-ext",
     },
-    "axp-browser-client": {"axp-browser-proto"},
-    "axp-browser-sync": {"axp-browser-proto"},
-    "axp-browser-ai": {"axp-browser-proto", "axp-browser-net"},
-    "axp-browser-ext": {
-        "axp-browser-proto",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
-        "axp-browser-net",
+    "browsr-client": {"browsr-proto"},
+    "browsr-sync": {"browsr-proto"},
+    "browsr-ai": {"browsr-proto", "browsr-net"},
+    "browsr-ext": {
+        "browsr-proto",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-net",
     },
-    "axp-browser-shell": {"axp-browser-proto", "axp-browser-present", "axp-browser-ui"},
-    "axp-browser-media": {"axp-browser-proto", "axp-browser-ipc", "axp-browser-sandbox"},
-    "axp-browser-bin": {
-        "axp-browser-proto",
-        "axp-browser-ipc",
-        "axp-browser-engine-core",
-        "axp-browser-sandbox",
-        "axp-browser-macos-events",
-        "axp-browser-net",
-        "axp-browser-projection",
-        "axp-browser-present",
-        "axp-browser-host",
-        "axp-browser-media",
-        "axp-browser-shell",
-        "axp-browser-offscreen",
-        "axp-browser-compositor",
-        "axp-browser-ui",
+    "browsr-shell": {"browsr-proto", "browsr-present", "browsr-ui"},
+    "browsr-media": {"browsr-proto", "browsr-ipc", "browsr-sandbox"},
+    "browsr-bin": {
+        "browsr-proto",
+        "browsr-ipc",
+        "browsr-engine-core",
+        "browsr-sandbox",
+        "browsr-macos-events",
+        "browsr-net",
+        "browsr-projection",
+        "browsr-present",
+        "browsr-host",
+        "browsr-media",
+        "browsr-shell",
+        "browsr-offscreen",
+        "browsr-compositor",
+        "browsr-ui",
     },
 }
 
 FORBIDDEN_DEPS: dict[str, set[str]] = {
-    "axp-browser-proto": {
+    "browsr-proto": {
         "axp-core",
         "axp-transport",
         "axp-sandbox",
@@ -110,15 +110,15 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "vello",
         "webrender",
     },
-    "axp-browser-projection": {
+    "browsr-projection": {
         "axp-core",
         "axp-transport",
         "axp-sandbox",
-        "axp-browser-net",
-        "axp-browser-present",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
-        "axp-browser-host",
+        "browsr-net",
+        "browsr-present",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-host",
         "rkyv",
         "landlock",
         "seccompiler",
@@ -134,10 +134,10 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "vello",
         "webrender",
     },
-    "axp-browser-net": {
-        "axp-browser-projection",
-        "axp-browser-present",
-        "axp-browser-host",
+    "browsr-net": {
+        "browsr-projection",
+        "browsr-present",
+        "browsr-host",
         "v8",
         "mozjs",
         "servo",
@@ -145,12 +145,12 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "html5ever",
         "cssparser",
     },
-    "axp-browser-engine-core": {
-        "axp-browser-host",
-        "axp-browser-net",
-        "axp-browser-sandbox",
-        "axp-browser-present",
-        "axp-browser-projection",
+    "browsr-engine-core": {
+        "browsr-host",
+        "browsr-net",
+        "browsr-sandbox",
+        "browsr-present",
+        "browsr-projection",
         "axp-core",
         "axp-transport",
         "axp-sandbox",
@@ -166,97 +166,97 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "hyper-util",
         "reqwest",
     },
-    "axp-browser-client": {
-        "axp-browser-engine-core",
-        "axp-browser-host",
-        "axp-browser-ipc",
-        "axp-browser-net",
-        "axp-browser-present",
-        "axp-browser-projection",
-        "axp-browser-sandbox",
+    "browsr-client": {
+        "browsr-engine-core",
+        "browsr-host",
+        "browsr-ipc",
+        "browsr-net",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-sandbox",
     },
-    "axp-browser-sync": {
-        "axp-browser-host",
-        "axp-browser-engine-core",
-        "axp-browser-ipc",
-        "axp-browser-net",
-        "axp-browser-sandbox",
-        "axp-browser-present",
-        "axp-browser-projection",
+    "browsr-sync": {
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-ipc",
+        "browsr-net",
+        "browsr-sandbox",
+        "browsr-present",
+        "browsr-projection",
         "winit",
         "wgpu",
     },
-    "axp-browser-ai": {
-        "axp-browser-host",
-        "axp-browser-engine-core",
-        "axp-browser-shell",
-        "axp-browser-present",
-        "axp-browser-projection",
-        "axp-browser-sandbox",
-        "axp-browser-ipc",
-        "axp-browser-sync",
-        "axp-browser-client",
-        "axp-browser-bin",
+    "browsr-ai": {
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-sandbox",
+        "browsr-ipc",
+        "browsr-sync",
+        "browsr-client",
+        "browsr-bin",
         "winit",
         "wgpu",
     },
-    "axp-browser-ext": {
-        "axp-browser-host",
-        "axp-browser-engine-core",
-        "axp-browser-shell",
-        "axp-browser-present",
-        "axp-browser-projection",
-        "axp-browser-ai",
-        "axp-browser-sync",
-        "axp-browser-client",
-        "axp-browser-bin",
+    "browsr-ext": {
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-ai",
+        "browsr-sync",
+        "browsr-client",
+        "browsr-bin",
         "winit",
         "wgpu",
     },
-    "axp-browser-host": {
+    "browsr-host": {
         "winit",
         "wgpu",
         "html5ever",
         "cssparser",
     },
-    "axp-browser-shell": {
-        "axp-browser-host",
-        "axp-browser-engine-core",
-        "axp-browser-net",
-        "axp-browser-sandbox",
-        "axp-browser-ipc",
-        "axp-browser-projection",
+    "browsr-shell": {
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-net",
+        "browsr-sandbox",
+        "browsr-ipc",
+        "browsr-projection",
         "html5ever",
         "cssparser",
         "boa_engine",
     },
-    "axp-browser-media": {
-        "axp-browser-host",
-        "axp-browser-engine-core",
-        "axp-browser-net",
-        "axp-browser-shell",
-        "axp-browser-present",
-        "axp-browser-projection",
-        "axp-browser-ai",
-        "axp-browser-sync",
-        "axp-browser-ext",
+    "browsr-media": {
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-net",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-ai",
+        "browsr-sync",
+        "browsr-ext",
         "winit",
         "wgpu",
     },
-    "axp-browser-store": {
-        "axp-browser-host",
-        "axp-browser-bin",
-        "axp-browser-engine-core",
-        "axp-browser-shell",
-        "axp-browser-present",
-        "axp-browser-projection",
-        "axp-browser-net",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
+    "browsr-store": {
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-sandbox",
         "winit",
         "wgpu",
     },
-    "axp-browser-ui": {
+    "browsr-ui": {
         "winit",
         "wgpu",
         "rendr",
@@ -264,43 +264,43 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "skrifa",
         "tokio",
         "redb",
-        "axp-browser-shell",
-        "axp-browser-host",
-        "axp-browser-bin",
-        "axp-browser-engine-core",
-        "axp-browser-net",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
-        "axp-browser-present",
-        "axp-browser-projection",
-        "axp-browser-store",
+        "browsr-shell",
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-present",
+        "browsr-projection",
+        "browsr-store",
     },
-    "axp-browser-compositor": {
+    "browsr-compositor": {
         "winit",
         "wgpu",
         "rendr",
-        "axp-browser-shell",
-        "axp-browser-host",
-        "axp-browser-bin",
-        "axp-browser-engine-core",
-        "axp-browser-net",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
-        "axp-browser-store",
+        "browsr-shell",
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-store",
         "redb",
     },
-    "axp-browser-offscreen": {
+    "browsr-offscreen": {
         "winit",
         "wgpu",
         "rendr",
-        "axp-browser-shell",
-        "axp-browser-host",
-        "axp-browser-bin",
-        "axp-browser-engine-core",
-        "axp-browser-net",
-        "axp-browser-ipc",
-        "axp-browser-sandbox",
-        "axp-browser-store",
+        "browsr-shell",
+        "browsr-host",
+        "browsr-bin",
+        "browsr-engine-core",
+        "browsr-net",
+        "browsr-ipc",
+        "browsr-sandbox",
+        "browsr-store",
         "redb",
     },
 }
@@ -470,7 +470,7 @@ else:
                 )
 
         # Minimal main.rs check
-        if rel == pathlib.Path("crates/axp-browser-bin/src/main.rs"):
+        if rel == pathlib.Path("crates/browsr-bin/src/main.rs"):
             if len(lines) > MAX_MAIN_LINES:
                 errors.append(
                     f"{rel}: {len(lines)} lines exceeds max {MAX_MAIN_LINES}"
@@ -503,15 +503,15 @@ else:
                     )
 
         # Extension broker: forbid unsafe precompiled wasm deserialization
-        if crate_name == "axp-browser-ext" and "src" in rel.parts:
+        if crate_name == "browsr-ext" and "src" in rel.parts:
             for lineno, line in enumerate(cleaned.splitlines(), start=1):
                 if "Module::deserialize" in line:
                     errors.append(
-                        f"{rel}:{lineno}: `Module::deserialize` is forbidden in `axp-browser-ext`"
+                        f"{rel}:{lineno}: `Module::deserialize` is forbidden in `browsr-ext`"
                     )
                 if "Component::deserialize" in line:
                     errors.append(
-                        f"{rel}:{lineno}: `Component::deserialize` is forbidden in `axp-browser-ext`"
+                        f"{rel}:{lineno}: `Component::deserialize` is forbidden in `browsr-ext`"
                     )
             for lineno, line in enumerate(lines, start=1):
                 stripped = line.strip()
@@ -519,7 +519,7 @@ else:
                     continue
                 if ".cwasm" in line:
                     errors.append(
-                        f"{rel}:{lineno}: `.cwasm` precompiled artifacts are forbidden in `axp-browser-ext`"
+                        f"{rel}:{lineno}: `.cwasm` precompiled artifacts are forbidden in `browsr-ext`"
                     )
 
 # 2. Crate layer boundaries + consolidated tests/all.rs check
@@ -563,9 +563,9 @@ for crate_dir in sorted(CRATES_DIR.iterdir()):
                 errors.append(
                     f"{rel_manifest}: workspace dependency `{dep_name}` violates layer boundary"
                 )
-            if dep_name == "axp-browser-bin":
+            if dep_name == "browsr-bin":
                 errors.append(
-                    f"{rel_manifest}: library crate must not depend on `axp-browser-bin`"
+                    f"{rel_manifest}: library crate must not depend on `browsr-bin`"
                 )
 
     # Check forbidden dependencies
@@ -576,12 +576,12 @@ for crate_dir in sorted(CRATES_DIR.iterdir()):
                 f"{rel_manifest}: forbidden dependency `{dep_name}` for `{crate_name}`"
             )
 
-    # Check axp-browser-proto never enables axp-proto preview feature
-    if crate_name == "axp-browser-proto" and "axp-proto" in all_deps:
+    # Check browsr-proto never enables axp-proto preview feature
+    if crate_name == "browsr-proto" and "axp-proto" in all_deps:
         spec = all_deps["axp-proto"]
         if isinstance(spec, dict) and "preview" in spec.get("features", []):
             errors.append(
-                f"{rel_manifest}: `axp-browser-proto` must not enable `axp-proto/preview`"
+                f"{rel_manifest}: `browsr-proto` must not enable `axp-proto/preview`"
             )
 
     # Check consolidated tests/all.rs rule
@@ -619,8 +619,8 @@ def non_test_prefix(lines: list[str]) -> list[str]:
     return out
 
 
-# (a) Synthetic artifact ban outside axp-browser-media and axp-browser-present
-SYNTHETIC_ARTIFACT_ALLOWED_CRATES = {"axp-browser-media", "axp-browser-present"}
+# (a) Synthetic artifact ban outside browsr-media and browsr-present
+SYNTHETIC_ARTIFACT_ALLOWED_CRATES = {"browsr-media", "browsr-present"}
 RAW_PNG_MAGIC_RE = re.compile(
     r"\b(?:0x89\s*,\s*0x50\s*,\s*0x4[Ee]\s*,\s*0x47|137\s*,\s*80\s*,\s*78\s*,\s*71)\b"
 )
@@ -650,7 +650,7 @@ if CRATES_DIR.is_dir():
                 )
 
 # (b) Inline base64 / data URL ban (HI-5) in provider non-test code
-PROVIDER_DIR = CRATES_DIR / "axp-browser-host" / "src" / "server" / "provider"
+PROVIDER_DIR = CRATES_DIR / "browsr-host" / "src" / "server" / "provider"
 if PROVIDER_DIR.is_dir():
     for rs_file in sorted(PROVIDER_DIR.rglob("*.rs")):
         rel = rs_file.relative_to(ROOT)
@@ -677,8 +677,8 @@ DESKTOP_SPLIT_BRAIN_RE = re.compile(
 )
 DIRECT_SEND_INPUT_RE = re.compile(r"\.adapter\(\)\s*\.\s*send_input\(")
 SPLIT_BRAIN_SRC_DIRS = [
-    CRATES_DIR / "axp-browser-bin" / "src",
-    CRATES_DIR / "axp-browser-shell" / "src",
+    CRATES_DIR / "browsr-bin" / "src",
+    CRATES_DIR / "browsr-shell" / "src",
 ]
 for src_dir in SPLIT_BRAIN_SRC_DIRS:
     if not src_dir.is_dir():
@@ -689,7 +689,7 @@ for src_dir in SPLIT_BRAIN_SRC_DIRS:
             continue
         raw = rs_file.read_text(encoding="utf-8")
         cleaned_lines = non_test_prefix(strip_rust_comments_and_strings(raw).splitlines())
-        is_desktop_control = rel == pathlib.Path("crates/axp-browser-bin/src/desktop_control.rs")
+        is_desktop_control = rel == pathlib.Path("crates/browsr-bin/src/desktop_control.rs")
         for lineno, line in enumerate(cleaned_lines, start=1):
             match = DESKTOP_SPLIT_BRAIN_RE.search(line)
             if match:
@@ -719,7 +719,7 @@ if PROVIDER_DIR.is_dir():
         for lineno, line in enumerate(non_test_prefix(raw_lines), start=1):
             if line.strip().startswith("//"):
                 continue
-            for token in ("axp_browser_store::", "daily_store(", "persistent_store("):
+            for token in ("browsr_store::", "daily_store(", "persistent_store("):
                 if token in line:
                     errors.append(
                         f"{rel}:{lineno}: direct `{token}` access is forbidden in provider "
@@ -727,8 +727,8 @@ if PROVIDER_DIR.is_dir():
                     )
 
 # (e) Orlo font asset SHA-256 parity between engine-core and shell
-ORLO_CORE_DIR = CRATES_DIR / "axp-browser-engine-core" / "assets" / "fonts" / "orlo"
-ORLO_SHELL_DIR = CRATES_DIR / "axp-browser-shell" / "assets" / "fonts" / "orlo"
+ORLO_CORE_DIR = CRATES_DIR / "browsr-engine-core" / "assets" / "fonts" / "orlo"
+ORLO_SHELL_DIR = CRATES_DIR / "browsr-shell" / "assets" / "fonts" / "orlo"
 if not ORLO_CORE_DIR.is_dir():
     errors.append(f"{ORLO_CORE_DIR.relative_to(ROOT)}: missing Orlo font asset directory")
 elif not ORLO_SHELL_DIR.is_dir():
@@ -786,7 +786,7 @@ COMMON_LEAKS = [
     (re.compile(r"\bAGENTS\.md\b"), "AGENTS.md"),
     (re.compile(r"/data/Projects/"), "/data/Projects/"),
     (re.compile(r"/mnt/"), "/mnt/"),
-    (re.compile(r"crates/axp-browser-"), "crates/axp-browser-"),
+    (re.compile(r"crates/browsr-"), "crates/browsr-"),
     (re.compile(r"\bsrc/"), "src/"),
 ]
 STRICT_PUBLIC_DOCS = {ROOT / "README.md", ROOT / "CHANGELOG.md"}

@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Workspace rules for `axp-browser` — standalone, multi-process Rust browser serving AXP v1.0 natively with on-demand visual presentation.
+Workspace rules for `browsr` — standalone, multi-process Rust browser serving AXP v1.0 natively with on-demand visual presentation.
 
 ## Module-Root Wiring Only
 
 - `src/lib.rs` and `src/**/mod.rs` hold ONLY crate/module docs, `mod` declarations, and `pub use` re-exports.
 - NEVER place `fn`, `struct`, `enum`, `trait`, `impl`, `const`, `static`, `type`, `union`, or `macro_rules!` in `lib.rs` or `mod.rs`. Put them in focused sibling files and re-export from the root.
-- Keep `crates/axp-browser-bin/src/main.rs` at `<= 30` lines, delegating directly to `axp_browser_bin::run`.
+- Keep `crates/browsr-bin/src/main.rs` at `<= 30` lines, delegating directly to `browsr_bin::run`.
 
 ## File & Function Size Caps
 
@@ -19,17 +19,26 @@ Enforced automatically by `scripts/check-hygiene.sh`. Never break these layer bo
 
 | Crate | Allowed workspace deps | Hard prohibitions |
 | --- | --- | --- |
-| `axp-browser-proto` | None | Zero engine, host, IPC, net, sandbox, or `axp-proto` `preview` deps |
-| `axp-browser-sandbox` | None | Zero workspace deps; cross-OS renderer isolation only |
-| `axp-browser-macos-events` | None | Zero workspace deps; minimal macOS `NSAppleEventManager` shim wired only from `axp-browser-bin` |
-| `axp-browser-ipc` | `axp-browser-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
-| `axp-browser-engine-core` | `axp-browser-proto`, `axp-browser-ipc` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
-| `axp-browser-net` | `axp-browser-proto` | Zero engine, projection, present, or host deps; never parse HTML/CSS/JS/images |
-| `axp-browser-projection` | `axp-browser-proto` | Zero JS, paint, Skia, WebRender, net, IPC, sandbox, or host deps |
-| `axp-browser-present` | `axp-browser-proto`, `axp-browser-ipc` | Zero engine, host, or net deps |
-| `axp-browser-host` | `axp-browser-proto`, `axp-browser-ipc`, `axp-browser-sandbox`, `axp-browser-net`, `axp-browser-projection`, `axp-browser-present`, `axp-browser-compositor`, `axp-browser-offscreen` | Never parse untrusted HTML, CSS, JS, or image bytes in the host process |
-| `axp-browser-client` | `axp-browser-proto` | Leaf SDK crate; zero engine, host, net, sandbox, IPC, projection, or present deps |
-| `axp-browser-bin` | Any library crate | Leaf binary only; no library crate may depend on it |
+| `browsr-proto` | None | Zero engine, host, IPC, net, sandbox, or `axp-proto` `preview` deps |
+| `browsr-sandbox` | None | Zero workspace deps; cross-OS renderer isolation only |
+| `browsr-macos-events` | None | Zero workspace deps; minimal macOS `NSAppleEventManager` shim wired only from `browsr-bin` |
+| `browsr-store` | None | Zero host, bin, engine, shell, present, projection, net, IPC, sandbox, or GUI deps |
+| `browsr-ui` | `browsr-proto` | Zero `winit`, `wgpu`, `rendr`, `vello_cpu`, `skrifa`, `tokio`, `redb`, shell, host, or engine deps |
+| `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
+| `browsr-offscreen` | `browsr-proto`, `browsr-present`, `browsr-ui`, `browsr-compositor` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
+| `browsr-ipc` | `browsr-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
+| `browsr-engine-core` | `browsr-proto`, `browsr-ipc` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
+| `browsr-net` | `browsr-proto` | Zero engine, projection, present, or host deps; never parse HTML/CSS/JS/images |
+| `browsr-projection` | `browsr-proto` | Zero JS, paint, Skia, WebRender, net, IPC, sandbox, or host deps |
+| `browsr-present` | `browsr-proto`, `browsr-ipc` | Zero engine, host, or net deps |
+| `browsr-sync` | `browsr-proto` | Zero host, engine, IPC, net, sandbox, present, projection, or GUI deps |
+| `browsr-ai` | `browsr-proto`, `browsr-net` | Zero host, engine, shell, present, projection, sandbox, IPC, sync, client, or GUI deps |
+| `browsr-ext` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-net` | Zero host, engine, shell, present, projection, AI, sync, client, or GUI deps |
+| `browsr-media` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox` | Zero host, engine, net, shell, present, projection, AI, sync, ext, or GUI deps |
+| `browsr-shell` | `browsr-proto`, `browsr-present`, `browsr-ui` | Zero host, engine, net, sandbox, IPC, projection, HTML/CSS parser, or JS engine deps |
+| `browsr-host` | `browsr-proto`, `browsr-ipc`, `browsr-sandbox`, `browsr-store`, `browsr-net`, `browsr-projection`, `browsr-present`, `browsr-ui`, `browsr-compositor`, `browsr-offscreen`, `browsr-sync`, `browsr-ai`, `browsr-ext` | Never parse untrusted HTML, CSS, JS, or image bytes in the host process |
+| `browsr-client` | `browsr-proto` | Leaf SDK crate; zero engine, host, net, sandbox, IPC, projection, or present deps |
+| `browsr-bin` | Any library crate | Leaf binary only; no library crate may depend on it |
 
 ## ANAS 0.3.0 Engineering Standard
 
@@ -41,7 +50,7 @@ Enforced automatically by `scripts/check-hygiene.sh`. Never break these layer bo
 
 ## Safety & Error Discipline
 
-- `unsafe_code = "deny"` applies workspace-wide. `#[allow(unsafe_code)]` is allowed ONLY inside `crates/axp-browser-ipc`, `crates/axp-browser-sandbox`, and `crates/axp-browser-macos-events`. Every `unsafe` block requires a `// SAFETY:` comment.
+- `unsafe_code = "deny"` applies workspace-wide. `#[allow(unsafe_code)]` is allowed ONLY inside `crates/browsr-ipc`, `crates/browsr-sandbox`, and `crates/browsr-macos-events`. Every `unsafe` block requires a `// SAFETY:` comment.
 - NEVER use `unwrap()`, `expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in non-test library code. Return typed `thiserror` errors.
 - Document every public item (`missing_docs = "warn"` with `-D warnings` in CI).
 - Depend only on stable `axp-proto 1.0` capabilities (`default-features = false` on `axp-core` and `axp-transport`).

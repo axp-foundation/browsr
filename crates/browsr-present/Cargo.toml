@@ -1,0 +1,30 @@
+[package]
+name = "browsr-present"
+description = "OOPIF surface state, bounded latest-frame queue, and presentation modes for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["webrtc"]
+webrtc = ["dep:rtcr"]
+
+[dependencies]
+browsr-ipc = { workspace = true }
+browsr-proto = { workspace = true }
+flate2 = { workspace = true }
+rtcr = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

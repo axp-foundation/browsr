@@ -1,0 +1,63 @@
+[package]
+name = "browsr-bin"
+description = "Thin CLI binary entrypoint for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "browsr_bin"
+path = "src/lib.rs"
+
+[[bin]]
+name = "browsr"
+path = "src/main.rs"
+
+[dependencies]
+browsr-compositor = { workspace = true }
+browsr-engine-core = { workspace = true, default-features = false }
+browsr-host = { workspace = true, default-features = false }
+browsr-ipc = { workspace = true }
+browsr-macos-events = { workspace = true }
+browsr-media = { workspace = true, optional = true }
+browsr-net = { workspace = true }
+browsr-offscreen = { path = "../browsr-offscreen", version = "0.0.0-alpha.1" }
+browsr-present = { workspace = true, default-features = false }
+browsr-proto = { workspace = true }
+browsr-sandbox = { workspace = true }
+browsr-shell = { workspace = true, optional = true }
+browsr-ui = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+subtle = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }
+
+[features]
+default = ["media", "ext", "ai", "sync", "wasm", "ecmar-jit", "webrtc"]
+desktop = ["dep:browsr-shell"]
+media = ["dep:browsr-media"]
+ext = ["browsr-host/ext"]
+ai = ["browsr-host/ai"]
+sync = ["browsr-host/sync"]
+wasm = ["browsr-engine-core/wasm"]
+ecmar-jit = ["browsr-engine-core/ecmar-jit"]
+webrtc = ["browsr-present/webrtc"]
+bench-cpu-clock = ["browsr-engine-core/bench-cpu-clock"]
+site-replay = [
+    "browsr-net/site-replay",
+    "browsr-host/site-replay",
+    "browsr-engine-core/site-replay",
+]
+
+[lints]
+workspace = true

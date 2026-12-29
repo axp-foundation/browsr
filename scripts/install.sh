@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="ml-rust/axp-browser"
+REPO="axp-foundation/browsr"
 VERSION=""
 INSTALL_DIR="${HOME}/.local/bin"
 HEADLESS=0
@@ -9,7 +9,7 @@ ASSUME_YES=0
 
 usage() {
   cat <<'EOF'
-Install axp-browser from GitHub Releases.
+Install browsr from GitHub Releases.
 
 Usage:
   install.sh [options]
@@ -17,7 +17,7 @@ Usage:
 Options:
   --version <vX.Y.Z>  Install a specific release tag (default: latest)
   --dir <path>        Binary install directory (default: ~/.local/bin)
-  --headless          Install the headless binary as axp-browser
+  --headless          Install the headless binary as browsr
   -y, --yes           Non-interactive mode (default behavior)
   -h, --help          Show this help message and exit
 EOF
@@ -140,9 +140,9 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 if [[ "$ASSUME_YES" -eq 0 ]]; then
-  echo "Installing axp-browser ${TAG} (${TARGET}) to ${INSTALL_DIR}..."
+  echo "Installing browsr ${TAG} (${TARGET}) to ${INSTALL_DIR}..."
 else
-  echo "Installing axp-browser ${TAG} (${TARGET}) to ${INSTALL_DIR}..."
+  echo "Installing browsr ${TAG} (${TARGET}) to ${INSTALL_DIR}..."
 fi
 
 curl -fsSL -o "${TMP_DIR}/${ARTIFACT}" "${BASE_URL}/${ARTIFACT}"
@@ -178,14 +178,12 @@ if [[ "$OS" == "linux" ]]; then
   fi
 
   if [[ "$HEADLESS" -eq 1 ]]; then
-    install -m 755 "${SRC_DIR}/axp-browser-headless" "${INSTALL_DIR}/axp-browser"
-    install -m 755 "${SRC_DIR}/axp-browser-headless" "${INSTALL_DIR}/axp-browser-headless"
+    install -m 755 "${SRC_DIR}/browsr-headless" "${INSTALL_DIR}/browsr"
+    install -m 755 "${SRC_DIR}/browsr-headless" "${INSTALL_DIR}/browsr-headless"
   else
-    install -m 755 "${SRC_DIR}/axp-browser" "${INSTALL_DIR}/axp-browser"
-    install -m 755 "${SRC_DIR}/axp-browser-headless" "${INSTALL_DIR}/axp-browser-headless"
+    install -m 755 "${SRC_DIR}/browsr" "${INSTALL_DIR}/browsr"
+    install -m 755 "${SRC_DIR}/browsr-headless" "${INSTALL_DIR}/browsr-headless"
   fi
-
-  ln -sf axp-browser "${INSTALL_DIR}/browsr"
 
   if [[ -f "${SRC_DIR}/browsr.desktop" ]]; then
     DESKTOP_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/applications"
@@ -213,17 +211,16 @@ elif [[ "$OS" == "macos" ]]; then
   cp -R "$SRC_APP" "${APPS_DIR}/Browsr.app"
 
   if [[ "$HEADLESS" -eq 1 ]]; then
-    ln -sf "${APPS_DIR}/Browsr.app/Contents/MacOS/axp-browser-headless" "${INSTALL_DIR}/axp-browser"
+    ln -sf "${APPS_DIR}/Browsr.app/Contents/MacOS/browsr-headless" "${INSTALL_DIR}/browsr"
   else
-    ln -sf "${APPS_DIR}/Browsr.app/Contents/MacOS/axp-browser" "${INSTALL_DIR}/axp-browser"
+    ln -sf "${APPS_DIR}/Browsr.app/Contents/MacOS/browsr" "${INSTALL_DIR}/browsr"
   fi
-  ln -sf "${APPS_DIR}/Browsr.app/Contents/MacOS/axp-browser-headless" "${INSTALL_DIR}/axp-browser-headless"
-  ln -sf axp-browser "${INSTALL_DIR}/browsr"
+  ln -sf "${APPS_DIR}/Browsr.app/Contents/MacOS/browsr-headless" "${INSTALL_DIR}/browsr-headless"
   echo "Installed Browsr.app to ${APPS_DIR}/Browsr.app"
 fi
 
 echo "Verifying installed binary:"
-"${INSTALL_DIR}/axp-browser" --version
+"${INSTALL_DIR}/browsr" --version
 
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*)

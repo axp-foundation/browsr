@@ -14,8 +14,8 @@
         "browser.open"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::open_url_in_profile",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/open_close.rs:18",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService::create_tab)",
+      "current_handler_location": "crates/browsr-host/src/server/provider/open_close.rs:18",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService::create_tab)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -33,10 +33,10 @@
         "dry_run_no_side_effect",
         "ssrf_blocked"
       ],
-      "persistence_recovery": "Tab state persisted to axp-browser-store redb tabs table.",
+      "persistence_recovery": "Tab state persisted to browsr-store redb tabs table.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -52,7 +52,7 @@
         "browser.observe"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::snapshot",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/handlers.rs:47",
+      "current_handler_location": "crates/browsr-host/src/server/provider/handlers.rs:47",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -73,7 +73,7 @@
       "persistence_recovery": "Read-only; snapshot cached per tab revision in observe_cache.",
       "positive_test_id": "all::unix_socket_axp_v1_observe_find_act_and_wait",
       "negative_test_id": "fault_injection::fi02_catches_nav_without_document_change",
-      "evidence_location": "crates/axp-browser-host/tests/all.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
+      "evidence_location": "crates/browsr-host/tests/all.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -92,7 +92,7 @@
         "browser.find"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::find",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/handlers.rs:299",
+      "current_handler_location": "crates/browsr-host/src/server/provider/handlers.rs:299",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -113,7 +113,7 @@
       "persistence_recovery": "Read-only; no persistent state.",
       "positive_test_id": "all::unix_socket_axp_v1_observe_find_act_and_wait",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/all.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
+      "evidence_location": "crates/browsr-host/tests/all.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -129,7 +129,7 @@
         "browser.query"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::query",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/query.rs:29",
+      "current_handler_location": "crates/browsr-host/src/server/provider/query.rs:29",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -150,7 +150,7 @@
       "persistence_recovery": "Read-only; no persistent state.",
       "positive_test_id": null,
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/headless_parity/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
+      "evidence_location": "crates/browsr-host/tests/headless_parity/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -168,7 +168,7 @@
         "browser.act"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::act",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/handlers.rs:342",
+      "current_handler_location": "crates/browsr-host/src/server/provider/handlers.rs:342",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -190,7 +190,7 @@
       "persistence_recovery": "Idempotency key replay tracked in mutation_safety; state lives in renderer.",
       "positive_test_id": "all::unix_socket_axp_v1_observe_find_act_and_wait",
       "negative_test_id": "fault_injection::fi12_catches_stale_handle_reuse_after_navigation",
-      "evidence_location": "crates/axp-browser-host/tests/all.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
+      "evidence_location": "crates/browsr-host/tests/all.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -206,7 +206,7 @@
         "browser.batch"
       ],
       "authoritative_subsystem": "BrowserServerState -> dispatch_browser_capability allowlist",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/batch.rs:19",
+      "current_handler_location": "crates/browsr-host/src/server/provider/batch.rs:19",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -228,7 +228,7 @@
       "persistence_recovery": "Per-step mutations follow each underlying capability's persistence contract.",
       "positive_test_id": null,
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/headless_parity/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
+      "evidence_location": "crates/browsr-host/tests/headless_parity/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -244,7 +244,7 @@
         "browser.wait"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::wait",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/handlers.rs:598",
+      "current_handler_location": "crates/browsr-host/src/server/provider/handlers.rs:598",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -265,7 +265,7 @@
       "persistence_recovery": "Read-only; no persistent state.",
       "positive_test_id": "all::unix_socket_axp_v1_observe_find_act_and_wait",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/all.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
+      "evidence_location": "crates/browsr-host/tests/all.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (interaction_query.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -283,9 +283,9 @@
       "axp_entry_points": [
         "browser.close"
       ],
-      "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::close_tab + axp-browser-store undo",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/open_close.rs:111",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService::close_tab)",
+      "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::close_tab + browsr-store undo",
+      "current_handler_location": "crates/browsr-host/src/server/provider/open_close.rs:111",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService::close_tab)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -302,10 +302,10 @@
         "stale_revision",
         "dry_run_no_side_effect"
       ],
-      "persistence_recovery": "Persisted undo record in axp-browser-store redb undo table.",
+      "persistence_recovery": "Persisted undo record in browsr-store redb undo table.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -323,7 +323,7 @@
         "browser.control"
       ],
       "authoritative_subsystem": "BrowserServerState::control_arbiter (ControlArbiter)",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/control_transfer.rs:27",
+      "current_handler_location": "crates/browsr-host/src/server/provider/control_transfer.rs:27",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -344,7 +344,7 @@
       "persistence_recovery": "In-memory ControlArbiter lease synced with host presence URI.",
       "positive_test_id": "wave7_domains::control_handover_and_resume_transition_arbiter",
       "negative_test_id": "fault_injection::fi11_catches_missing_human_control_enforcement",
-      "evidence_location": "crates/axp-browser-host/tests/wave7_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave7_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -363,7 +363,7 @@
         "browser.transfer"
       ],
       "authoritative_subsystem": "BrowserServerState::control_arbiter (ControlArbiter)",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/control_transfer.rs:355",
+      "current_handler_location": "crates/browsr-host/src/server/provider/control_transfer.rs:355",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -384,7 +384,7 @@
       "persistence_recovery": "Lease state updated atomically on ControlArbiter.",
       "positive_test_id": null,
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/headless_parity/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/headless_parity/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -402,7 +402,7 @@
         "browser.capture"
       ],
       "authoritative_subsystem": "BrowserServerState -> EngineAdapter::capture + ArtifactStore",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/capture.rs:37",
+      "current_handler_location": "crates/browsr-host/src/server/provider/capture.rs:37",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -423,7 +423,7 @@
       "persistence_recovery": "Persisted on disk via ArtifactStore::on_disk when state_dir is configured.",
       "positive_test_id": "capture_acceptance::capture_viewport_chrome_window_targets_return_valid_png_artifacts",
       "negative_test_id": "capture_acceptance::capture_rejects_invalid_target",
-      "evidence_location": "crates/axp-browser-host/tests/capture_acceptance/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/capture_acceptance/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": "Core viewport/chrome/window targets and mask-before-crop covered; remaining compositor targets tracked separately.",
       "axp_wired": true,
       "headless_verified": true,
@@ -444,8 +444,8 @@
         "browser.navigate"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter::navigate",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/nav_tabs.rs:131",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService::{navigate,go_back,go_forward,reload})",
+      "current_handler_location": "crates/browsr-host/src/server/provider/nav_tabs.rs:131",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService::{navigate,go_back,go_forward,reload})",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -467,7 +467,7 @@
       "persistence_recovery": "Committed URL updated in TabRecord and store when durable.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -485,8 +485,8 @@
         "browser.tabs"
       ],
       "authoritative_subsystem": "BrowserServerState::tabs -> EngineAdapter",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/nav_tabs.rs:385",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService::{create_tab,close_tab,activate_tab,list_tabs,duplicate_tab,reopen_closed_tab,set_tab_pinned,set_tab_muted})",
+      "current_handler_location": "crates/browsr-host/src/server/provider/nav_tabs.rs:385",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService::{create_tab,close_tab,activate_tab,list_tabs,duplicate_tab,reopen_closed_tab,set_tab_pinned,set_tab_muted})",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -504,10 +504,10 @@
         "invalid_action",
         "dry_run_no_side_effect"
       ],
-      "persistence_recovery": "Committed tab set persisted to axp-browser-store tabs table.",
+      "persistence_recovery": "Committed tab set persisted to browsr-store tabs table.",
       "positive_test_id": "priority1_domains::tabs_duplicate_reopen_pin_and_mute_operate_live_tabs",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": "Core list/new/switch/close plus duplicate/reopen/pin/unpin/mute/unmute wired; remaining daily_wave2b/tabs.rs ops quarantined.",
       "axp_wired": true,
       "headless_verified": true,
@@ -524,8 +524,8 @@
       "axp_entry_points": [
         "browser.cookies"
       ],
-      "authoritative_subsystem": "axp-browser-net CookieJar via BrowserServerState",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/cookies.rs:18",
+      "authoritative_subsystem": "browsr-net CookieJar via BrowserServerState",
+      "current_handler_location": "crates/browsr-host/src/server/provider/cookies.rs:18",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -546,7 +546,7 @@
       "persistence_recovery": "Cookie jar persisted per profile when durable state_dir is enabled.",
       "positive_test_id": null,
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/headless_parity/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
+      "evidence_location": "crates/browsr-host/tests/headless_parity/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -563,8 +563,8 @@
       "axp_entry_points": [
         "browser.undo"
       ],
-      "authoritative_subsystem": "axp-browser-store undo table + BrowserServerState::tabs",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/undo.rs:16",
+      "authoritative_subsystem": "browsr-store undo table + BrowserServerState::tabs",
+      "current_handler_location": "crates/browsr-host/src/server/provider/undo.rs:16",
       "shared_command_location": null,
       "shadow_implementation": null,
       "supported_modes": [
@@ -582,10 +582,10 @@
         "already_consumed_token",
         "dry_run_no_side_effect"
       ],
-      "persistence_recovery": "Atomic single-use undo record stored in axp-browser-store redb.",
+      "persistence_recovery": "Atomic single-use undo record stored in browsr-store redb.",
       "positive_test_id": null,
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/headless_parity/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
+      "evidence_location": "crates/browsr-host/tests/headless_parity/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (core_nav_tabs.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -598,14 +598,14 @@
       "user_purpose": "List interactive browser chrome controls from HostUiState.",
       "gui_entry_points": [
         "shell.chrome",
-        "axp-browser-ui::ControlRegistry"
+        "browsr-ui::ControlRegistry"
       ],
       "axp_entry_points": [
         "browser.ui.chrome_controls_list"
       ],
       "authoritative_subsystem": "BrowserServerState::commands() -> HostUiState synced with live tabs & measured viewport",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/ui.rs:40",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService)",
+      "current_handler_location": "crates/browsr-host/src/server/provider/ui.rs:40",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -625,7 +625,7 @@
       "persistence_recovery": "Transient UI state derived from authoritative BrowserServerState.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -638,14 +638,14 @@
       "user_purpose": "Invoke a browser chrome control by opaque control_id.",
       "gui_entry_points": [
         "shell.chrome",
-        "axp-browser-ui::ControlRegistry"
+        "browsr-ui::ControlRegistry"
       ],
       "axp_entry_points": [
         "browser.ui.chrome_control_invoke"
       ],
       "authoritative_subsystem": "BrowserServerState::commands() -> HostUiState synced with live tabs & measured viewport",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/ui.rs:73",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService)",
+      "current_handler_location": "crates/browsr-host/src/server/provider/ui.rs:73",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -665,7 +665,7 @@
       "persistence_recovery": "Transient UI state derived from authoritative BrowserServerState.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -678,14 +678,14 @@
       "user_purpose": "Invoke a keyboard shortcut command on the browser UI.",
       "gui_entry_points": [
         "shell.chrome",
-        "axp-browser-ui::ControlRegistry"
+        "browsr-ui::ControlRegistry"
       ],
       "axp_entry_points": [
         "browser.ui.shortcut_invoke"
       ],
       "authoritative_subsystem": "BrowserServerState::commands() -> HostUiState synced with live tabs & measured viewport",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/ui.rs:119",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService)",
+      "current_handler_location": "crates/browsr-host/src/server/provider/ui.rs:119",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -705,7 +705,7 @@
       "persistence_recovery": "Transient UI state derived from authoritative BrowserServerState.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -718,14 +718,14 @@
       "user_purpose": "List browser menu entries and hierarchy from HostUiState.",
       "gui_entry_points": [
         "shell.chrome",
-        "axp-browser-ui::ControlRegistry"
+        "browsr-ui::ControlRegistry"
       ],
       "axp_entry_points": [
         "browser.ui.menu_list"
       ],
       "authoritative_subsystem": "BrowserServerState::commands() -> HostUiState synced with live tabs & measured viewport",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/ui.rs:157",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService)",
+      "current_handler_location": "crates/browsr-host/src/server/provider/ui.rs:157",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -745,7 +745,7 @@
       "persistence_recovery": "Transient UI state derived from authoritative BrowserServerState.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -758,14 +758,14 @@
       "user_purpose": "Invoke a browser menu item command.",
       "gui_entry_points": [
         "shell.chrome",
-        "axp-browser-ui::ControlRegistry"
+        "browsr-ui::ControlRegistry"
       ],
       "axp_entry_points": [
         "browser.ui.menu_invoke"
       ],
       "authoritative_subsystem": "BrowserServerState::commands() -> HostUiState synced with live tabs & measured viewport",
-      "current_handler_location": "crates/axp-browser-host/src/server/provider/ui.rs:183",
-      "shared_command_location": "crates/axp-browser-host/src/commands/ (BrowserCommandService)",
+      "current_handler_location": "crates/browsr-host/src/server/provider/ui.rs:183",
+      "shared_command_location": "crates/browsr-host/src/commands/ (BrowserCommandService)",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -785,7 +785,7 @@
       "persistence_recovery": "Transient UI state derived from authoritative BrowserServerState.",
       "positive_test_id": "w01_lifecycle::w01_full_headless_attach_detach_codriving_isolation_lifecycle",
       "negative_test_id": "w01_lifecycle::w01_negative_cases_leave_no_ghost_state",
-      "evidence_location": "crates/axp-browser-host/tests/w01_lifecycle/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/w01_lifecycle/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -803,8 +803,8 @@
         "browser.windows"
       ],
       "authoritative_subsystem": "BrowserServerState::windows via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/windows.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/windows.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/windows.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/windows.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -824,7 +824,7 @@
       "persistence_recovery": "In-memory host window registry synced with live tab lifecycle.",
       "positive_test_id": "priority1_domains::windows_create_focus_resize_and_close_closes_live_tabs",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": "Core list/create/focus/resize/close wired; minimize/maximize/fullscreen window ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -842,8 +842,8 @@
         "browser.bookmarks"
       ],
       "authoritative_subsystem": "BrowserStore bookmarks table via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/bookmarks_history.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/bookmarks_history.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/bookmarks_history.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/bookmarks_history.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -863,7 +863,7 @@
       "persistence_recovery": "Persisted in BrowserStore redb bookmarks table.",
       "positive_test_id": "priority1_domains::bookmarks_and_automatic_navigation_history_work_and_clear",
       "negative_test_id": "fault_injection::fi15_catches_lost_persistence_across_reopen",
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
       "remaining_gap": "Core list/add/remove wired; extended folder/import/export ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -881,8 +881,8 @@
         "browser.history"
       ],
       "authoritative_subsystem": "BrowserStore history table populated automatically on navigation",
-      "current_handler_location": "crates/axp-browser-host/src/commands/bookmarks_history.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/bookmarks_history.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/bookmarks_history.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/bookmarks_history.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -901,7 +901,7 @@
       "persistence_recovery": "Persisted in BrowserStore redb history table.",
       "positive_test_id": "priority1_domains::bookmarks_and_automatic_navigation_history_work_and_clear",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
       "remaining_gap": "Core list/clear and automatic visit recording wired; delete-range/export ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -918,9 +918,9 @@
       "axp_entry_points": [
         "browser.downloads"
       ],
-      "authoritative_subsystem": "axp-browser-host DownloadManager via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/downloads.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/downloads.rs",
+      "authoritative_subsystem": "browsr-host DownloadManager via BrowserCommandService",
+      "current_handler_location": "crates/browsr-host/src/commands/downloads.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/downloads.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -940,7 +940,7 @@
       "persistence_recovery": "Tracked in DownloadStore and written to configured transfer_root/downloads.",
       "positive_test_id": "priority1_domains::downloads_transfer_real_http_bytes_and_verify_sha256",
       "negative_test_id": "fault_injection::fi09_catches_download_record_without_file_bytes",
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
       "remaining_gap": "Core start/list/get/cancel wired; extended pause/resume/retry ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -957,9 +957,9 @@
       "axp_entry_points": [
         "browser.permissions"
       ],
-      "authoritative_subsystem": "axp-browser-host SitePermissionBroker via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/permissions.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/permissions.rs",
+      "authoritative_subsystem": "browsr-host SitePermissionBroker via BrowserCommandService",
+      "current_handler_location": "crates/browsr-host/src/commands/permissions.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/permissions.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -979,7 +979,7 @@
       "persistence_recovery": "Persisted in SitePermissionBroker.",
       "positive_test_id": "priority1_domains::permissions_block_agent_self_approval_and_allow_human_grant",
       "negative_test_id": "priority1_domains::permissions_block_agent_self_approval_and_allow_human_grant",
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
       "remaining_gap": "Core list/get/set/revoke and human_only grant boundary wired.",
       "axp_wired": true,
       "headless_verified": true,
@@ -996,9 +996,9 @@
       "axp_entry_points": [
         "browser.profiles"
       ],
-      "authoritative_subsystem": "axp-browser-host ProfileRegistry via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/profiles.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/profiles.rs",
+      "authoritative_subsystem": "browsr-host ProfileRegistry via BrowserCommandService",
+      "current_handler_location": "crates/browsr-host/src/commands/profiles.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/profiles.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1018,7 +1018,7 @@
       "persistence_recovery": "Persisted in ProfileRegistry data directory.",
       "positive_test_id": "priority1_domains::profiles_create_and_list_use_real_registry",
       "negative_test_id": "fault_injection::fi13_catches_cross_profile_observation_leak",
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": "Core list/create wired; profile rename/delete ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -1036,8 +1036,8 @@
         "browser.settings"
       ],
       "authoritative_subsystem": "BrowserServerState settings synced live to HostUiState and BrowserStore",
-      "current_handler_location": "crates/axp-browser-host/src/commands/settings.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/settings.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/settings.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/settings.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1057,7 +1057,7 @@
       "persistence_recovery": "Persisted in BrowserStore redb settings table.",
       "positive_test_id": "priority1_domains::settings_apply_live_to_ui_and_reject_invalid_values",
       "negative_test_id": "fault_injection::fi10_catches_settings_record_without_applied_behavior",
-      "evidence_location": "crates/axp-browser-host/tests/priority1_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
+      "evidence_location": "crates/browsr-host/tests/priority1_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (ui_chrome_windows_settings.rs)",
       "remaining_gap": "Core get/set/reset wired with live UI sync.",
       "axp_wired": true,
       "headless_verified": true,
@@ -1075,8 +1075,8 @@
         "browser.frames"
       ],
       "authoritative_subsystem": "BrowserServerState::frame_tree via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/advanced.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/advanced.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/advanced.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/advanced.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1094,7 +1094,7 @@
       "persistence_recovery": "Derived live from authoritative BrowserServerState::frame_tree.",
       "positive_test_id": "advanced_domains::frames_list_and_state_uri_reflect_real_frame_tree",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/advanced_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/advanced_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": "List wired; cross-frame scripting and extended OOPIF inspection ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -1112,8 +1112,8 @@
         "browser.devtools"
       ],
       "authoritative_subsystem": "EngineAdapter::query_devtools via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/advanced.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/advanced.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/advanced.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/advanced.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1132,7 +1132,7 @@
       "persistence_recovery": "Ephemeral read-only observation from live renderer state.",
       "positive_test_id": "advanced_domains::devtools_query_delegates_to_real_engine_adapter",
       "negative_test_id": "advanced_domains::unimplemented_debugger_pause_and_social_remain_rejected",
-      "evidence_location": "crates/axp-browser-host/tests/advanced_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/advanced_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": "Observation (snapshot/console/network/perf) wired; debugger_pause and social remain honestly missing.",
       "axp_wired": true,
       "headless_verified": true,
@@ -1150,8 +1150,8 @@
         "browser.diagnostics"
       ],
       "authoritative_subsystem": "BrowserServerState::process_pool + live tabs via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/advanced.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/advanced.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/advanced.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/advanced.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1169,7 +1169,7 @@
       "persistence_recovery": "Derived live from authoritative BrowserServerState.",
       "positive_test_id": "advanced_domains::diagnostics_reports_real_live_counts_and_sandbox_status",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/advanced_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/advanced_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": "Processes/summary wired; crash report export and extended telemetry ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -1187,8 +1187,8 @@
         "browser.extensions"
       ],
       "authoritative_subsystem": "HostSubsystems extensions registry via BrowserCommandService",
-      "current_handler_location": "crates/axp-browser-host/src/commands/advanced.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/advanced.rs",
+      "current_handler_location": "crates/browsr-host/src/commands/advanced.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/advanced.rs",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1206,7 +1206,7 @@
       "persistence_recovery": "Read directly from authoritative HostSubsystems state.",
       "positive_test_id": "advanced_domains::extensions_list_and_state_uri_read_real_subsystems",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/advanced_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/advanced_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": "List wired; MV3 install/uninstall/runtime ops remain planned.",
       "axp_wired": true,
       "headless_verified": true,
@@ -1224,8 +1224,8 @@
         "browser.tab_groups"
       ],
       "authoritative_subsystem": "BrowserServerState::store + live tab registry",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1241,10 +1241,10 @@
         "unknown_tab_id",
         "unknown_group_id"
       ],
-      "persistence_recovery": "Persisted in axp-browser-store redb tab_groups table.",
+      "persistence_recovery": "Persisted in browsr-store redb tab_groups table.",
       "positive_test_id": "wave7_domains::tab_groups_validate_live_tabs_and_update_state_uri",
       "negative_test_id": "wave7_domains::tab_groups_validate_live_tabs_and_update_state_uri",
-      "evidence_location": "crates/axp-browser-host/tests/wave7_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave7_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1262,8 +1262,8 @@
         "browser.workspaces"
       ],
       "authoritative_subsystem": "BrowserServerState::store + live tab registry",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1279,10 +1279,10 @@
         "unknown_workspace_id",
         "unknown_tab_id"
       ],
-      "persistence_recovery": "Persisted in axp-browser-store redb workspaces table.",
+      "persistence_recovery": "Persisted in browsr-store redb workspaces table.",
       "positive_test_id": "wave7_domains::workspaces_create_list_switch_update_state_uri",
       "negative_test_id": "wave7_domains::workspaces_create_list_switch_update_state_uri",
-      "evidence_location": "crates/axp-browser-host/tests/wave7_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave7_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (bookmarks_history_groups.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1300,8 +1300,8 @@
         "browser.privacy"
       ],
       "authoritative_subsystem": "Network cookie jar + tracking parameter stripper",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1320,7 +1320,7 @@
       "persistence_recovery": "Backed by live cookie jar and persisted history store.",
       "positive_test_id": "wave7_domains::privacy_operates_on_real_cookie_jar_and_tracking_stripper",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/wave7_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave7_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1338,8 +1338,8 @@
         "browser.credentials"
       ],
       "authoritative_subsystem": "Credential vault subsystem",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1358,7 +1358,7 @@
       "persistence_recovery": "Backed by credential vault subsystem.",
       "positive_test_id": "wave7_domains::credentials_use_real_vault_and_never_leak_passwords",
       "negative_test_id": "wave7_domains::credentials_use_real_vault_and_never_leak_passwords",
-      "evidence_location": "crates/axp-browser-host/tests/wave7_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave7_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (privacy_downloads_perms.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1376,8 +1376,8 @@
         "browser.lifecycle"
       ],
       "authoritative_subsystem": "Host runtime lifecycle & presence telemetry",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1393,7 +1393,7 @@
       "persistence_recovery": "Read-only runtime state.",
       "positive_test_id": "wave7_domains::lifecycle_returns_live_version_pid_and_counts",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/wave7_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave7_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1411,8 +1411,8 @@
         "browser.prompts"
       ],
       "authoritative_subsystem": "PermissionBroker pending prompt queue",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1430,7 +1430,7 @@
       "persistence_recovery": "In-flight broker queue synced with permission policy.",
       "positive_test_id": "wave8_domains::prompts_coordinate_real_pending_requests_and_block_agent_allow",
       "negative_test_id": "wave8_domains::prompts_coordinate_real_pending_requests_and_block_agent_allow",
-      "evidence_location": "crates/axp-browser-host/tests/wave8_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave8_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1448,8 +1448,8 @@
         "browser.sync"
       ],
       "authoritative_subsystem": "CRDT sync engine",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1467,7 +1467,7 @@
       "persistence_recovery": "Backed by sync engine state.",
       "positive_test_id": "wave8_domains::sync_uses_real_sync_engine_and_exposes_state_uri",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/wave8_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave8_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1485,8 +1485,8 @@
         "browser.ai"
       ],
       "authoritative_subsystem": "AI router policy subsystem",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1504,7 +1504,7 @@
       "persistence_recovery": "Read-only policy-gated router.",
       "positive_test_id": "wave8_domains::ai_summarize_rejects_when_disabled_instead_of_fabricating",
       "negative_test_id": "wave8_domains::ai_summarize_rejects_when_disabled_instead_of_fabricating",
-      "evidence_location": "crates/axp-browser-host/tests/wave8_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave8_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": null,
       "axp_wired": true,
       "headless_verified": true,
@@ -1526,8 +1526,8 @@
         "browser.recovery"
       ],
       "authoritative_subsystem": "Crash reports & durable receipt log",
-      "current_handler_location": "crates/axp-browser-host/src/commands/registry.rs",
-      "shared_command_location": "crates/axp-browser-host/src/commands/",
+      "current_handler_location": "crates/browsr-host/src/commands/registry.rs",
+      "shared_command_location": "crates/browsr-host/src/commands/",
       "shadow_implementation": null,
       "supported_modes": [
         "headless",
@@ -1545,7 +1545,7 @@
       "persistence_recovery": "Backed by crash report and receipt stores.",
       "positive_test_id": "wave8_domains::recovery_reads_real_crashes_receipts_and_state_uri",
       "negative_test_id": null,
-      "evidence_location": "crates/axp-browser-host/tests/wave8_domains/mod.rs; crates/axp-browser-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
+      "evidence_location": "crates/browsr-host/tests/wave8_domains/mod.rs; crates/browsr-bin/tests/graphical_parity/mod.rs (subsystems_observe_recovery.rs)",
       "remaining_gap": null
     }
   ]

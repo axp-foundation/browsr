@@ -1,0 +1,49 @@
+[package]
+name = "browsr-engine-core"
+description = "Lightweight HTML5/DOM core renderer backend for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["wasm", "ecmar-jit"]
+wasm = ["dep:wasmtime"]
+ecmar-jit = ["ecmar/jit"]
+bench-cpu-clock = ["browsr-ipc/bench-cpu-clock"]
+site-replay = ["browsr-ipc/site-replay"]
+
+[dependencies]
+browsr-ipc = { workspace = true }
+browsr-proto = { workspace = true }
+brotli = { workspace = true }
+cssparser = { workspace = true }
+ecmar = { workspace = true }
+encoding_rs = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
+html5ever = { workspace = true }
+image = { workspace = true }
+markup5ever = { workspace = true }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+skrifa = { workspace = true }
+taffy = { workspace = true }
+tendril = { workspace = true }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+url = { workspace = true }
+vello_cpu = { workspace = true }
+wasmtime = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

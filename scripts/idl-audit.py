@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Web IDL audit tool for axp-browser.
+"""Web IDL audit tool for browsr.
 
 Parses WPT `.idl` interface definitions, serves an audit page over loopback
 HTTP, runs the compiled browser binary against it, and reports conformance gaps
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 DEFAULT_IDL_DIR = "/data/Research/servo/tests/wpt/tests/interfaces"
-DEFAULT_BIN = "/mnt/target-shared/axp-browser/release/axp-browser"
+DEFAULT_BIN = "/mnt/target-shared/browsr/release/browsr"
 DEFAULT_TIMEOUT_SECS = 30
 DEFAULT_TOP = 25
 
@@ -675,7 +675,7 @@ def parse_idl_directory(idl_dir: Path) -> Tuple[Dict[str, InterfaceDef], ParseSt
 
 
 def build_audit_html(interfaces: Dict[str, InterfaceDef]) -> str:
-    """Build the self-contained HTML page executed inside axp-browser."""
+    """Build the self-contained HTML page executed inside browsr."""
     specs = [iface.to_payload() for _, iface in sorted(interfaces.items())]
     specs_json = json.dumps(specs, separators=(",", ":"))
     core_json = json.dumps(CORE_INTERFACES, separators=(",", ":"))
@@ -976,7 +976,7 @@ def format_rust_table(interfaces: Dict[str, InterfaceDef]) -> str:
         "//! Generated Web IDL Window-exposed interface constructor metadata.",
         "//!",
         "//! Regenerate with:",
-        "//! `python3 scripts/idl-audit.py --emit-rust crates/axp-browser-engine-core/src/js/idl_ctor_meta.rs`",
+        "//! `python3 scripts/idl-audit.py --emit-rust crates/browsr-engine-core/src/js/idl_ctor_meta.rs`",
         "",
         "/// Sorted `(interface_name, parent_interface, expected_ctor_length, has_constructor)` tuples",
         "/// for Window-exposed Web IDL interfaces.",
@@ -1001,7 +1001,7 @@ def format_rust_table(interfaces: Dict[str, InterfaceDef]) -> str:
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Audit axp-browser Web IDL conformance.")
+    parser = argparse.ArgumentParser(description="Audit browsr Web IDL conformance.")
     parser.add_argument(
         "--idl-dir",
         default=DEFAULT_IDL_DIR,
@@ -1010,7 +1010,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument(
         "--bin",
         default=DEFAULT_BIN,
-        help=f"Path to axp-browser binary (default: {DEFAULT_BIN})",
+        help=f"Path to browsr binary (default: {DEFAULT_BIN})",
     )
     parser.add_argument(
         "--timeout-secs",

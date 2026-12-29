@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Install axp-browser on Windows from GitHub Releases.
+  Install browsr on Windows from GitHub Releases.
 
 .PARAMETER Version
   Release tag to install (for example, v0.1.0). Defaults to the latest release.
@@ -9,7 +9,7 @@
   Installation directory. Defaults to $env:LOCALAPPDATA\Programs\Browsr.
 
 .PARAMETER Headless
-  Install the headless binary as axp-browser.exe.
+  Install the headless binary as browsr.exe.
 #>
 [CmdletBinding()]
 param(
@@ -21,7 +21,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$Repo = "ml-rust/axp-browser"
+$Repo = "axp-foundation/browsr"
 $Target = "x86_64-pc-windows-msvc"
 
 $Arch = $env:PROCESSOR_ARCHITECTURE
@@ -36,7 +36,7 @@ try {
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-  $Latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "axp-browser-installer" }
+  $Latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "browsr-installer" }
   $Version = [string]$Latest.tag_name
   if ([string]::IsNullOrWhiteSpace($Version)) {
     throw "Could not determine latest release version for $Repo."
@@ -55,7 +55,7 @@ $Artifact = "browsr-$Ver-$Target.zip"
 $ChecksumFile = "$Artifact.sha256"
 $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 
-$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("axp-browser-install-" + [guid]::NewGuid().ToString("N"))
+$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("browsr-install-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TempDir | Out-Null
 
 try {
@@ -63,7 +63,7 @@ try {
   $ChecksumPath = Join-Path $TempDir $ChecksumFile
   $ExtractDir = Join-Path $TempDir "extract"
 
-  Write-Host "Downloading axp-browser $Tag ($Target)..."
+  Write-Host "Downloading browsr $Tag ($Target)..."
   Invoke-WebRequest -Uri "$BaseUrl/$Artifact" -OutFile $ArchivePath -UseBasicParsing
   Invoke-WebRequest -Uri "$BaseUrl/$ChecksumFile" -OutFile $ChecksumPath -UseBasicParsing
 
@@ -90,11 +90,11 @@ try {
   }
 
   if ($Headless) {
-    Copy-Item -Path (Join-Path $PkgDir "axp-browser-headless.exe") -Destination (Join-Path $InstallDir "axp-browser.exe") -Force
-    Copy-Item -Path (Join-Path $PkgDir "axp-browser-headless.exe") -Destination (Join-Path $InstallDir "axp-browser-headless.exe") -Force
+    Copy-Item -Path (Join-Path $PkgDir "browsr-headless.exe") -Destination (Join-Path $InstallDir "browsr.exe") -Force
+    Copy-Item -Path (Join-Path $PkgDir "browsr-headless.exe") -Destination (Join-Path $InstallDir "browsr-headless.exe") -Force
   } else {
-    Copy-Item -Path (Join-Path $PkgDir "axp-browser.exe") -Destination (Join-Path $InstallDir "axp-browser.exe") -Force
-    Copy-Item -Path (Join-Path $PkgDir "axp-browser-headless.exe") -Destination (Join-Path $InstallDir "axp-browser-headless.exe") -Force
+    Copy-Item -Path (Join-Path $PkgDir "browsr.exe") -Destination (Join-Path $InstallDir "browsr.exe") -Force
+    Copy-Item -Path (Join-Path $PkgDir "browsr-headless.exe") -Destination (Join-Path $InstallDir "browsr-headless.exe") -Force
   }
 
   $NormalizedInstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
@@ -127,9 +127,9 @@ try {
   }
 
   $VerifyBinary = if ($Headless) {
-    Join-Path $InstallDir "axp-browser.exe"
+    Join-Path $InstallDir "browsr.exe"
   } else {
-    Join-Path $InstallDir "axp-browser-headless.exe"
+    Join-Path $InstallDir "browsr-headless.exe"
   }
   Write-Host "Verifying installed binary ($VerifyBinary):"
   & $VerifyBinary --version

@@ -1,0 +1,24 @@
+[package]
+name = "browsr-media"
+description = "Isolated audio mixing, Y4M video encoding, and PDF 1.4 export for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+browsr-ipc = { workspace = true }
+containr = { workspace = true }
+h264r = { workspace = true }
+rusty_vp9 = { workspace = true }
+thiserror = { workspace = true }
+vidr = { workspace = true }
+voxr = { workspace = true }
+
+[lints]
+workspace = true

@@ -12,7 +12,7 @@ const { chromium } = require(
 );
 
 const DEFAULT_WPT_ROOT = "/data/Projects/axp-browser/.agents/wpt/wpt";
-const DEFAULT_BINARY = "/mnt/tmp/axp-bench/7503e56/axp-browser";
+const DEFAULT_BINARY = "/mnt/tmp/axp-bench/7503e56/browsr";
 const DEFAULT_OUT_DIR = "/data/Projects/axp-browser/.agents/wpt";
 const DEFAULT_TAG = "7503e56";
 const DEFAULT_CHROME_BIN = "/usr/bin/google-chrome";
@@ -181,7 +181,7 @@ function parseArgs(argv) {
     if (a === "--help" || a === "-h") {
       console.log(`Usage: wpt-baseline [options]
   --wpt-root <dir>         WPT checkout directory (default: ${DEFAULT_WPT_ROOT})
-  --binary <path>          axp-browser binary path (default: ${DEFAULT_BINARY})
+  --binary <path>          browsr binary path (default: ${DEFAULT_BINARY})
   --out <path>             Output JSON path
   --md-out <path>          Output Markdown path
   --dirs d1,d2             Comma-separated subset of directories
@@ -190,14 +190,14 @@ function parseArgs(argv) {
   --sample <n>             Run n test files per directory, evenly spaced
   --timeout-secs <n>       Per-test timeout in seconds (default: 10)
   --long-timeout-secs <n>  Timeout for <meta name="timeout" content="long"> (default: 60)
-  --concurrency <n>        axp-browser parallel workers (default: 24)
+  --concurrency <n>        browsr parallel workers (default: 24)
   --chrome-concurrency <n> Chrome parallel workers (default: 10)
   --chrome-from <path>     Seed Chrome cache from a previous baseline JSON
   --refresh-chrome         Ignore Chrome cache and re-run Chrome
   --resume                 Resume from existing <out>.jsonl instead of starting fresh
   --no-resume              Start fresh (default behavior; kept for compatibility)
   --skip-chrome            Skip Chrome run
-  --skip-browsr            Skip axp-browser run
+  --skip-browsr            Skip browsr run
   --smoke                  Run 1 test per directory for quick check
 `);
       process.exit(0);
@@ -1321,7 +1321,7 @@ async function main() {
 
       if (pending.length > 0) {
         console.log(
-          `Running axp-browser suite (${pending.length}/${tests.length} pending, concurrency=${opts.concurrency}, timeout=${opts.timeoutSecs + RUNNER_TIMEOUT_GRACE_SECS}s, long=${opts.longTimeoutSecs + RUNNER_TIMEOUT_GRACE_SECS}s)...`
+          `Running browsr suite (${pending.length}/${tests.length} pending, concurrency=${opts.concurrency}, timeout=${opts.timeoutSecs + RUNNER_TIMEOUT_GRACE_SECS}s, long=${opts.longTimeoutSecs + RUNNER_TIMEOUT_GRACE_SECS}s)...`
         );
         await runPool(
           pending,
@@ -1338,7 +1338,7 @@ async function main() {
           "browsr"
         );
       } else {
-        console.log(`All ${tests.length} axp-browser files already completed in ${jsonlPath}`);
+        console.log(`All ${tests.length} browsr files already completed in ${jsonlPath}`);
       }
 
       // Retry timed-out files at concurrency 4

@@ -1,0 +1,28 @@
+[package]
+name = "browsr-sync"
+description = "Account-free end-to-end encrypted CRDT delta log sync for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+getrandom = { workspace = true }
+ring = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+webpki-roots = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

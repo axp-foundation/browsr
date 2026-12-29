@@ -3,15 +3,15 @@ name: Screenshots
 on:
   pull_request:
     paths:
-      - "crates/axp-browser-proto/**"
-      - "crates/axp-browser-ui/**"
-      - "crates/axp-browser-compositor/**"
-      - "crates/axp-browser-present/**"
-      - "crates/axp-browser-offscreen/**"
-      - "crates/axp-browser-engine-core/**"
-      - "crates/axp-browser-host/**"
-      - "crates/axp-browser-shell/**"
-      - "crates/axp-browser-bin/**"
+      - "crates/browsr-proto/**"
+      - "crates/browsr-ui/**"
+      - "crates/browsr-compositor/**"
+      - "crates/browsr-present/**"
+      - "crates/browsr-offscreen/**"
+      - "crates/browsr-engine-core/**"
+      - "crates/browsr-host/**"
+      - "crates/browsr-shell/**"
+      - "crates/browsr-bin/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "scripts/screenshots*.sh"
@@ -45,15 +45,15 @@ jobs:
         id: compute
         run: |
           key="$(git ls-tree HEAD -- \
-            crates/axp-browser-proto \
-            crates/axp-browser-ui \
-            crates/axp-browser-compositor \
-            crates/axp-browser-present \
-            crates/axp-browser-offscreen \
-            crates/axp-browser-engine-core \
-            crates/axp-browser-host \
-            crates/axp-browser-shell \
-            crates/axp-browser-bin \
+            crates/browsr-proto \
+            crates/browsr-ui \
+            crates/browsr-compositor \
+            crates/browsr-present \
+            crates/browsr-offscreen \
+            crates/browsr-engine-core \
+            crates/browsr-host \
+            crates/browsr-shell \
+            crates/browsr-bin \
             Cargo.toml \
             Cargo.lock \
             scripts/screenshots.sh \
@@ -109,7 +109,7 @@ jobs:
           tool: nextest@0.9.152
 
       - name: Run UI, shell, and compositor tests
-        run: cargo nextest run -p axp-browser-ui -p axp-browser-shell -p axp-browser-compositor --all-targets
+        run: cargo nextest run -p browsr-ui -p browsr-shell -p browsr-compositor --all-targets
 
       - name: Capture browser screenshots
         run: bash scripts/screenshots.sh "$RUNNER_TEMP/screenshots"

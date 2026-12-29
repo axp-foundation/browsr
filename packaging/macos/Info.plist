@@ -7,7 +7,7 @@
   <key>CFBundleDisplayName</key>
   <string>Browsr</string>
   <key>CFBundleExecutable</key>
-  <string>axp-browser</string>
+  <string>browsr</string>
   <key>CFBundleIconFile</key>
   <string>Browsr.icns</string>
   <key>CFBundleIdentifier</key>

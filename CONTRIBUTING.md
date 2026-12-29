@@ -1,4 +1,4 @@
-# Contributing to axp-browser
+# Contributing to browsr
 
 Contributions — bug reports, design feedback, tests, documentation fixes, and pull requests — are welcome.
 
@@ -15,7 +15,7 @@ Proposals and changes are weighed against six principles:
 
 ## Development setup
 
-`axp-browser` is a Rust workspace (`edition = "2024"`, minimum Rust `1.95`) targeting Linux x86-64 first.
+`browsr` is a Rust workspace (`edition = "2024"`, minimum Rust `1.95`) targeting Linux x86-64 first.
 
 1. Install the stable Rust toolchain with `rustfmt` and `clippy` (configured in `rust-toolchain.toml`).
 2. Install [`cargo-nextest`](https://nexte.st/) for running the test suite.

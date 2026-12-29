@@ -61,7 +61,7 @@ while IFS= read -r rel; do
     fi
 done <<< "$all_files"
 
-echo "### AXP Browser Screenshots Diff"
+echo "### browsr Screenshots Diff"
 echo ""
 echo "- Added: **${added}**"
 echo "- Changed: **${changed}**"

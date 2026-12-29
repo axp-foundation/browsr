@@ -1,0 +1,711 @@
+//! Open-web HTTP/1.1 and HTTP/2 client with TLS (`rustls`), pinned single-resolution
+//! SSRF dialing, cross-origin redirect sanitization, and bounded response reading.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use browsr_proto::{ShieldMode, TlsCertSummary};
+use bytes::Bytes;
+use http::{Method, Request};
+use rustls::RootCertStore;
+
+use crate::broker::sanitize_redirect_headers;
+use crate::client_cache::{
+    cache_key_for_request, finalize_cache_response, pre_check_cache, unix_now_secs,
+};
+use crate::client_http::{RequestOptions, TargetUrl, build_request, parse_target_url, send_http1};
+use crate::client_navigation::NavigationHops;
+use crate::client_pool::H2Pool;
+use crate::client_privacy::{
+    apply_cors_set_cookie_policy, apply_post_response_privacy, apply_pre_resolve_privacy,
+    apply_redirect_method_rewrite, is_hsts_host,
+};
+use crate::client_proxy::{
+    ProxyConfig, connect_checked_tcp, dial_proxy_stream, parse_proxy_url, with_proxy_auth,
+};
+use crate::client_tls::{
+    TlsRequestCtx, build_tls_configs, default_root_store, default_tls_configs,
+    execute_direct_tls_hop, execute_proxy_tls_hop,
+};
+use crate::client_types::{
+    NetworkClientConfig, NetworkRequest, NetworkResponse, shown_referrer, update_referrer_policy,
+};
+use crate::content_encoding::decode_response_headers_and_body;
+use crate::cookies::{ClearSiteDataDirective, CookieJar};
+use crate::error::NetError;
+use crate::filter::FilterEngine;
+use crate::hsts::HstsStore;
+use crate::http_cache::HttpCache;
+use crate::http3::{
+    AltSvcStore, DEFAULT_H3_FALLBACK_DELAY, H3Client, lookup_alt_svc_port, race_h3_and_tcp,
+    update_alt_svc_from_response,
+};
+use crate::singleflight::{SingleFlight, SingleFlightKey};
+use crate::ssrf::resolve_and_filter_host;
+
+/// Open-web HTTP/1.1 + HTTP/2 + TLS client with pinned single-resolution SSRF dialing.
+#[derive(Debug, Clone)]
+pub struct NetworkClient {
+    pub(crate) config: NetworkClientConfig,
+    pub(crate) proxy: Option<ProxyConfig>,
+    root_store: Arc<RootCertStore>,
+    pub(crate) tls_config: Arc<rustls::ClientConfig>,
+    pub(crate) http1_only_tls_config: Arc<rustls::ClientConfig>,
+    pub(crate) cookie_jar: Option<Arc<Mutex<CookieJar>>>,
+    pub(crate) shield_mode: ShieldMode,
+    pub(crate) filter_engine: Option<Arc<FilterEngine>>,
+    pub(crate) hsts_store: Option<Arc<Mutex<HstsStore>>>,
+    http_cache: Option<Arc<Mutex<HttpCache>>>,
+    http3_enabled: bool,
+    alt_svc: Arc<Mutex<AltSvcStore>>,
+    h3_client: Option<Arc<H3Client>>,
+    pub(crate) h2_pool: Arc<H2Pool>,
+    singleflight: Arc<SingleFlight<NetworkResponse>>,
+    #[cfg(feature = "site-replay")]
+    replay_store: Option<Arc<crate::har_replay::HarReplayStore>>,
+}
+
+impl NetworkClient {
+    /// Construct a client trusting Mozilla root certificates from `webpki-roots`.
+    pub fn new(config: NetworkClientConfig) -> Result<Self, NetError> {
+        let proxy = match config.proxy_url.as_deref() {
+            Some(proxy_url) => Some(parse_proxy_url(proxy_url)?),
+            None => None,
+        };
+        let root_store = default_root_store();
+        let (tls_config, http1_only_tls_config) = default_tls_configs()?;
+        Ok(Self::from_parts(
+            config,
+            proxy,
+            root_store,
+            tls_config,
+            http1_only_tls_config,
+        ))
+    }
+
+    /// Construct a client with a custom TLS root store while keeping strict verification enabled.
+    pub fn with_custom_roots(
+        config: NetworkClientConfig,
+        root_store: RootCertStore,
+    ) -> Result<Self, NetError> {
+        let proxy = match config.proxy_url.as_deref() {
+            Some(proxy_url) => Some(parse_proxy_url(proxy_url)?),
+            None => None,
+        };
+        let root_store = Arc::new(root_store);
+        let (tls_config, http1_only_tls_config) = build_tls_configs(&root_store)?;
+        Ok(Self::from_parts(
+            config,
+            proxy,
+            root_store,
+            tls_config,
+            http1_only_tls_config,
+        ))
+    }
+
+    fn from_parts(
+        config: NetworkClientConfig,
+        proxy: Option<ProxyConfig>,
+        root_store: Arc<RootCertStore>,
+        tls_config: Arc<rustls::ClientConfig>,
+        http1_only_tls_config: Arc<rustls::ClientConfig>,
+    ) -> Self {
+        Self {
+            config,
+            proxy,
+            root_store,
+            tls_config,
+            http1_only_tls_config,
+            cookie_jar: None,
+            shield_mode: ShieldMode::Standard,
+            filter_engine: None,
+            hsts_store: None,
+            http_cache: None,
+            http3_enabled: false,
+            alt_svc: Arc::new(Mutex::new(AltSvcStore::new())),
+            h3_client: None,
+            h2_pool: Arc::new(H2Pool::new()),
+            singleflight: Arc::new(SingleFlight::new()),
+            #[cfg(feature = "site-replay")]
+            replay_store: None,
+        }
+    }
+
+    /// Attach an offline [`crate::HarReplayStore`] that bypasses all network dials.
+    #[cfg(feature = "site-replay")]
+    #[must_use]
+    pub fn with_har_replay(mut self, store: Arc<crate::har_replay::HarReplayStore>) -> Self {
+        self.replay_store = Some(store);
+        self
+    }
+
+    /// Override the default `User-Agent` header sent by this client.
+    #[cfg(feature = "site-replay")]
+    #[must_use]
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        self.config.user_agent = user_agent.into();
+        self
+    }
+
+    /// Attach an origin-partitioned [`CookieJar`] used when requests supply `cookie_context`.
+    #[must_use]
+    pub fn with_cookie_jar(mut self, jar: Arc<Mutex<CookieJar>>) -> Self {
+        self.cookie_jar = Some(jar);
+        self
+    }
+
+    /// Configure the [`ShieldMode`] used for tracking-parameter stripping and filter checks.
+    #[must_use]
+    pub const fn with_shield_mode(mut self, mode: ShieldMode) -> Self {
+        self.shield_mode = mode;
+        self
+    }
+
+    /// Attach a pre-resolve [`FilterEngine`] checked before DNS resolution on every hop.
+    #[must_use]
+    pub fn with_filter_engine(mut self, engine: Arc<FilterEngine>) -> Self {
+        self.filter_engine = Some(engine);
+        self
+    }
+
+    /// Attach an [`HstsStore`] for HTTP-to-HTTPS upgrades and `Strict-Transport-Security` learning.
+    #[must_use]
+    pub fn with_hsts_store(mut self, store: Arc<Mutex<HstsStore>>) -> Self {
+        self.hsts_store = Some(store);
+        self
+    }
+
+    /// Attach a double-keyed [`HttpCache`] for RFC 9111 caching and conditional revalidation.
+    #[must_use]
+    pub fn with_http_cache(mut self, cache: Arc<Mutex<HttpCache>>) -> Self {
+        self.http_cache = Some(cache);
+        self
+    }
+
+    /// Enable or disable HTTP/3 (`QUIC`) racing using the client's [`AltSvcStore`].
+    #[must_use]
+    pub fn with_http3(mut self, enabled: bool) -> Self {
+        self.http3_enabled = enabled;
+        self.h3_client = if enabled {
+            H3Client::new(Arc::clone(&self.root_store))
+                .ok()
+                .map(Arc::new)
+        } else {
+            None
+        };
+        self
+    }
+
+    /// Return the shared [`AltSvcStore`] tracking advertised HTTP/3 ports.
+    #[must_use]
+    pub const fn alt_svc_store(&self) -> &Arc<Mutex<AltSvcStore>> {
+        &self.alt_svc
+    }
+
+    /// Return the persistent profile ID attached to the configured [`CookieJar`], if any.
+    #[must_use]
+    pub fn attached_cookie_profile(&self) -> Option<String> {
+        let jar = self.cookie_jar.as_ref()?;
+        jar.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .attached_profile()
+            .map(str::to_owned)
+    }
+
+    /// Return the active client configuration.
+    #[must_use]
+    pub const fn config(&self) -> &NetworkClientConfig {
+        &self.config
+    }
+
+    /// Issue a `GET` request to `url` using default headers and configured limits.
+    pub async fn get(&self, url: &str) -> Result<NetworkResponse, NetError> {
+        self.send(NetworkRequest::get(url)).await
+    }
+
+    /// Execute a deduplicated `GET` request routed through this client's [`SingleFlight`] table.
+    pub async fn send_deduped_get(
+        &self,
+        key: SingleFlightKey,
+        req: NetworkRequest,
+    ) -> Result<Arc<NetworkResponse>, NetError> {
+        self.singleflight
+            .do_fetch(&key.profile_id, &key.origin_scope, &key.url, || async {
+                self.send(req).await
+            })
+            .await
+    }
+
+    /// Execute `request`, enforcing timeouts, pinned SSRF resolution, redirects, and body caps.
+    pub async fn send(&self, request: NetworkRequest) -> Result<NetworkResponse, NetError> {
+        let max_body_bytes = request.max_body_bytes.unwrap_or(self.config.max_body_bytes);
+        let timeout = self.config.request_timeout;
+        // The box keeps this large future out of the stack frame of every caller.
+        let exchange = Box::pin(self.send_with_redirects(request, max_body_bytes));
+        tokio::time::timeout(timeout, exchange)
+            .await
+            .map_err(|_| NetError::Http("request timed out".to_owned()))?
+    }
+
+    fn is_replay_active(&self) -> bool {
+        #[cfg(feature = "site-replay")]
+        {
+            self.replay_store.is_some()
+        }
+        #[cfg(not(feature = "site-replay"))]
+        {
+            false
+        }
+    }
+
+    fn resolve_initial_url(&self, url: &str, top_site: Option<&str>) -> Result<String, NetError> {
+        if self.is_replay_active() {
+            return Ok(url.to_owned());
+        }
+        apply_pre_resolve_privacy(
+            url,
+            top_site,
+            self.shield_mode,
+            self.filter_engine.as_deref(),
+            self.hsts_store.as_ref(),
+        )
+    }
+
+    /// Return the headers of the next request, with its cookies and its referrer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hop_request_headers(
+        &self,
+        navigation: Option<&mut NavigationHops>,
+        target: &TargetUrl,
+        method: &Method,
+        cookie_context: Option<&(String, String)>,
+        headers: &[(String, String)],
+        is_top_level: bool,
+        referrer: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut hop_headers = match navigation {
+            Some(hops) => {
+                let profile = cookie_context.map(|(profile, _)| profile.as_str());
+                self.navigation_hop_headers(hops, target, profile, method, headers)
+            }
+            None => self.headers_with_jar_cookies(
+                target,
+                cookie_context,
+                headers,
+                is_top_level && (method == Method::GET || method == Method::HEAD),
+            ),
+        };
+        hop_headers.extend(referrer.map(|value| ("referer".to_owned(), value.to_owned())));
+        hop_headers
+    }
+
+    async fn send_with_redirects(
+        &self,
+        request: NetworkRequest,
+        max_body_bytes: usize,
+    ) -> Result<NetworkResponse, NetError> {
+        let mut cookie_context = request.cookie_context;
+        let mut navigation = request.top_level.map(NavigationHops::new);
+        let top_site = cookie_context
+            .as_ref()
+            .filter(|_| navigation.is_none())
+            .map(|(_, s)| s.clone());
+        let mut target =
+            parse_target_url(&self.resolve_initial_url(&request.url, top_site.as_deref())?)?;
+        let (mut method, mut headers) = (request.method, request.headers);
+        let (mut body, mut referrer) = (request.body, request.referrer);
+        let cors_request_origin = request.cors_request_origin;
+        let mut redirects_followed = 0usize;
+
+        loop {
+            if navigation.is_some()
+                && let Some((_, site)) = cookie_context.as_mut()
+            {
+                site.clone_from(&target.origin);
+            }
+            let url = target.url.as_str();
+            let cache_key = cache_key_for_request(&method, cookie_context.as_ref(), url);
+            let profile = cookie_context.as_ref().map(|(p, _)| p.as_str());
+            let shown_referrer = shown_referrer(referrer.as_ref(), url);
+            let mut hop_headers = self.hop_request_headers(
+                navigation.as_mut(),
+                &target,
+                &method,
+                cookie_context.as_ref(),
+                &headers,
+                cors_request_origin.is_none(),
+                shown_referrer.as_deref(),
+            );
+            if let Some(cached) = pre_check_cache(
+                self.http_cache.as_ref(),
+                cache_key.as_ref(),
+                &mut hop_headers,
+                unix_now_secs(),
+            ) {
+                return Ok(cached_network_response(
+                    target.url.to_string(),
+                    cached,
+                    redirects_followed,
+                    shown_referrer,
+                ));
+            }
+            let (mut status, mut resp_headers, mut resp_body, tls_summary) = self
+                .execute_hop(
+                    &target,
+                    &method,
+                    &hop_headers,
+                    body.as_deref(),
+                    max_body_bytes,
+                    profile,
+                )
+                .await?;
+            if !self.is_replay_active() && should_decode_body(&method, status) {
+                let _ = decode_response_headers_and_body(
+                    &mut resp_headers,
+                    &mut resp_body,
+                    max_body_bytes,
+                )?;
+            }
+
+            let clear_site_data = self.finalize_hop_response(
+                &target,
+                &method,
+                &hop_headers,
+                cookie_context.as_ref(),
+                cors_request_origin.as_deref(),
+                cache_key.as_ref(),
+                &mut status,
+                &mut resp_headers,
+                &mut resp_body,
+            )?;
+
+            let Some(location) = redirect_location(status, &resp_headers) else {
+                return Ok(NetworkResponse {
+                    final_url: target.url.to_string(),
+                    status,
+                    headers: resp_headers,
+                    body: resp_body,
+                    redirects_followed,
+                    tls_summary,
+                    clear_site_data,
+                    referrer: shown_referrer,
+                    posted: method == Method::POST,
+                });
+            };
+            update_referrer_policy(referrer.as_mut(), &resp_headers);
+
+            self.check_redirect_limit(redirects_followed)?;
+            target = self.prepare_next_hop(
+                &target,
+                &location,
+                status,
+                top_site.as_deref(),
+                &mut method,
+                &mut body,
+                &mut headers,
+            )?;
+            redirects_followed = redirects_followed.saturating_add(1);
+        }
+    }
+
+    fn check_redirect_limit(&self, followed: usize) -> Result<(), NetError> {
+        let limit = self.config.max_redirects;
+        if followed >= limit {
+            return Err(NetError::Http(format!("redirect limit exceeded ({limit})")));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_hop_response(
+        &self,
+        target: &TargetUrl,
+        method: &Method,
+        hop_headers: &[(String, String)],
+        cookie_context: Option<&(String, String)>,
+        cors_request_origin: Option<&str>,
+        cache_key: Option<&crate::http_cache::HttpCacheKey>,
+        status: &mut u16,
+        resp_headers: &mut Vec<(String, String)>,
+        resp_body: &mut Vec<u8>,
+    ) -> Result<Option<ClearSiteDataDirective>, NetError> {
+        let clear_site_data = apply_post_response_privacy(
+            target.is_tls,
+            &target.host,
+            &target.origin,
+            resp_headers,
+            cookie_context,
+            self.cookie_jar.as_ref(),
+            self.hsts_store.as_ref(),
+        );
+        update_alt_svc_from_response(
+            &self.alt_svc,
+            target.is_tls,
+            cookie_context.map(|(p, _)| p.as_str()),
+            &target.origin,
+            resp_headers,
+            clear_site_data.as_ref(),
+        );
+        let cors_strip_set_cookie = apply_cors_set_cookie_policy(
+            cors_request_origin,
+            target.url.scheme(),
+            &target.host_header,
+            method,
+            hop_headers,
+            cookie_context.is_some(),
+            resp_headers,
+        );
+        if !cors_strip_set_cookie {
+            self.store_response_cookies(target, cookie_context, resp_headers);
+        }
+        finalize_cache_response(
+            self.http_cache.as_ref(),
+            cookie_context,
+            clear_site_data.as_ref().is_some_and(|d| d.cache),
+            cache_key,
+            &target.origin,
+            hop_headers,
+            status,
+            resp_headers,
+            resp_body,
+            unix_now_secs(),
+        )?;
+        Ok(clear_site_data)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_next_hop(
+        &self,
+        current: &TargetUrl,
+        location: &str,
+        status: u16,
+        top_site: Option<&str>,
+        method: &mut Method,
+        body: &mut Option<Vec<u8>>,
+        headers: &mut Vec<(String, String)>,
+    ) -> Result<TargetUrl, NetError> {
+        let joined_url = current
+            .url
+            .join(location)
+            .map_err(|err| NetError::InvalidUrl {
+                url: location.to_owned(),
+                reason: err.to_string(),
+            })?;
+        #[cfg(feature = "site-replay")]
+        let replay_active = self.replay_store.is_some();
+        #[cfg(not(feature = "site-replay"))]
+        let replay_active = false;
+        let checked_next_url = if replay_active {
+            joined_url.to_string()
+        } else {
+            apply_pre_resolve_privacy(
+                joined_url.as_str(),
+                top_site,
+                self.shield_mode,
+                self.filter_engine.as_deref(),
+                self.hsts_store.as_ref(),
+            )?
+        };
+        let next_target = parse_target_url(&checked_next_url)?;
+        sanitize_redirect_headers(&current.origin, &next_target.origin, headers);
+        apply_redirect_method_rewrite(status, method, body, headers);
+        Ok(next_target)
+    }
+
+    pub(crate) fn request_options(
+        &self,
+        is_http2: bool,
+        use_absolute_uri: bool,
+    ) -> RequestOptions<'_> {
+        RequestOptions {
+            default_user_agent: &self.config.user_agent,
+            is_http2,
+            browser_headers: self.config.browser_headers,
+            use_absolute_uri,
+        }
+    }
+
+    async fn execute_hop(
+        &self,
+        target: &TargetUrl,
+        method: &Method,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        max_body_bytes: usize,
+        profile_id: Option<&str>,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>, Option<TlsCertSummary>), NetError> {
+        #[cfg(feature = "site-replay")]
+        if let Some(store) = self.replay_store.as_ref() {
+            let resp = store.lookup(method.as_str(), target.url.as_str())?;
+            return Ok((resp.status, resp.headers, resp.body, None));
+        }
+        if let Some(proxy) = self.proxy.as_ref() {
+            return self
+                .execute_proxy_hop(proxy, target, method, headers, body, max_body_bytes)
+                .await;
+        }
+        let checked_addrs =
+            resolve_and_filter_host(&target.host, target.port, self.config.ip_policy).await?;
+        let tcp_hop = || {
+            self.execute_tcp_hop(
+                &checked_addrs,
+                target,
+                method,
+                headers,
+                body,
+                max_body_bytes,
+            )
+        };
+        let Some(h3_client) = self
+            .h3_client
+            .as_ref()
+            .filter(|_| self.http3_enabled && target.is_tls)
+        else {
+            return tcp_hop().await;
+        };
+        let Some(port) = lookup_alt_svc_port(&self.alt_svc, profile_id, &target.origin) else {
+            return tcp_hop().await;
+        };
+        let (parts, _) = build_request(
+            target,
+            method,
+            headers,
+            None,
+            self.request_options(true, false),
+        )?
+        .into_parts();
+        let h3_req =
+            Request::from_parts(parts, body.map(Bytes::copy_from_slice).unwrap_or_default());
+        let h3_fut = async {
+            let r = h3_client
+                .send(
+                    &checked_addrs,
+                    port,
+                    &target.host,
+                    is_hsts_host(self.hsts_store.as_ref(), &target.host),
+                    h3_req,
+                    self.config.connect_timeout,
+                    max_body_bytes,
+                )
+                .await?;
+            Ok((r.status, r.headers, r.body, r.tls_summary))
+        };
+        race_h3_and_tcp(h3_fut, tcp_hop, DEFAULT_H3_FALLBACK_DELAY).await
+    }
+
+    fn tls_request_ctx<'a>(
+        &'a self,
+        target: &'a TargetUrl,
+        method: &'a Method,
+        headers: &'a [(String, String)],
+        body: Option<&'a [u8]>,
+        max_body_bytes: usize,
+    ) -> TlsRequestCtx<'a> {
+        TlsRequestCtx {
+            target,
+            method,
+            headers,
+            body,
+            default_user_agent: &self.config.user_agent,
+            browser_headers: self.config.browser_headers,
+            connect_timeout: self.config.connect_timeout,
+            max_body_bytes,
+            is_hsts: is_hsts_host(self.hsts_store.as_ref(), &target.host),
+        }
+    }
+
+    async fn execute_proxy_hop(
+        &self,
+        proxy: &ProxyConfig,
+        target: &TargetUrl,
+        method: &Method,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        max_body_bytes: usize,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>, Option<TlsCertSummary>), NetError> {
+        let host = target
+            .host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(&target.host);
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            let _ = crate::ssrf::check_ip_allowed(ip, self.config.ip_policy)?;
+        }
+        let tcp =
+            dial_proxy_stream(proxy, self.config.ip_policy, self.config.connect_timeout).await?;
+        if target.is_tls {
+            let ctx = self.tls_request_ctx(target, method, headers, body, max_body_bytes);
+            return execute_proxy_tls_hop(
+                tcp,
+                proxy,
+                self.config.ip_policy,
+                &self.tls_config,
+                &self.http1_only_tls_config,
+                &ctx,
+            )
+            .await;
+        }
+        let proxy_headers = with_proxy_auth(headers, proxy.auth_header.as_deref());
+        let req = build_request(
+            target,
+            method,
+            &proxy_headers,
+            body,
+            self.request_options(false, true),
+        )?;
+        let (status, resp_headers, resp_body) = send_http1(tcp, req, max_body_bytes).await?;
+        Ok((status, resp_headers, resp_body, None))
+    }
+
+    async fn execute_tcp_hop(
+        &self,
+        checked_addrs: &[SocketAddr],
+        target: &TargetUrl,
+        method: &Method,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        max_body_bytes: usize,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>, Option<TlsCertSummary>), NetError> {
+        if target.is_tls {
+            let ctx = self.tls_request_ctx(target, method, headers, body, max_body_bytes);
+            return execute_direct_tls_hop(
+                checked_addrs,
+                &self.tls_config,
+                &self.http1_only_tls_config,
+                &ctx,
+                &self.h2_pool,
+            )
+            .await;
+        }
+        let tcp = connect_checked_tcp(checked_addrs, self.config.connect_timeout).await?;
+        let req = build_request(
+            target,
+            method,
+            headers,
+            body,
+            self.request_options(false, false),
+        )?;
+        let (status, resp_headers, resp_body) = send_http1(tcp, req, max_body_bytes).await?;
+        Ok((status, resp_headers, resp_body, None))
+    }
+}
+
+pub(crate) use crate::client_cookies::redirect_location;
+use crate::client_cookies::{cached_network_response, should_decode_body};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_content_decoding_for_head_1xx_204_206_and_304() {
+        assert!(should_decode_body(&Method::GET, 200));
+        assert!(should_decode_body(&Method::GET, 404));
+        assert!(!should_decode_body(&Method::HEAD, 200));
+        assert!(!should_decode_body(&Method::GET, 100));
+        assert!(!should_decode_body(&Method::GET, 103));
+        assert!(!should_decode_body(&Method::GET, 204));
+        assert!(!should_decode_body(&Method::GET, 206));
+        assert!(!should_decode_body(&Method::GET, 304));
+    }
+}

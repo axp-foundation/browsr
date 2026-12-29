@@ -100,14 +100,14 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - name: Clippy sandbox crate
-        run: cargo clippy -p axp-browser-sandbox --all-targets -- -D warnings
+        run: cargo clippy -p browsr-sandbox --all-targets -- -D warnings
       - name: Test sandbox crate
-        run: cargo nextest run -p axp-browser-sandbox --profile ci
+        run: cargo nextest run -p browsr-sandbox --profile ci
       - name: Check cross-OS core crates
-        run: cargo check -p axp-browser-ipc -p axp-browser-shell -p axp-browser-host -p axp-browser-bin --lib
+        run: cargo check -p browsr-ipc -p browsr-shell -p browsr-host -p browsr-bin --lib
       - name: Clippy desktop binary
         if: runner.os == 'Linux' || runner.os == 'macOS'
-        run: cargo clippy -p axp-browser-bin --no-default-features --features desktop --all-targets -- -D warnings
+        run: cargo clippy -p browsr-bin --no-default-features --features desktop --all-targets -- -D warnings
 
   conformance:
     name: AXP Conformance Gate (Linux)
@@ -121,14 +121,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat libdbus-1-dev pkg-config
       - name: Install axp-conformance (pinned to 71a7ca7)
         run: cargo install --git https://github.com/ml-rust/axp.git --rev 71a7ca7 axp-conformance
-      - name: Build axp-browser binary
-        run: cargo build -p axp-browser-bin --bin axp-browser
-      - name: Run AXP 1.0 conformance (browser.diagnostics) against axp-browser serve
+      - name: Build browsr binary
+        run: cargo build -p browsr-bin --bin browsr
+      - name: Run AXP 1.0 conformance (browser.diagnostics) against browsr serve
         run: |
           set -euo pipefail
           WORKDIR="$(mktemp -d)"
           chmod 0700 "$WORKDIR"
-          SOCK="$WORKDIR/axp-browser.sock"
+          SOCK="$WORKDIR/browsr.sock"
           PORT=17300
           SERVER_PID=""
           BRIDGE_PID=""
@@ -138,7 +138,7 @@ jobs:
             rm -rf "$WORKDIR"
           }
           trap cleanup EXIT
-          ./target/debug/axp-browser serve --socket "$SOCK" &
+          ./target/debug/browsr serve --socket "$SOCK" &
           SERVER_PID=$!
           for _ in $(seq 1 50); do
             if [ -S "$SOCK" ]; then break; fi

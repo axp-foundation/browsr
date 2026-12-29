@@ -123,5 +123,5 @@ First public alpha release of Browsr, a standalone browser built natively for AI
 - **Encrypted sync and profiles:** Separate persistent user profiles with optional end-to-end encrypted sync via local storage, WebDAV, self-hosted HTTP, or local network pairing, backed by system keyring storage.
 - **Cross-platform packaging and release tooling:** Prebuilt archives, installers, checksums, signed update manifests, and one-line install scripts for Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/ml-rust/axp-browser/compare/v0.0.0-alpha.1...HEAD
-[0.0.0]: https://github.com/ml-rust/axp-browser/releases/tag/v0.0.0-alpha.1
+[Unreleased]: https://github.com/axp-foundation/browsr/compare/v0.0.0-alpha.1...HEAD
+[0.0.0]: https://github.com/axp-foundation/browsr/releases/tag/v0.0.0-alpha.1

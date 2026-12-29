@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "suite_id": "axp-browser-platinum-v1",
+  "suite_id": "browsr-platinum-v1",
   "grants": [
     "tool:browser.open",
     "tool:browser.observe",

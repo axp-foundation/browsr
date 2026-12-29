@@ -1,0 +1,47 @@
+[package]
+name = "browsr-net"
+description = "Brokered HTTP/TLS policy, transfer safety, and SHA-256 download handling for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+site-replay = []
+
+[dependencies]
+browsr-proto = { workspace = true }
+brotli = { workspace = true }
+bytes = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
+h3 = { workspace = true }
+h3-quinn = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+quinn = { workspace = true }
+redb = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+ruzstd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+url = { workspace = true }
+webpki-roots = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

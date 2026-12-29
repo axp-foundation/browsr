@@ -1,0 +1,19 @@
+[package]
+name = "browsr-projection"
+description = "Pure-Rust semantic projection lifecycle and coalescing dirty tracker for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+smallvec = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

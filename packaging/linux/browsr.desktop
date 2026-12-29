@@ -2,7 +2,7 @@
 Type=Application
 Name=Browsr
 Comment=Standalone multi-process AXP v1.0 web browser
-Exec=axp-browser desktop --url %u
+Exec=browsr desktop --url %u
 Icon=browsr
 Terminal=false
 StartupNotify=true

@@ -1,6 +1,6 @@
 {
-  "suite_id": "axp-browser-settings-counterfactual",
-  "seed": "axp-browser-v1-cf-01",
+  "suite_id": "browsr-settings-counterfactual",
+  "seed": "browsr-v1-cf-01",
   "mode": "mutable",
   "capability": "browser.settings",
   "operation": "set",

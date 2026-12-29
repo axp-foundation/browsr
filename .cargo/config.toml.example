@@ -4,7 +4,7 @@
 # `[patch.crates-io]` overrides.
 
 [build]
-target-dir = "/mnt/target-shared/axp-browser"
+target-dir = "/mnt/target-shared/browsr"
 
 [env]
 TMPDIR = "/mnt/tmp"

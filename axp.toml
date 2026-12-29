@@ -1,8 +1,8 @@
 [app]
-org = "ml-rust"
-name = "axp-browser"
+org = "axp-foundation"
+name = "browsr"
 version = "0.0.0-alpha.1"
-repository = "https://github.com/ml-rust/axp-browser"
+repository = "https://github.com/axp-foundation/browsr"
 
 [conformance]
 tool = "browser.diagnostics"

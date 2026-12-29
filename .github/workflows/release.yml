@@ -195,9 +195,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked --target "${MATRIX_TARGET}" -p axp-browser-bin
+          cargo build --release --locked --target "${MATRIX_TARGET}" -p browsr-bin
           mkdir -p dist/bin
-          cp "target/${MATRIX_TARGET}/release/axp-browser${MATRIX_EXT}" "dist/bin/axp-browser-headless${MATRIX_EXT}"
+          cp "target/${MATRIX_TARGET}/release/browsr${MATRIX_EXT}" "dist/bin/browsr-headless${MATRIX_EXT}"
 
       - name: Build desktop release binary
         env:
@@ -206,8 +206,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked --target "${MATRIX_TARGET}" -p axp-browser-bin --features desktop
-          cp "target/${MATRIX_TARGET}/release/axp-browser${MATRIX_EXT}" "dist/bin/axp-browser${MATRIX_EXT}"
+          cargo build --release --locked --target "${MATRIX_TARGET}" -p browsr-bin --features desktop
+          cp "target/${MATRIX_TARGET}/release/browsr${MATRIX_EXT}" "dist/bin/browsr${MATRIX_EXT}"
 
       - name: Package Linux artifact
         if: matrix.os == 'ubuntu-latest'
@@ -218,8 +218,8 @@ jobs:
           set -euo pipefail
           PKG_DIR="dist/browsr-${VERSION}-${MATRIX_TARGET}"
           mkdir -p "$PKG_DIR"
-          cp dist/bin/axp-browser "$PKG_DIR/axp-browser"
-          cp dist/bin/axp-browser-headless "$PKG_DIR/axp-browser-headless"
+          cp dist/bin/browsr "$PKG_DIR/browsr"
+          cp dist/bin/browsr-headless "$PKG_DIR/browsr-headless"
           cp packaging/linux/browsr.desktop "$PKG_DIR/browsr.desktop"
           ARTIFACT="browsr-${VERSION}-${MATRIX_TARGET}.tar.gz"
           tar -C dist -czf "dist/$ARTIFACT" "$(basename "$PKG_DIR")"
@@ -236,9 +236,8 @@ jobs:
           DEB_NAME="browsr-${VERSION}-${MATRIX_TARGET}"
           DEB_ROOT="dist/${DEB_NAME}-deb"
           mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications"
-          cp dist/bin/axp-browser "$DEB_ROOT/usr/bin/axp-browser"
-          chmod 755 "$DEB_ROOT/usr/bin/axp-browser"
-          ln -sf axp-browser "$DEB_ROOT/usr/bin/browsr"
+          cp dist/bin/browsr "$DEB_ROOT/usr/bin/browsr"
+          chmod 755 "$DEB_ROOT/usr/bin/browsr"
           cp packaging/linux/browsr.desktop "$DEB_ROOT/usr/share/applications/browsr.desktop"
           DEB_VERSION="${VERSION//-/\~}"
           cat > "$DEB_ROOT/DEBIAN/control" <<EOF
@@ -266,20 +265,19 @@ jobs:
           APPDIR="dist/Browsr.AppDir"
           rm -rf "$APPDIR"
           mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/64x64/apps"
-          cp dist/bin/axp-browser "$APPDIR/usr/bin/axp-browser"
-          cp dist/bin/axp-browser-headless "$APPDIR/usr/bin/axp-browser-headless"
-          chmod 755 "$APPDIR/usr/bin/axp-browser" "$APPDIR/usr/bin/axp-browser-headless"
-          ln -sf axp-browser "$APPDIR/usr/bin/browsr"
+          cp dist/bin/browsr "$APPDIR/usr/bin/browsr"
+          cp dist/bin/browsr-headless "$APPDIR/usr/bin/browsr-headless"
+          chmod 755 "$APPDIR/usr/bin/browsr" "$APPDIR/usr/bin/browsr-headless"
           cp packaging/linux/browsr.desktop "$APPDIR/browsr.desktop"
           cp packaging/linux/browsr.desktop "$APPDIR/usr/share/applications/browsr.desktop"
-          if [[ -f crates/axp-browser-shell/assets/icons/Browsr-64.png ]]; then
-            cp crates/axp-browser-shell/assets/icons/Browsr-64.png "$APPDIR/browsr.png"
-            cp crates/axp-browser-shell/assets/icons/Browsr-64.png "$APPDIR/usr/share/icons/hicolor/64x64/apps/browsr.png"
+          if [[ -f crates/browsr-shell/assets/icons/Browsr-64.png ]]; then
+            cp crates/browsr-shell/assets/icons/Browsr-64.png "$APPDIR/browsr.png"
+            cp crates/browsr-shell/assets/icons/Browsr-64.png "$APPDIR/usr/share/icons/hicolor/64x64/apps/browsr.png"
           fi
           cat > "$APPDIR/AppRun" <<'EOF'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/axp-browser" "$@"
+          exec "$HERE/usr/bin/browsr" "$@"
           EOF
           chmod 755 "$APPDIR/AppRun"
 
@@ -314,9 +312,9 @@ jobs:
           APP_DIR="dist/Browsr.app"
           rm -rf "$APP_DIR"
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-          cp dist/bin/axp-browser "$APP_DIR/Contents/MacOS/axp-browser"
-          cp dist/bin/axp-browser-headless "$APP_DIR/Contents/MacOS/axp-browser-headless"
-          chmod 755 "$APP_DIR/Contents/MacOS/axp-browser" "$APP_DIR/Contents/MacOS/axp-browser-headless"
+          cp dist/bin/browsr "$APP_DIR/Contents/MacOS/browsr"
+          cp dist/bin/browsr-headless "$APP_DIR/Contents/MacOS/browsr-headless"
+          chmod 755 "$APP_DIR/Contents/MacOS/browsr" "$APP_DIR/Contents/MacOS/browsr-headless"
           cp packaging/macos/Info.plist "$APP_DIR/Contents/Info.plist"
           python3 - "$APP_DIR/Contents/Info.plist" <<'PY'
           import os, pathlib, plistlib, re, sys
@@ -355,8 +353,8 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
           IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application}"
-          codesign --force --options runtime --timestamp --sign "$IDENTITY" dist/Browsr.app/Contents/MacOS/axp-browser-headless
-          codesign --force --options runtime --timestamp --sign "$IDENTITY" dist/Browsr.app/Contents/MacOS/axp-browser
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" dist/Browsr.app/Contents/MacOS/browsr-headless
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" dist/Browsr.app/Contents/MacOS/browsr
           codesign --force --options runtime --timestamp --sign "$IDENTITY" dist/Browsr.app
           codesign --verify --deep --strict dist/Browsr.app
 
@@ -425,7 +423,7 @@ jobs:
             exit 0
           fi
           "$SIGNTOOL" sign /f "$PFX_PATH" /p "$WINDOWS_CERT_PASSWORD" /tr "$WINDOWS_TIMESTAMP_URL" /td sha256 /fd sha256 \
-            dist/bin/axp-browser.exe dist/bin/axp-browser-headless.exe
+            dist/bin/browsr.exe dist/bin/browsr-headless.exe
 
       - name: Package Windows .zip artifact
         if: matrix.os == 'windows-latest'
@@ -437,8 +435,8 @@ jobs:
           PKG_NAME="browsr-${VERSION}-${MATRIX_TARGET}"
           PKG_DIR="dist/${PKG_NAME}"
           mkdir -p "$PKG_DIR"
-          cp dist/bin/axp-browser.exe "$PKG_DIR/axp-browser.exe"
-          cp dist/bin/axp-browser-headless.exe "$PKG_DIR/axp-browser-headless.exe"
+          cp dist/bin/browsr.exe "$PKG_DIR/browsr.exe"
+          cp dist/bin/browsr-headless.exe "$PKG_DIR/browsr-headless.exe"
           cp packaging/windows/browsr.wxs "$PKG_DIR/browsr.wxs"
           ARTIFACT="${PKG_NAME}.zip"
           python3 -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', 'dist', sys.argv[2])" "dist/${PKG_NAME}" "${PKG_NAME}"
@@ -470,14 +468,14 @@ jobs:
           MSI_STAGE="dist/msi-stage"
           rm -rf "$MSI_STAGE"
           mkdir -p "$MSI_STAGE"
-          cp dist/bin/axp-browser.exe "$MSI_STAGE/axp-browser.exe"
-          cp dist/bin/axp-browser-headless.exe "$MSI_STAGE/axp-browser-headless.exe"
+          cp dist/bin/browsr.exe "$MSI_STAGE/browsr.exe"
+          cp dist/bin/browsr-headless.exe "$MSI_STAGE/browsr-headless.exe"
           cp packaging/windows/browsr.wxs "$MSI_STAGE/browsr.wxs"
           ICON_ARGS=()
-          if [[ -f crates/axp-browser-shell/assets/icons/Browsr-64.png ]]; then
+          if [[ -f crates/browsr-shell/assets/icons/Browsr-64.png ]]; then
             python3 - <<'PY'
           import struct, pathlib
-          png = pathlib.Path("crates/axp-browser-shell/assets/icons/Browsr-64.png").read_bytes()
+          png = pathlib.Path("crates/browsr-shell/assets/icons/Browsr-64.png").read_bytes()
           header = struct.pack("<HHH", 0, 1, 1)
           entry = struct.pack("<BBBBHHII", 64, 64, 0, 0, 1, 32, len(png), 22)
           pathlib.Path("dist/msi-stage/Browsr.ico").write_bytes(header + entry + png)
@@ -546,7 +544,7 @@ jobs:
           signature_hex = "0" * 128
           key_hex = os.environ.get("BROWSR_UPDATE_SIGNING_KEY", "").strip()
           if key_hex:
-              payload = bytearray(b"axp-browser-update-manifest-v1\x00")
+              payload = bytearray(b"browsr-update-manifest-v1\x00")
               for field in (version, channel, platform, artifact_url, sha256_hex, published_at):
                   data = field.encode("utf-8")
                   payload.extend(struct.pack(">Q", len(data)))
@@ -601,16 +599,16 @@ jobs:
 
           if [[ "${ARCHIVE_EXT}" == "zip" ]]; then
             python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "dist/${ARTIFACT}" "$SMOKE_DIR"
-            HEADLESS_BIN="${SMOKE_DIR}/${PKG_NAME}/axp-browser-headless.exe"
-            DESKTOP_BIN="${SMOKE_DIR}/${PKG_NAME}/axp-browser.exe"
+            HEADLESS_BIN="${SMOKE_DIR}/${PKG_NAME}/browsr-headless.exe"
+            DESKTOP_BIN="${SMOKE_DIR}/${PKG_NAME}/browsr.exe"
           elif [[ "${MATRIX_OS}" == "macos-latest" ]]; then
             tar -xzf "dist/${ARTIFACT}" -C "$SMOKE_DIR"
-            HEADLESS_BIN="${SMOKE_DIR}/Browsr.app/Contents/MacOS/axp-browser-headless"
-            DESKTOP_BIN="${SMOKE_DIR}/Browsr.app/Contents/MacOS/axp-browser"
+            HEADLESS_BIN="${SMOKE_DIR}/Browsr.app/Contents/MacOS/browsr-headless"
+            DESKTOP_BIN="${SMOKE_DIR}/Browsr.app/Contents/MacOS/browsr"
           else
             tar -xzf "dist/${ARTIFACT}" -C "$SMOKE_DIR"
-            HEADLESS_BIN="${SMOKE_DIR}/${PKG_NAME}/axp-browser-headless"
-            DESKTOP_BIN="${SMOKE_DIR}/${PKG_NAME}/axp-browser"
+            HEADLESS_BIN="${SMOKE_DIR}/${PKG_NAME}/browsr-headless"
+            DESKTOP_BIN="${SMOKE_DIR}/${PKG_NAME}/browsr"
           fi
 
           "$HEADLESS_BIN" --version

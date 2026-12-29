@@ -1,14 +1,14 @@
 {
-  "command": "axp-browser",
+  "command": "browsr",
   "args": [
     "serve",
     "--data-dir",
-    "/tmp/axp-browser-restart-probe",
+    "/tmp/browsr-restart-probe",
     "--socket",
-    "/tmp/axp-browser-restart-probe/axp.sock",
+    "/tmp/browsr-restart-probe/axp.sock",
     "--enforce-agent-grants"
   ],
-  "endpoint": "unix:///tmp/axp-browser-restart-probe/axp.sock",
+  "endpoint": "unix:///tmp/browsr-restart-probe/axp.sock",
   "token": null,
   "state_uri": "state://browser/settings",
   "startup_timeout_ms": 10000,
