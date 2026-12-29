@@ -16,11 +16,11 @@ pub(super) struct EngineDocLayoutRuntime;
 
 impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime {
     fn invalidate_doc_layout_cache(&self, vm: &mut ecmar::Vm, doc_id: u32) {
-        crate::js::doc_layout_cache::invalidate_doc_layout_cache(vm, doc_id);
+        super::doc_layout_cache::invalidate_doc_layout_cache(vm, doc_id);
     }
 
     fn flush_cis_for_rendering_if_needed(&self, vm: &mut ecmar::Vm) {
-        crate::js::doc_layout_cache::flush_cis_for_rendering_if_needed(vm);
+        super::doc_layout_cache::flush_cis_for_rendering_if_needed(vm);
     }
 
     fn set_vm_font_faces(
@@ -29,7 +29,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         epoch: u64,
         registry: std::sync::Arc<crate::font_face::FontFaceRegistry>,
     ) {
-        crate::js::doc_layout_cache::set_vm_font_faces(vm, epoch, registry);
+        super::doc_layout_cache::set_vm_font_faces(vm, epoch, registry);
     }
 
     fn set_vm_images(
@@ -38,7 +38,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         epoch: u64,
         cache: crate::js::paint_bridge::OpaqueImageCache,
     ) {
-        crate::js::doc_layout_cache::set_vm_images(vm, epoch, cache);
+        super::doc_layout_cache::set_vm_images(vm, epoch, cache);
     }
 
     fn lookup_active_image(
@@ -47,7 +47,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         base_url: Option<&str>,
         src: &str,
     ) -> Option<crate::js::doc_layout_runtime::ActiveImageInfo> {
-        crate::js::doc_layout_cache::lookup_active_image(vm, base_url, src).map(|img| {
+        super::doc_layout_cache::lookup_active_image(vm, base_url, src).map(|img| {
             crate::js::doc_layout_runtime::ActiveImageInfo {
                 width: img.width,
                 height: img.height,
@@ -62,7 +62,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         doc_id: Option<u32>,
         f: &mut dyn FnMut(&SlabDom, &StyleMap),
     ) -> ecmar::EcmaResult<()> {
-        crate::js::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, _, styles| {
+        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, _, styles| {
             f(dom, styles);
         })
     }
@@ -74,16 +74,11 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         slot: u32,
     ) -> ecmar::EcmaResult<Option<(f32, f32)>> {
         let wanted = crate::js::page_scroll::doc_scroll(vm, doc_id);
-        crate::js::doc_layout_cache::compute_doc_layout_at(
-            vm,
-            doc_id,
-            Some(wanted),
-            |_, tree, _| {
-                let rect = tree.bounding_client_rect(slot, wanted.0, wanted.1)?;
-                let border = tree.client_metrics(slot)?;
-                Some((rect.x + border.client_left, rect.y + border.client_top))
-            },
-        )
+        super::doc_layout_cache::compute_doc_layout_at(vm, doc_id, Some(wanted), |_, tree, _| {
+            let rect = tree.bounding_client_rect(slot, wanted.0, wanted.1)?;
+            let border = tree.client_metrics(slot)?;
+            Some((rect.x + border.client_left, rect.y + border.client_top))
+        })
     }
 
     fn first_rendered_slot(
@@ -92,7 +87,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         doc_id: Option<u32>,
         slots: &[u32],
     ) -> ecmar::EcmaResult<Option<u32>> {
-        crate::js::doc_layout_cache::compute_doc_layout(vm, doc_id, |_, layout| {
+        super::doc_layout_cache::compute_doc_layout(vm, doc_id, |_, layout| {
             slots.iter().copied().find(|&s| layout.is_rendered(s))
         })
     }
@@ -106,15 +101,10 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         y: f32,
     ) -> ecmar::EcmaResult<bool> {
         let scroll = crate::js::page_scroll::doc_scroll(vm, doc_id);
-        crate::js::doc_layout_cache::compute_doc_layout_at(
-            vm,
-            doc_id,
-            Some(scroll),
-            |_, layout, _| {
-                let rect = layout.get(slot).map(|b| b.bounds);
-                rect.is_none_or(|r| !r.contains(x + scroll.0, y + scroll.1))
-            },
-        )
+        super::doc_layout_cache::compute_doc_layout_at(vm, doc_id, Some(scroll), |_, layout, _| {
+            let rect = layout.get(slot).map(|b| b.bounds);
+            rect.is_none_or(|r| !r.contains(x + scroll.0, y + scroll.1))
+        })
     }
 
     fn element_layout_metric(
@@ -124,7 +114,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         slot: u32,
         kind: u8,
     ) -> ecmar::EcmaResult<f32> {
-        crate::js::doc_layout_cache::compute_doc_layout(vm, doc_id, |_, tree| {
+        super::doc_layout_cache::compute_doc_layout(vm, doc_id, |_, tree| {
             match kind {
                 0 => tree.offset_metrics(slot).map(|m| m.offset_width),
                 1 => tree.offset_metrics(slot).map(|m| m.offset_height),
@@ -143,7 +133,7 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
         slot: u32,
     ) -> ecmar::EcmaResult<Option<Vec<LayoutRect>>> {
         let (sx, sy) = crate::js::page_scroll::doc_scroll(vm, doc_id);
-        crate::js::doc_layout_cache::compute_doc_layout_at(
+        super::doc_layout_cache::compute_doc_layout_at(
             vm,
             doc_id,
             Some((sx, sy)),
@@ -163,6 +153,19 @@ impl crate::js::doc_layout_runtime::DocLayoutRuntime for EngineDocLayoutRuntime 
                 )
             },
         )
+    }
+
+    fn take_top_doc_shared_layout(
+        &self,
+        vm: &mut ecmar::Vm,
+        dom: &SlabDom,
+    ) -> Option<crate::js::SharedLayoutSnapshot> {
+        super::doc_layout_cache::take_top_doc_shared_layout(vm, dom)
+            .map(crate::js::SharedLayoutSnapshot::new)
+    }
+
+    fn main_document_has_pending_images(&self, vm: &mut ecmar::Vm) -> ecmar::EcmaResult<bool> {
+        super::doc_layout_cache::main_document_has_pending_images(vm)
     }
 }
 

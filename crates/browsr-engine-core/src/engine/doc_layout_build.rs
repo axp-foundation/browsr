@@ -35,7 +35,12 @@ fn rebuild_and_layout_box_tree(
 ) -> (CachedBoxTree, Option<PlacedChild>, bool) {
     let (images, base_url) = if doc_id.is_none() {
         (
-            state.layout_resources.images.as_deref().or(vm_images),
+            state
+                .layout_resources
+                .images
+                .as_ref()
+                .and_then(|c| c.downcast_ref::<DecodedImageCache>())
+                .or(vm_images),
             state.base_url.as_deref(),
         )
     } else {
@@ -463,7 +468,12 @@ fn run_cis_layout(
 ) -> DocLayoutEntry {
     let (images, base_url) = if doc_id.is_none() {
         (
-            state.layout_resources.images.as_deref().or(vm_images),
+            state
+                .layout_resources
+                .images
+                .as_ref()
+                .and_then(|c| c.downcast_ref::<DecodedImageCache>())
+                .or(vm_images),
             state.base_url.as_deref(),
         )
     } else {

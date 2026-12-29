@@ -1277,12 +1277,12 @@ mod tests {
         let after_str = realm.vm_mut().format_value(after);
         assert_eq!(after_str, "rgb(255, 0, 0)|rgba(0, 0, 0, 0)|16px|2");
 
-        let layout_style = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
-            realm.vm_mut(),
-            None,
-            |_dom, _tree, styles| styles.get(&p_slot).map(|s| (s.font_size, s.background)),
-        )
-        .unwrap();
+        let layout_style =
+            crate::js::doc_layout_runtime::with_doc_styles(realm.vm_mut(), None, |_dom, styles| {
+                styles.get(&p_slot).map(|s| (s.font_size, s.background))
+            })
+            .unwrap()
+            .flatten();
         assert_eq!(layout_style, Some((16.0, None)));
 
         let reenabled = realm

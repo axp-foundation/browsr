@@ -2,12 +2,12 @@
 
 use ecmar::{EcmaResult, Vm};
 
+use super::doc_layout_cache::{
+    compute_doc_layout, compute_doc_layout_and_styles, compute_doc_layout_at,
+};
 use crate::css::{Display, Overflow, StyleMap};
 use crate::dom::SlabDom;
 use crate::js::LayoutRect;
-use crate::js::doc_layout_cache::{
-    compute_doc_layout, compute_doc_layout_and_styles, compute_doc_layout_at,
-};
 use crate::js::layout_queries_bridge::{
     ClippedBoxInfo, DocScrollExtent, ElementSizeInfo, IntoViewPlan, LayoutQueriesBridge,
     ScrollAreaDto,

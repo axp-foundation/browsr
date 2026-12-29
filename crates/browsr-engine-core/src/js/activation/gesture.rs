@@ -21,8 +21,8 @@ use crate::js::focus_forms::{
 use crate::js::has_inline_handler;
 use crate::js::iframe::with_doc_dom;
 use crate::js::rich_edit::{EditCommand, InputChange, edit_by_user, fire_field_input};
+use crate::js::selection_bridge::PageSelectionDto;
 use crate::js::top_layer::{note_user_gesture, pointer_pressed, pointer_released};
-use crate::selection::PageSelection;
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -109,7 +109,7 @@ pub(crate) enum UserEvent {
     },
     /// The person selects text in the document. `starts` is set for the first step.
     Select {
-        selection: Option<PageSelection>,
+        selection: Option<PageSelectionDto>,
         starts: bool,
     },
     /// The element takes the focus.

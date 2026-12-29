@@ -331,8 +331,26 @@ impl InputContext<'_> {
         if !starts && self.selection_of(element.child.as_ref()) == selection {
             return false;
         }
+        let dto = selection.map(|sel| crate::js::selection_bridge::PageSelectionDto {
+            anchor: crate::js::selection_bridge::TextPointDto {
+                slot: sel.anchor.slot,
+                generation: sel.anchor.generation,
+                offset: sel.anchor.offset,
+            },
+            focus: crate::js::selection_bridge::TextPointDto {
+                slot: sel.focus.slot,
+                generation: sel.focus.generation,
+                offset: sel.focus.offset,
+            },
+        });
         if self
-            .send(element, UserEvent::Select { selection, starts })
+            .send(
+                element,
+                UserEvent::Select {
+                    selection: dto,
+                    starts,
+                },
+            )
             .prevented
         {
             return true;

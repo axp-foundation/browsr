@@ -249,37 +249,6 @@ impl FrameState {
             .map(|cache| (self.resource_epoch, Arc::clone(cache)))
     }
 
-    pub(super) fn layout_resources(&self) -> crate::js::LayoutResources {
-        crate::js::LayoutResources {
-            images: self.shared_images.clone(),
-            font_faces: (!self.font_faces.faces().is_empty())
-                .then(|| Arc::new(self.font_faces.clone())),
-            resource_epoch: self.resource_epoch,
-        }
-    }
-
-    pub(super) fn try_reuse_shared_layout(&mut self) -> bool {
-        self.sync_user_state();
-        let Some(snap) = self.shared_layout.as_ref() else {
-            return false;
-        };
-        // The styles of a script know no element filter.
-        if !self.cosmetic_selectors.is_empty()
-            || !snap.matches(&self.dom, self.resource_epoch, self.viewport)
-        {
-            return false;
-        }
-        self.layout = (*snap.layout).clone();
-        self.styles = (*snap.styles).clone();
-        self.styled_for = snap.user;
-        self.styles_dirty = false;
-        self.layout_dirty = false;
-        self.layout_partial = false;
-        // The layout that scripts keep still needs its own list of changes.
-        let _ = self.dom.take_style_dirty();
-        true
-    }
-
     pub(crate) fn ensure_layout_fresh(&mut self) {
         self.refresh_layout();
         if super::history_steps::restore_scroll(self) {

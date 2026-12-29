@@ -7,7 +7,7 @@ use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
-use crate::js::doc_layout_cache::{LayoutResources, SharedLayoutSnapshot};
+use crate::js::doc_layout_runtime::{LayoutResources, SharedLayoutSnapshot};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::element::ElementHandle;
 use crate::js::error::WebApiError;

@@ -50,7 +50,7 @@ pub struct FrameJsRealm {
     pub(super) import_map: Arc<ImportMap>,
     pub(super) pending_child_frames: Option<HashMap<u32, ChildFrameDoc>>,
     pub(super) pending_frame_tree: Option<EngineFrameTree>,
-    pub(super) pending_layout_resources: Option<crate::js::doc_layout_cache::LayoutResources>,
+    pub(super) pending_layout_resources: Option<crate::js::doc_layout_runtime::LayoutResources>,
     pub(super) pending_font_faces: Option<(u64, Arc<crate::font_face::FontFaceRegistry>)>,
     pub(super) pending_images: Option<(u64, crate::js::paint_bridge::OpaqueImageCache)>,
     raf_mode: RafMode,
@@ -130,7 +130,7 @@ impl FrameJsRealm {
     /// Update the image and `@font-face` snapshot used by script-driven layout queries.
     pub(crate) fn set_layout_resources(
         &mut self,
-        resources: crate::js::doc_layout_cache::LayoutResources,
+        resources: crate::js::doc_layout_runtime::LayoutResources,
     ) {
         if let Some(bridge) = self.bridge_state.as_ref()
             && let Ok(mut st) = bridge.try_borrow_mut()
@@ -145,9 +145,9 @@ impl FrameJsRealm {
     pub(super) fn take_shared_layout(
         &mut self,
         dom: &crate::dom::SlabDom,
-    ) -> Option<crate::js::doc_layout_cache::SharedLayoutSnapshot> {
+    ) -> Option<crate::js::doc_layout_runtime::SharedLayoutSnapshot> {
         let realm = self.realm.as_mut()?;
-        crate::js::doc_layout_cache::take_top_doc_shared_layout(realm.vm_mut(), dom)
+        crate::js::doc_layout_runtime::take_top_doc_shared_layout(realm.vm_mut(), dom)
     }
 
     /// Return whether an [`ecmar::Realm`] has been allocated for this epoch.

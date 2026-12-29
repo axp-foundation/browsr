@@ -1,5 +1,6 @@
 //! Pure `DocLayoutRuntime` trait and hooks decoupling `src/js/` callers from `doc_layout_cache`.
 
+use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
 use ecmar::{EcmaResult, Vm};
@@ -8,6 +9,47 @@ use crate::css::StyleMap;
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::js::paint_bridge::OpaqueImageCache;
+
+/// Shared read-only resource snapshot passed from the engine into the JS realm
+/// so script layout reads match the exact images and `@font-face` entries used by drawing.
+#[derive(Clone, Default)]
+pub(crate) struct LayoutResources {
+    pub(crate) images: Option<OpaqueImageCache>,
+    pub(crate) font_faces: Option<Arc<FontFaceRegistry>>,
+    pub(crate) resource_epoch: u64,
+}
+
+impl std::fmt::Debug for LayoutResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutResources")
+            .field("has_images", &self.images.is_some())
+            .field("has_font_faces", &self.font_faces.is_some())
+            .field("resource_epoch", &self.resource_epoch)
+            .finish()
+    }
+}
+
+/// Opaque completed top-document layout snapshot exported back to `FrameState`.
+#[derive(Clone)]
+pub(crate) struct SharedLayoutSnapshot(Arc<dyn Any + Send + Sync>);
+
+impl SharedLayoutSnapshot {
+    /// Wrap a concrete engine layout snapshot.
+    pub(crate) fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+
+    /// Borrow the underlying concrete engine layout snapshot if it matches `T`.
+    pub(crate) fn downcast_ref<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl std::fmt::Debug for SharedLayoutSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedLayoutSnapshot").finish()
+    }
+}
 
 /// Minimal decoded image metadata and pixels exposed to JS APIs through [`DocLayoutRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +124,14 @@ pub trait DocLayoutRuntime: Send + Sync {
         doc_id: Option<u32>,
         slot: u32,
     ) -> EcmaResult<Option<Vec<crate::js::host_layout_queries::LayoutRect>>>;
+    /// Export a fresh top-document layout snapshot if script layout recomputed during this turn.
+    fn take_top_doc_shared_layout(
+        &self,
+        vm: &mut Vm,
+        dom: &SlabDom,
+    ) -> Option<SharedLayoutSnapshot>;
+    /// Return whether the main document still has pending image loads.
+    fn main_document_has_pending_images(&self, vm: &mut Vm) -> EcmaResult<bool>;
 }
 
 static DOC_LAYOUT_RUNTIME: OnceLock<&'static dyn DocLayoutRuntime> = OnceLock::new();
@@ -209,4 +259,20 @@ pub(crate) fn fragment_inline_rects_in_multicol(
         return Ok(None);
     };
     rt.fragment_inline_rects_in_multicol(vm, doc_id, slot)
+}
+
+/// Export a fresh top-document layout snapshot if script layout recomputed during this turn.
+pub(crate) fn take_top_doc_shared_layout(
+    vm: &mut Vm,
+    dom: &SlabDom,
+) -> Option<SharedLayoutSnapshot> {
+    runtime()?.take_top_doc_shared_layout(vm, dom)
+}
+
+/// Return whether the main document still has pending image loads.
+pub(crate) fn main_document_has_pending_images(vm: &mut Vm) -> EcmaResult<bool> {
+    match runtime() {
+        Some(rt) => rt.main_document_has_pending_images(vm),
+        None => Ok(false),
+    }
 }

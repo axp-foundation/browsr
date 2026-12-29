@@ -130,7 +130,7 @@ pub(crate) struct DomBridgeState {
     /// Active `<script>` element `(doc_id, slot, generation)` while executing a classic script.
     pub(crate) current_script: Option<(Option<u32>, u32, u32)>,
     /// Shared image and `@font-face` snapshot for script-driven layout queries.
-    pub(crate) layout_resources: super::doc_layout_cache::LayoutResources,
+    pub(crate) layout_resources: super::doc_layout_runtime::LayoutResources,
     origin: Instant,
     virtual_elapsed_ms: Option<f64>,
     time_origin_ms: f64,
@@ -203,7 +203,7 @@ impl DomBridgeState {
             detached_origin: String::new(),
             detached_opaque: true,
             current_script: None,
-            layout_resources: super::doc_layout_cache::LayoutResources::default(),
+            layout_resources: super::doc_layout_runtime::LayoutResources::default(),
             origin: Instant::now(),
             virtual_elapsed_ms: None,
             time_origin_ms,

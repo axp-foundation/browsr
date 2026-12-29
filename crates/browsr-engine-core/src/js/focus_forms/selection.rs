@@ -18,8 +18,10 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::events::dispatch_event_with_options;
 use crate::js::iframe::with_doc_dom;
-use crate::selection::SlabDomSelectionExt;
-use crate::selection::{PageSelection, SelectedText, TextPoint};
+use crate::js::selection_bridge::{
+    PageSelectionDto, TextPointDto, page_selection, set_page_selection,
+    visible_selection as bridge_visible_selection,
+};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -30,7 +32,7 @@ pub(crate) struct SelectionState {
     /// When `true`, `anchor` is the range's end boundary and `focus` is its start boundary.
     pub(crate) anchor_at_end: bool,
     /// Document and selection after the last `selectionchange` event.
-    reported: Option<(Option<u32>, PageSelection)>,
+    reported: Option<(Option<u32>, PageSelectionDto)>,
 }
 
 impl HostData for SelectionState {
@@ -68,15 +70,15 @@ pub(crate) fn ensure_selection_root(vm: &mut Vm) -> EcmaResult<Handle> {
 
 /// Select what the user selected in `doc_id` before its first script ran.
 pub(crate) fn select_document_selection(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> {
-    let selection = with_doc_dom(vm, doc_id, |state| state.dom.page_selection())?;
+    let selection = with_doc_dom(vm, doc_id, |state| page_selection(&state.dom))?;
     match selection {
         Some(selection) => select_points(vm, doc_id, selection),
         None => Ok(()),
     }
 }
 
-fn select_points(vm: &mut Vm, doc_id: Option<u32>, selection: PageSelection) -> EcmaResult<()> {
-    let handle = |point: TextPoint| ElementHandle {
+fn select_points(vm: &mut Vm, doc_id: Option<u32>, selection: PageSelectionDto) -> EcmaResult<()> {
+    let handle = |point: TextPointDto| ElementHandle {
         slot: point.slot,
         generation: point.generation,
         doc_id,
@@ -96,7 +98,7 @@ fn select_points(vm: &mut Vm, doc_id: Option<u32>, selection: PageSelection) -> 
 pub(crate) fn select_by_user(
     vm: &mut Vm,
     target: &ElementHandle,
-    selection: Option<PageSelection>,
+    selection: Option<PageSelectionDto>,
     starts: bool,
 ) -> EcmaResult<bool> {
     let root = ensure_selection_root(vm)?;
@@ -118,13 +120,13 @@ pub(crate) fn select_by_user(
 }
 
 /// Return the document and the ends of the selection.
-fn current_selection(vm: &mut Vm) -> Option<(Option<u32>, PageSelection)> {
+fn current_selection(vm: &mut Vm) -> Option<(Option<u32>, PageSelectionDto)> {
     let root = get_vm_data::<SelectionRoot>(vm)?.0;
     let state = vm.host_data::<SelectionState>(root)?;
     let is_backward = state.anchor_at_end;
     let range = read_range(vm, *state.ranges.first()?).ok()?;
     let point = |container: Option<ElementHandle>, offset| {
-        container.map(|node| TextPoint {
+        container.map(|node| TextPointDto {
             slot: node.slot,
             generation: node.generation,
             offset,
@@ -138,7 +140,7 @@ fn current_selection(vm: &mut Vm) -> Option<(Option<u32>, PageSelection)> {
     } else {
         (start, end)
     };
-    Some((doc_id, PageSelection { anchor, focus }))
+    Some((doc_id, PageSelectionDto { anchor, focus }))
 }
 
 /// Copy the selection of the scripts into the document, where painting and copying read it.
@@ -153,12 +155,12 @@ pub(crate) fn publish_selection(vm: &mut Vm) {
     let doc_id = current.map(|(doc_id, _)| doc_id);
     for other in [Some(None), reported.map(|(doc_id, _)| doc_id)] {
         if let Some(other) = other.filter(|_| other != doc_id) {
-            let _ = with_doc_dom(vm, other, |state| state.dom.set_page_selection(None));
+            let _ = with_doc_dom(vm, other, |state| set_page_selection(&mut state.dom, None));
         }
     }
     if let Some((doc_id, selection)) = current {
         let _ = with_doc_dom(vm, doc_id, |state| {
-            state.dom.set_page_selection(Some(selection))
+            set_page_selection(&mut state.dom, Some(selection))
         });
     }
 }
@@ -191,9 +193,7 @@ pub(super) fn visible_selection(vm: &mut Vm) -> EcmaResult<Option<String>> {
     let Some((doc_id, _)) = current_selection(vm) else {
         return Ok(None);
     };
-    crate::js::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, _, styles| {
-        SelectedText::of(dom, Some(styles)).map(|text| text.visible_text(dom, styles))
-    })
+    bridge_visible_selection(vm, doc_id)
 }
 
 /// Return a snapshot of the first active selection range, if any.

@@ -26,6 +26,10 @@ mod cosmetic;
 mod devtools;
 #[cfg(test)]
 mod dialog_tests;
+mod doc_layout_build;
+pub(crate) mod doc_layout_cache;
+mod doc_layout_fonts;
+mod doc_layout_verify;
 pub(crate) mod dom_hooks;
 mod drag_scroll;
 mod ecmar_runner;
@@ -112,6 +116,7 @@ mod save_link_tests;
 mod script_layout_tests;
 mod script_manifest;
 mod scroll_bar_input;
+mod selection_bridge_impl;
 mod srcset;
 #[cfg(test)]
 mod sticky_tests;

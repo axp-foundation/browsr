@@ -26,29 +26,10 @@ use super::doc_layout_build::build_or_update_doc_layout;
 
 const MAX_LAYOUT_CACHE_DOCS: usize = 16;
 
-/// Shared read-only resource snapshot passed from the engine into the JS realm
-/// so script layout reads match the exact images and `@font-face` entries used by drawing.
-#[derive(Clone, Default)]
-pub(crate) struct LayoutResources {
-    pub(crate) images: Option<Arc<DecodedImageCache>>,
-    pub(crate) font_faces: Option<Arc<FontFaceRegistry>>,
-    pub(crate) resource_epoch: u64,
-}
-
-impl std::fmt::Debug for LayoutResources {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LayoutResources")
-            .field("has_images", &self.images.is_some())
-            .field("has_font_faces", &self.font_faces.is_some())
-            .field("resource_epoch", &self.resource_epoch)
-            .finish()
-    }
-}
-
 /// Completed top-document layout snapshot exported back to `FrameState` so
 /// drawing reuses script-computed layout in `O(1)` without recomputing it.
 #[derive(Clone)]
-pub(crate) struct SharedLayoutSnapshot {
+pub(crate) struct EngineSharedLayoutSnapshot {
     pub(crate) dom_epoch: u64,
     pub(crate) style_epoch: u64,
     pub(crate) style_change_seq: u64,
@@ -63,7 +44,7 @@ pub(crate) struct SharedLayoutSnapshot {
     pub(crate) styles: Arc<StyleMap>,
 }
 
-impl SharedLayoutSnapshot {
+impl EngineSharedLayoutSnapshot {
     pub(crate) fn matches(&self, dom: &SlabDom, resource_epoch: u64, viewport: Viewport) -> bool {
         self.dom_epoch == dom.mutation_epoch()
             && self.style_epoch == dom.style_epoch()
@@ -77,9 +58,9 @@ impl SharedLayoutSnapshot {
     }
 }
 
-impl std::fmt::Debug for SharedLayoutSnapshot {
+impl std::fmt::Debug for EngineSharedLayoutSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SharedLayoutSnapshot")
+        f.debug_struct("EngineSharedLayoutSnapshot")
             .field("dom_epoch", &self.dom_epoch)
             .field("style_epoch", &self.style_epoch)
             .field("style_change_seq", &self.style_change_seq)
@@ -343,7 +324,7 @@ fn store_doc_layout_cache(vm: &mut Vm, doc_id: Option<u32>, entry: DocLayoutEntr
 pub(crate) fn take_top_doc_shared_layout(
     vm: &mut Vm,
     dom: &SlabDom,
-) -> Option<SharedLayoutSnapshot> {
+) -> Option<EngineSharedLayoutSnapshot> {
     let cache = get_vm_data_mut::<DocLayoutCache>(vm)?;
     if !cache.top_layout_dirty {
         return None;
@@ -351,7 +332,7 @@ pub(crate) fn take_top_doc_shared_layout(
     cache.top_layout_dirty = false;
     let entry = cache.entries.get_mut(&None).filter(|e| !e.old_paint)?;
     let layout = ensure_entry_layout(entry, dom);
-    Some(SharedLayoutSnapshot {
+    Some(EngineSharedLayoutSnapshot {
         dom_epoch: entry.key.epoch,
         style_epoch: entry.key.style_epoch,
         style_change_seq: entry.key.style_change_seq,
@@ -735,7 +716,7 @@ mod tests {
     use ecmar::{JsValue, Realm};
 
     use crate::dom::parse_html_chunked;
-    use crate::js::backend::JsLimits;
+    use crate::js::JsLimits;
     use crate::js::cssom_sheet::install_cssom_and_geometry_apis;
     use crate::js::dom_bridge::{DomBridgeState, install_dom_globals};
     use crate::js::ecmar_rt::make_vm_config;
@@ -919,8 +900,8 @@ mod tests {
 
         let html = r#"<!doctype html><html><body style="margin:0"><img id="logo" src="logo.svg"></body></html>"#;
         let (mut realm, state) = setup(html);
-        state.borrow_mut().layout_resources = LayoutResources {
-            images: Some(Arc::clone(&images)),
+        state.borrow_mut().layout_resources = crate::js::LayoutResources {
+            images: Some(Arc::clone(&images) as crate::js::paint_bridge::OpaqueImageCache),
             font_faces: None,
             resource_epoch: 1,
         };

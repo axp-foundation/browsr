@@ -62,6 +62,9 @@ pub(crate) fn ensure_dom_hooks() {
         crate::js::hit_style_bridge::register_hit_style_bridge(
             &super::hit_style_impl::EngineHitStyleBridge,
         );
+        crate::js::selection_bridge::register_selection_bridge(
+            &super::selection_bridge_impl::EngineSelectionBridge,
+        );
         #[cfg(feature = "bench-cpu-clock")]
         crate::js::register_cpu_clock_hook(browsr_ipc::current_thread_cpu_time_ns);
     });

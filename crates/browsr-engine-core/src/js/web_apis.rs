@@ -287,7 +287,7 @@ pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
 /// The engine fires a held event once every child frame and image has settled.
 pub(crate) fn fire_load_unless_delayed(vm: &mut Vm) -> EcmaResult<()> {
     if crate::js::dom_constructors::main_document_still_loads(vm)?
-        || crate::js::doc_layout_cache::main_document_has_pending_images(vm)?
+        || crate::js::doc_layout_runtime::main_document_has_pending_images(vm)?
     {
         return Ok(());
     }

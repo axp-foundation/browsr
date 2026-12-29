@@ -2,16 +2,16 @@
 
 use ecmar::{EcmaResult, Vm};
 
+use super::doc_layout_cache::{
+    compute_client_geom, compute_doc_geom, compute_doc_layout, compute_doc_layout_and_styles,
+    compute_doc_layout_at,
+};
 use crate::css::{
     ComputedStyle, Display, InteractionState, MediaEnv, PseudoElementKind, StyleMap, Transform2D,
     compute_pseudo_styles,
 };
 use crate::dom::{NO_NODE, SlabDom};
 use crate::dom_predicates::root_slot;
-use crate::js::doc_layout_cache::{
-    compute_client_geom, compute_doc_geom, compute_doc_layout, compute_doc_layout_and_styles,
-    compute_doc_layout_at,
-};
 use crate::js::element::ElementHandle;
 use crate::js::hit_style_bridge::{ComputedLayoutRaw, HitStyleBridge};
 use crate::layout::{FragmentBoxGeom, LayoutBox, LayoutTree, Rect};
