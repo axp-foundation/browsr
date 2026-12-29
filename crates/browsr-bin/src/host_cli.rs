@@ -34,7 +34,7 @@ impl EphemeralHost {
     ) -> Result<Self, String> {
         Self::spawn_with_capture_policy(b, lb, deg, p, h, true, true).await
     }
-    /// Start a host for `browsr screenshot` (webpage masking on, chrome unredacted).
+    /// Start a host for `browsr screenshot` (production masking policy active).
     pub(crate) async fn spawn_for_screenshot(
         b: &'static str,
         lb: bool,
@@ -42,7 +42,7 @@ impl EphemeralHost {
         p: Option<&str>,
         h: bool,
     ) -> Result<Self, String> {
-        Self::spawn_with_capture_policy(b, lb, deg, p, h, false, false).await
+        Self::spawn_with_capture_policy(b, lb, deg, p, h, true, false).await
     }
 
     async fn spawn_with_capture_policy(
