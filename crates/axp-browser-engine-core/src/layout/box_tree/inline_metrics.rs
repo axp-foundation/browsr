@@ -35,6 +35,40 @@ impl LineStrut {
     }
 }
 
+/// Select the baseline offset (relative to the border box top edge) for an atomic inline item
+/// per CSS Inline 3 §3.1 (`baseline-source`) and CSS 2.1 §10.8.1.
+pub(super) fn resolve_atomic_baseline(
+    kind: Option<super::tree::BoxKind>,
+    style: &ComputedStyle,
+    fragment: &Fragment,
+) -> Option<f32> {
+    use super::tree::BoxKind;
+    use crate::css::{BaselineSource, Overflow};
+    match style.baseline_source() {
+        BaselineSource::First => fragment.baseline,
+        BaselineSource::Last => fragment.last_baseline.or(fragment.baseline),
+        BaselineSource::Auto => {
+            if matches!(kind, Some(BoxKind::InlineBlock)) {
+                let block_overflow = if style.writing_mode.is_vertical() {
+                    style.overflow_x
+                } else {
+                    style.overflow_y
+                };
+                if matches!(
+                    block_overflow,
+                    Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+                ) {
+                    None
+                } else {
+                    fragment.last_baseline.or(fragment.baseline)
+                }
+            } else {
+                fragment.baseline.or(fragment.last_baseline)
+            }
+        }
+    }
+}
+
 /// Compute the top Y coordinate for an atomic inline item aligned by `va`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_vertical_align_y(
@@ -190,10 +224,11 @@ pub(super) fn compute_line_metrics(
                 margin_top,
                 margin_bottom,
                 vertical_align,
+                resolved_baseline,
                 ..
             } => {
                 let item_h = (margin_top + fragment.height + margin_bottom).max(0.0);
-                let item_bl = margin_top + fragment.baseline.unwrap_or(fragment.height);
+                let item_bl = resolved_baseline.map_or(item_h, |b| margin_top + b);
                 if let Some((above, below)) =
                     atomic_vertical_span(*vertical_align, item_h, item_bl, strut)
                 {
@@ -461,4 +496,109 @@ fn measure_token_with_font(
         0.0
     };
     (base + ls_extra + ws_extra).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::Overflow;
+    use crate::layout::box_tree::tree::BoxKind;
+
+    fn style_with_source(source: Option<&str>, overflow_y: Overflow) -> ComputedStyle {
+        let mut s = ComputedStyle {
+            overflow_y,
+            ..ComputedStyle::default()
+        };
+        if let Some(val) = source {
+            s.computed_colors
+                .get_or_insert_with(Box::default)
+                .insert("baseline-source".to_owned(), val.to_owned());
+        }
+        s
+    }
+
+    #[test]
+    fn resolve_atomic_baseline_honors_baseline_source_and_overflow() {
+        let frag = Fragment {
+            width: 40.0,
+            height: 80.0,
+            baseline: Some(16.0),
+            last_baseline: Some(56.0),
+            ..Fragment::default()
+        };
+        let auto_vis = style_with_source(None, Overflow::Visible);
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineBlock), &auto_vis, &frag),
+            Some(56.0)
+        );
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineFlex), &auto_vis, &frag),
+            Some(16.0)
+        );
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineGrid), &auto_vis, &frag),
+            Some(16.0)
+        );
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::Table), &auto_vis, &frag),
+            Some(16.0)
+        );
+
+        let auto_hidden = style_with_source(None, Overflow::Hidden);
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineBlock), &auto_hidden, &frag),
+            None
+        );
+        let auto_clip = style_with_source(None, Overflow::Clip);
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineBlock), &auto_clip, &frag),
+            Some(56.0)
+        );
+
+        let first_hidden = style_with_source(Some("first"), Overflow::Hidden);
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineBlock), &first_hidden, &frag),
+            Some(16.0)
+        );
+        let last_flex = style_with_source(Some("last"), Overflow::Visible);
+        assert_eq!(
+            resolve_atomic_baseline(Some(BoxKind::InlineFlex), &last_flex, &frag),
+            Some(56.0)
+        );
+    }
+
+    #[test]
+    fn compute_line_metrics_uses_resolved_baseline_and_margin_bottom() {
+        let strut = LineStrut {
+            line_height: 20.0,
+            ascent: 16.0,
+            descent: 4.0,
+        };
+        let frag = Fragment {
+            width: 40.0,
+            height: 60.0,
+            baseline: Some(16.0),
+            last_baseline: Some(50.0),
+            ..Fragment::default()
+        };
+        let make = |resolved_baseline: Option<f32>, margin_bottom: f32| {
+            vec![InlineItem::Atomic {
+                box_id: BoxId(0),
+                fragment: frag.clone(),
+                margin_top: 0.0,
+                margin_right: 0.0,
+                margin_bottom,
+                margin_left: 0.0,
+                vertical_align: VerticalAlign::Baseline,
+                resolved_baseline,
+                rel_offset: (0.0, 0.0),
+            }]
+        };
+        let (lh_first, bl_first) = compute_line_metrics(&make(Some(16.0), 10.0), strut, true);
+        let (lh_last, bl_last) = compute_line_metrics(&make(Some(50.0), 10.0), strut, true);
+        let (lh_synth, bl_synth) = compute_line_metrics(&make(None, 10.0), strut, true);
+        assert_eq!((lh_first, bl_first), (70.0, 16.0));
+        assert_eq!((lh_last, bl_last), (70.0, 50.0));
+        assert_eq!((lh_synth, bl_synth), (74.0, 70.0));
+    }
 }

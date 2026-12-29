@@ -161,6 +161,12 @@ pub(super) fn apply_cell_span_geometry(
         for ifrag in &mut frag.inline_fragments {
             ifrag.rect.y += align_dy;
         }
+        if let Some(ref mut b) = frag.baseline {
+            *b += align_dy;
+        }
+        if let Some(ref mut lb) = frag.last_baseline {
+            *lb += align_dy;
+        }
     }
     let end_c = (cell.col + cell.colspan).min(col_widths.len());
     let vis_c = (cell.col..end_c)
@@ -170,6 +176,142 @@ pub(super) fn apply_cell_span_geometry(
         col_widths[cell.col..end_c].iter().sum::<f32>() + gap_h * vis_c.saturating_sub(1) as f32;
     frag.width = cell_w;
     frag.height = span_h;
+}
+
+/// Update a row's accumulated `(first_baseline, last_baseline)` from one placed cell fragment.
+pub(super) fn record_table_row_baselines(
+    frag: &Fragment,
+    row_origin_y: f32,
+    row_first_bl: &mut Option<f32>,
+    row_last_bl: &mut Option<f32>,
+) {
+    if let Some(b) = frag.baseline {
+        let abs_b = row_origin_y + b;
+        *row_first_bl = Some(row_first_bl.map_or(abs_b, |cur| cur.max(abs_b)));
+    }
+    if let Some(lb) = frag.last_baseline.or(frag.baseline) {
+        let abs_lb = row_origin_y + lb;
+        *row_last_bl = Some(row_last_bl.map_or(abs_lb, |cur| cur.max(abs_lb)));
+    }
+}
+
+/// Append a laid-out table row directly or inside its enclosing section fragment.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_emitted_row(
+    placed_top: &mut Vec<PlacedChild>,
+    grid_row: &GridRow,
+    row_children: Vec<PlacedChild>,
+    origin_x: f32,
+    origin_y: f32,
+    r_top: f32,
+    r_h: f32,
+    total_grid_w: f32,
+) {
+    if let Some(sec_box_id) = grid_row.section_box {
+        push_row_in_section(
+            placed_top,
+            sec_box_id,
+            grid_row.row_box,
+            row_children,
+            origin_x,
+            origin_y,
+            r_top,
+            r_h,
+            total_grid_w,
+        );
+    } else if let Some(row_box_id) = grid_row.row_box {
+        placed_top.push(PlacedChild {
+            box_id: row_box_id,
+            x: origin_x,
+            y: origin_y + r_top,
+            fragment: Arc::new(Fragment {
+                width: total_grid_w,
+                height: r_h,
+                overflow_width: total_grid_w,
+                overflow_height: r_h,
+                children: row_children,
+                ..Fragment::default()
+            }),
+        });
+    } else {
+        for mut ch in row_children {
+            ch.x += origin_x;
+            ch.y += origin_y + r_top;
+            placed_top.push(ch);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_row_in_section(
+    placed_top: &mut Vec<PlacedChild>,
+    sec_box_id: BoxId,
+    row_box: Option<BoxId>,
+    row_children: Vec<PlacedChild>,
+    origin_x: f32,
+    origin_y: f32,
+    r_top: f32,
+    r_h: f32,
+    total_grid_w: f32,
+) {
+    let row_placed = if let Some(row_box_id) = row_box {
+        vec![PlacedChild {
+            box_id: row_box_id,
+            x: 0.0,
+            y: r_top,
+            fragment: Arc::new(Fragment {
+                width: total_grid_w,
+                height: r_h,
+                overflow_width: total_grid_w,
+                overflow_height: r_h,
+                children: row_children,
+                ..Fragment::default()
+            }),
+        }]
+    } else {
+        row_children
+            .into_iter()
+            .map(|mut ch| {
+                ch.y += r_top;
+                ch
+            })
+            .collect()
+    };
+    if let Some(sec) = placed_top
+        .last_mut()
+        .filter(|p: &&mut PlacedChild| p.box_id == sec_box_id)
+    {
+        let sec_top = sec.y - origin_y;
+        let sec_bottom = (r_top + r_h).max(sec_top + sec.fragment.height);
+        let sec_frag = Arc::make_mut(&mut sec.fragment);
+        sec_frag.height = (sec_bottom - sec_top).max(0.0);
+        sec_frag.overflow_height = sec_frag.height;
+        for mut ch in row_placed {
+            ch.y -= sec_top;
+            sec_frag.children.push(ch);
+        }
+    } else {
+        let sec_children: Vec<PlacedChild> = row_placed
+            .into_iter()
+            .map(|mut ch| {
+                ch.y -= r_top;
+                ch
+            })
+            .collect();
+        placed_top.push(PlacedChild {
+            box_id: sec_box_id,
+            x: origin_x,
+            y: origin_y + r_top,
+            fragment: Arc::new(Fragment {
+                width: total_grid_w,
+                height: r_h,
+                overflow_width: total_grid_w,
+                overflow_height: r_h,
+                children: sec_children,
+                ..Fragment::default()
+            }),
+        });
+    }
 }
 
 fn col_placed(

@@ -195,17 +195,18 @@ pub(super) fn layout_replaced_box(
 
     let width = content_w.max(0.0) + edges.h_bp();
     let height = content_h.max(0.0) + edges.v_bp();
-    let baseline = (height > 0.0).then_some(height);
-    let inline_runs = if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
-        build_textarea_inline_runs(tree, box_id, style, edges, content_w.max(0.0), fonts)
-    } else {
-        Vec::new()
-    };
+    let (inline_runs, baseline, last_baseline) =
+        if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
+            build_textarea_inline_runs(tree, box_id, style, edges, content_w.max(0.0), fonts)
+        } else {
+            let bl = (height > 0.0).then_some(height);
+            (Vec::new(), bl, bl)
+        };
     Fragment {
         width,
         height,
         baseline,
-        last_baseline: baseline,
+        last_baseline,
         overflow_width: width,
         overflow_height: height,
         margin_collapsed_top: 0.0,
@@ -724,5 +725,33 @@ mod tests {
             let w = layout.get(slot).expect("wrapper box").bounds.width;
             assert!((w - 300.0).abs() < 0.1, "{id}: expected 300, got {w}");
         }
+    }
+
+    #[test]
+    fn textarea_baseline_source_aligns_to_first_or_last_line_not_box_height() {
+        let html = r#"<!doctype html><html><body style="margin:0;font-size:20px;line-height:20px">
+            <div style="width:400px">
+                <textarea id="first" style="baseline-source:first;height:70px;padding:4px 0 0 0;border:0;font-size:20px;line-height:20px">one
+two</textarea>
+                <textarea id="last" style="baseline-source:last;height:70px;padding:4px 0 0 0;border:0;font-size:20px;line-height:20px">one
+two</textarea>
+                <span id="ref">x</span>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        let first_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("first"))
+            .expect("first textarea");
+        let last_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("last"))
+            .expect("last textarea");
+        let first_y = layout.get(first_slot).expect("first box").bounds.y;
+        let last_y = layout.get(last_slot).expect("last box").bounds.y;
+        assert!(
+            (first_y - last_y - 20.0).abs() < 0.5,
+            "expected baseline-source:last textarea shifted 20px above first, got first_y={first_y} last_y={last_y}"
+        );
     }
 }

@@ -62,19 +62,22 @@ pub(super) fn build_textarea_inline_runs(
     edges: BoxEdgesResolved,
     content_w: f32,
     fonts: FontContext<'_>,
-) -> Vec<crate::layout::tree::InlineRun> {
-    let Some(raw) = tree.textarea_text(box_id) else {
-        return Vec::new();
-    };
-    let Some(dom_slot) = tree.get(box_id).and_then(|n| n.dom_slot) else {
-        return Vec::new();
-    };
+) -> (
+    Vec<crate::layout::tree::InlineRun>,
+    Option<f32>,
+    Option<f32>,
+) {
+    let raw_opt = tree.textarea_text(box_id);
+    let dom_slot = tree.get(box_id).and_then(|n| n.dom_slot);
     let axes =
         crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
     let pad_x = edges.border[3] + edges.padding[3];
     let pad_y = edges.border[0] + edges.padding[0];
     let mut runs = Vec::new();
-    fonts.with_font(style, raw, |font, font_id| {
+    let mut first_baseline = None;
+    let mut last_baseline = None;
+    let sample = raw_opt.unwrap_or(" ");
+    fonts.with_font(style, sample, |font, font_id| {
         let lh = crate::layout::text_measure::resolve_line_height_px(
             font,
             style.font_size,
@@ -82,44 +85,54 @@ pub(super) fn build_textarea_inline_runs(
             style.line_height,
         )
         .max(style.font_size);
-        let mut y = pad_y;
-        for line in raw.split('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if !line.is_empty() {
-                let expanded = crate::layout::text_measure::normalize_whitespace_cow(
-                    line,
-                    crate::css::WhiteSpace::Pre,
-                    false,
-                );
-                let w = crate::layout::text_measure::measure_line_width_identified(
-                    font,
-                    font_id,
-                    &expanded,
-                    style.font_size,
-                    axes,
-                )
-                .min(content_w.max(0.0));
-                runs.push(crate::layout::tree::InlineRun {
-                    slot_index: dom_slot,
-                    text: expanded.into_owned(),
-                    x: pad_x,
-                    y,
-                    width: w.max(0.0),
-                    height: lh,
-                    background: None,
-                    color: style.color,
-                    font_size: style.font_size,
-                    font_weight: style.font_weight,
-                    font_italic: style.font_italic,
-                    font_stretch: style.font_stretch,
-                    opacity: style.opacity,
-                    text_decoration: crate::css::TextDecoration::default(),
-                });
+        let (ascent, descent) =
+            super::inline_boxes::font_ascent_descent_for_ref(font, style.font_size, axes);
+        let above_baseline = (lh - (ascent + descent).max(0.0)) * 0.5 + ascent;
+        let mut line_count = 0usize;
+        if let (Some(raw), Some(dom_slot)) = (raw_opt, dom_slot) {
+            let mut y = pad_y;
+            for line in raw.split('\n') {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if !line.is_empty() {
+                    let expanded = crate::layout::text_measure::normalize_whitespace_cow(
+                        line,
+                        crate::css::WhiteSpace::Pre,
+                        false,
+                    );
+                    let w = crate::layout::text_measure::measure_line_width_identified(
+                        font,
+                        font_id,
+                        &expanded,
+                        style.font_size,
+                        axes,
+                    )
+                    .min(content_w.max(0.0));
+                    runs.push(crate::layout::tree::InlineRun {
+                        slot_index: dom_slot,
+                        text: expanded.into_owned(),
+                        x: pad_x,
+                        y,
+                        width: w.max(0.0),
+                        height: lh,
+                        background: None,
+                        color: style.color,
+                        font_size: style.font_size,
+                        font_weight: style.font_weight,
+                        font_italic: style.font_italic,
+                        font_stretch: style.font_stretch,
+                        opacity: style.opacity,
+                        text_decoration: crate::css::TextDecoration::default(),
+                    });
+                }
+                y += lh;
+                line_count += 1;
             }
-            y += lh;
         }
+        let lines = line_count.max(1);
+        first_baseline = Some(pad_y + above_baseline);
+        last_baseline = Some(pad_y + (lines - 1) as f32 * lh + above_baseline);
     });
-    runs
+    (runs, first_baseline, last_baseline)
 }
 
 #[allow(clippy::too_many_arguments)]

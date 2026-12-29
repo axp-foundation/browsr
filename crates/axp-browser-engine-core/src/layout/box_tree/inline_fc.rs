@@ -18,7 +18,7 @@ use super::inline_boxes::{
 };
 use super::inline_metrics::{
     LineStrut, attach_inline_floats, compute_justify_extra, compute_line_metrics, emit_text_items,
-    line_has_content, make_inline_open_close, resolve_vertical_align_y,
+    line_has_content, make_inline_open_close, resolve_atomic_baseline, resolve_vertical_align_y,
     should_skip_collapsible_space, transpose_fragment_for_vertical, trim_trailing_space,
 };
 use super::memo::LayoutMemo;
@@ -495,6 +495,7 @@ fn push_atomic_inline_item(
     } else {
         edges.margin[1]
     };
+    let resolved_baseline = resolve_atomic_baseline(tree.get(cid).map(|n| n.kind), cstyle, &frag);
     out.push(InlineItem::Atomic {
         box_id: cid,
         fragment: frag,
@@ -503,6 +504,7 @@ fn push_atomic_inline_item(
         margin_bottom: edges.margin[2],
         margin_left: edges.margin[3],
         vertical_align: cstyle.vertical_align,
+        resolved_baseline,
         rel_offset,
     });
 }
@@ -758,6 +760,7 @@ fn place_single_line(
                 margin_bottom,
                 margin_left,
                 vertical_align,
+                resolved_baseline,
                 rel_offset,
             } => {
                 tracker.mark_content();
@@ -767,7 +770,7 @@ fn place_single_line(
                     line.height,
                     baseline_y,
                     fragment.height + margin_top + margin_bottom,
-                    fragment.baseline.map(|b| b + margin_top),
+                    resolved_baseline.map(|b| b + margin_top),
                     strut,
                 ) + margin_top;
                 max_x = max_x.max(x + margin_left + fragment.width + margin_right);
