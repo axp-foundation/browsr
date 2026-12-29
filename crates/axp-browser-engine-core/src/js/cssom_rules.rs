@@ -17,8 +17,8 @@ use crate::js::idl_core_ctors::core_iface_proto;
 
 use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_nested_helpers::{
-    normalize_container_query_text, read_rule_nested_css_text, read_rule_nested_items,
-    rewrite_rule_block_decls, serialize_sheet_rules,
+    is_custom_prop_decl_text, normalize_container_query_text, read_rule_nested_css_text,
+    read_rule_nested_items, rewrite_rule_block_decls, serialize_sheet_rules,
 };
 use super::cssom_owner_sheet::sync_owner_style_element;
 use super::cssom_rule_types::{
@@ -584,15 +584,21 @@ pub(super) fn build_nested_rule_obj(
         sub_nested_idx: si,
         is_font_face: false,
     };
-    let sel = extract_selector_text(css);
-    let is_style = !sel.is_empty() && !sel.starts_with('@') && css.contains('{');
-    let is_scope = is_scope_selector(sel);
-    let is_media = is_media_selector(sel);
-    let is_nested_decl = !is_style
-        && !is_scope
-        && !is_media
-        && !css.trim_start().starts_with('@')
-        && !css.contains('{');
+    let is_custom_decl = is_custom_prop_decl_text(css);
+    let sel = if is_custom_decl {
+        ""
+    } else {
+        extract_selector_text(css)
+    };
+    let is_style = !is_custom_decl && !sel.is_empty() && !sel.starts_with('@') && css.contains('{');
+    let is_scope = !is_custom_decl && is_scope_selector(sel);
+    let is_media = !is_custom_decl && is_media_selector(sel);
+    let is_nested_decl = is_custom_decl
+        || (!is_style
+            && !is_scope
+            && !is_media
+            && !css.trim_start().starts_with('@')
+            && !css.contains('{'));
     let (iface, rule_type) = if is_style {
         ("CSSStyleRule", STYLE_RULE)
     } else if is_media && core_iface_proto(vm, "CSSMediaRule").is_some() {

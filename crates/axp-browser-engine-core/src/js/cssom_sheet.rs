@@ -19,8 +19,8 @@ use crate::js::element::ElementHandle;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 
 use super::cssom_nested_helpers::{
-    RuleCascadeClass, classify_rule_cascade, serialize_sheet_rules,
-    validate_and_canonicalize_style_rule,
+    RuleCascadeClass, classify_rule_cascade, is_ambiguous_custom_prop_rule, serialize_sheet_rules,
+    strip_leading_cdo_cdc, validate_and_canonicalize_style_rule,
 };
 use super::cssom_owner_sheet::{
     doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_sheet_disabled,
@@ -336,8 +336,8 @@ pub(super) fn normalize_escaped_eof(val: &str) -> std::borrow::Cow<'_, str> {
 pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
     let mut rules = Vec::new();
     let mut push = |raw: &str| {
-        let s = raw.trim();
-        if !s.is_empty() && rules.len() < MAX_CSS_RULES {
+        let s = strip_leading_cdo_cdc(raw).trim();
+        if !s.is_empty() && !is_ambiguous_custom_prop_rule(s) && rules.len() < MAX_CSS_RULES {
             rules.push(s.to_owned());
         }
     };
@@ -1195,6 +1195,18 @@ mod tests {
         assert_eq!(
             escaped_quote,
             vec![r#"a { content: "\"}"; color: blue }"#, "b { color: red }"]
+        );
+        assert_eq!(
+            split_top_level_rules("-->\n\n--foo { color: blue; }"),
+            vec!["--foo { color: blue; }"]
+        );
+        assert_eq!(
+            split_top_level_rules(".a { }\n--x:hover { }\n.b { }"),
+            vec![".a { }", ".b { }"]
+        );
+        assert_eq!(
+            split_top_level_rules(".a { }\n--x:hover { ] }\n.b { }"),
+            vec![".a { }", ".b { }"]
         );
     }
 

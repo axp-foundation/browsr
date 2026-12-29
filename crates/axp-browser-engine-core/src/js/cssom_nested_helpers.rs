@@ -9,9 +9,9 @@ use super::cssom_rules::{SheetRefData, read_ref_data};
 use super::cssom_rules_fmt::{
     css_text_for_rule, decl_entries, format_decl_list, format_nested_item_ctx,
     format_rule_css_text, is_group_at_rule_selector, is_valid_nested_insert, read_decls_from_rule,
-    read_effective_nested_list, split_body_ordered, split_rule_block,
+    read_effective_nested_list, split_body_ordered, split_rule_block, strip_leading_comments,
 };
-use super::cssom_sheet::CssStyleSheetData;
+use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules, step_css_quote};
 
 /// Serialize stylesheet rules for cascade sync, splicing inserted `CSSNestedDeclarations`.
 pub(super) fn serialize_sheet_rules(data: &CssStyleSheetData) -> String {
@@ -575,6 +575,107 @@ pub(super) fn is_font_face_width_keyword(tok: &str) -> bool {
     )
 }
 
+/// Strip leading CSS whitespace, `<CDO-token>` (`<!--`), and `<CDC-token>` (`-->`).
+pub(super) fn strip_leading_cdo_cdc(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("-->") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("<!--") {
+            s = rest;
+        } else {
+            return s;
+        }
+    }
+}
+
+/// Return `true` when `raw` starts with a custom property declaration (`--<ident>:`).
+pub(super) fn is_custom_prop_decl_text(raw: &str) -> bool {
+    let s = strip_leading_comments(raw).trim_start();
+    let Some(rest) = s.strip_prefix("--") else {
+        return false;
+    };
+    let Some(colon_idx) = rest.find(':') else {
+        return false;
+    };
+    let name = &rest[..colon_idx];
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Return `true` when a top-level qualified rule looks like a custom property declaration.
+pub(super) fn is_ambiguous_custom_prop_rule(raw: &str) -> bool {
+    raw.contains('{') && is_custom_prop_decl_text(raw)
+}
+
+/// Split a rule block body into `(item_text, is_custom_prop_decl)` entries.
+///
+/// Inside style rules (`!is_group_rule`), a `--<ident>:` sequence encountered before `{` is
+/// consumed through the next top-level `;` or end-of-block instead of splitting at `{}`.
+pub(super) fn split_style_body_items(body: &str, is_group_rule: bool) -> Vec<(String, bool)> {
+    if is_group_rule {
+        return split_top_level_rules(body)
+            .into_iter()
+            .map(|p| (p, false))
+            .collect();
+    }
+    let mut out = Vec::new();
+    let (mut start, mut depth, mut quote, mut escaped) = (0usize, 0usize, None, false);
+    let mut chars = body.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if step_css_quote(&mut quote, &mut escaped, ch) {
+            continue;
+        }
+        match ch {
+            '{' if depth == 0 && is_custom_prop_decl_text(&body[start..idx]) => {
+                let mut end = body.len();
+                for (si, sch) in chars.by_ref() {
+                    if step_css_quote(&mut quote, &mut escaped, sch) {
+                        continue;
+                    }
+                    if sch == ';' {
+                        end = si;
+                        break;
+                    }
+                }
+                let s = body[start..end].trim();
+                if !s.is_empty() {
+                    out.push((s.to_owned(), true));
+                }
+                start = end.saturating_add(1).min(body.len());
+            }
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let s = body[start..=idx].trim();
+                    if !s.is_empty() {
+                        out.push((s.to_owned(), false));
+                    }
+                    start = idx + 1;
+                }
+            }
+            ';' if depth == 0 => {
+                let s = body[start..=idx].trim();
+                if !s.is_empty() {
+                    out.push((s.to_owned(), false));
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < body.len() {
+        let s = body[start..].trim();
+        if !s.is_empty() {
+            out.push((s.to_owned(), false));
+        }
+    }
+    out
+}
+
 pub(super) fn is_non_neg_pct(tok: &str) -> bool {
     tok.strip_suffix('%')
         .and_then(|n| n.trim().parse::<f64>().ok())
@@ -653,6 +754,32 @@ mod tests {
         assert_eq!(
             updated,
             "div {\n  color: green;\n  & .child { background: blue; }\n}"
+        );
+    }
+
+    #[test]
+    fn strips_leading_cdo_and_cdc_tokens() {
+        assert_eq!(
+            strip_leading_cdo_cdc("-->\n\n--foo { color: blue; }"),
+            "--foo { color: blue; }"
+        );
+        assert_eq!(strip_leading_cdo_cdc("<!-- --> .a { }"), ".a { }");
+        assert_eq!(strip_leading_cdo_cdc("-->"), "");
+    }
+
+    #[test]
+    fn detects_ambiguous_custom_prop_rules_and_splits_nested_body() {
+        assert!(is_ambiguous_custom_prop_rule("--x:hover { }"));
+        assert!(is_ambiguous_custom_prop_rule("--x:hover { ] }"));
+        assert!(!is_ambiguous_custom_prop_rule(".a { }"));
+        assert!(!is_ambiguous_custom_prop_rule("--x: 1;"));
+        let items = split_style_body_items(".a { }\n    --x:hover { }\n    .b { }", false);
+        assert_eq!(
+            items,
+            vec![
+                (".a { }".to_owned(), false),
+                ("--x:hover { }\n    .b { }".to_owned(), true),
+            ]
         );
     }
 }
