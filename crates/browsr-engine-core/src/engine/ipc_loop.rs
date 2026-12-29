@@ -12,7 +12,18 @@ use crate::error::CoreEngineError;
 
 use super::renderer::CoreRenderer;
 
+impl Default for CoreRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CoreRenderer {
+    /// Record the child process's post-apply sandbox attestation for the IPC handshake reply.
+    pub fn set_sandbox_attestation(&mut self, attestation: browsr_ipc::SandboxAttestation) {
+        self.sandbox_attestation = Some(attestation);
+    }
+
     /// Keep `source` for the next document, and return the text of its page.
     fn accept_document(
         &mut self,
@@ -33,7 +44,7 @@ impl CoreRenderer {
         build_id: &str,
     ) -> Result<(), CoreEngineError> {
         transport
-            .handshake_renderer(build_id)
+            .handshake_renderer_with_attestation(build_id, self.sandbox_attestation.clone())
             .await
             .map_err(map_ipc)?;
         loop {
@@ -66,7 +77,9 @@ impl CoreRenderer {
         mut transport: SyncFramedTransport,
         build_id: &str,
     ) -> Result<(), CoreEngineError> {
-        transport.handshake_renderer(build_id).map_err(map_ipc)?;
+        transport
+            .handshake_renderer_with_attestation(build_id, self.sandbox_attestation.clone())
+            .map_err(map_ipc)?;
         loop {
             let request = match transport.recv_request() {
                 Ok(req) => req,

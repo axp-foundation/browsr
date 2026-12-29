@@ -60,12 +60,7 @@ pub struct CoreRenderer {
     pub(super) autoplay_overrides: HashMap<String, PermissionDecision>,
     pub(super) geolocation_responses: std::collections::VecDeque<(u64, WireGeolocationResult)>,
     pub(super) active_streaming_fetches: HashMap<u64, (u64, u64)>,
-}
-
-impl Default for CoreRenderer {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub(super) sandbox_attestation: Option<browsr_ipc::SandboxAttestation>,
 }
 
 impl CoreRenderer {
@@ -101,6 +96,7 @@ impl CoreRenderer {
             autoplay_overrides: HashMap::new(),
             geolocation_responses: std::collections::VecDeque::new(),
             active_streaming_fetches: HashMap::new(),
+            sandbox_attestation: None,
         }
     }
 
