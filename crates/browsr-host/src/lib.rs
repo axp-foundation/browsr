@@ -28,9 +28,9 @@ mod live_settle;
 mod live_turn;
 mod media_file;
 mod media_player;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod multi_process_adapter;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod multi_process_nav;
 mod oopif;
 mod oopif_bridge;
@@ -50,13 +50,15 @@ mod process_pool;
 mod profile_registry;
 mod realtime_bridge;
 mod receipts;
+#[cfg(any(unix, windows))]
+mod runtime_factory;
 mod security_policy;
 mod server;
 mod shell_control;
 mod socket_adapter;
 #[cfg(any(unix, windows))]
 mod spawn;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod supervisor;
 mod updater;
 mod updater_client;
@@ -146,9 +148,9 @@ pub use live_loop::{
     LiveTabScheduler, TabFrameUpdate, spawn_headless_live_loop,
 };
 pub use live_settle::run_tabs_until_quiet;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use multi_process_adapter::MultiProcessEngine;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use multi_process_nav::RendererCrash;
 pub use oopif::{OpenerEdge, OpenerOp, OpenerRegistry};
 pub use oopif_bridge::{
@@ -172,6 +174,11 @@ pub use profile_registry::{
 };
 pub use realtime_bridge::*;
 pub use receipts::{DispatchDecision, HOT_RECEIPT_CAPACITY, OutcomeWrite, ReceiptLedger};
+#[cfg(any(unix, windows))]
+pub use runtime_factory::{
+    DEFAULT_CRASH_CHANNEL_CAPACITY, RendererCrashEvent, RuntimeConfig, RuntimeEngine, RuntimeError,
+    RuntimeFactory, RuntimeHandle, attestation_to_report, check_child_attestation,
+};
 pub use security_policy::{ChildProcessSecurityPolicy, PostMessageRequest, StampedPostMessage};
 #[cfg(target_os = "linux")]
 pub use server::run_sideband_accept_loop;
@@ -205,7 +212,7 @@ pub use spawn::{
     ChildExitStatus, ChildRendererConfig, ChildRendererHandle, DEFAULT_RENDERER_BUILD_ID,
     spawn_renderer_child,
 };
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use supervisor::SupervisedRenderer;
 pub use updater::{
     RELEASE_PUBLIC_KEYS, SemVer, UpdateManifest, canonical_manifest_payload, is_newer_version,

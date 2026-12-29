@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use browsr_ipc::{FramedTransport, IpcStream};
+use browsr_ipc::{FramedTransport, IpcStream, SandboxAttestation};
 use browsr_net::{CookieJar, PartitionedStorage};
 
 use crate::error::HostError;
@@ -36,6 +36,30 @@ pub struct ChildRendererConfig {
     pub proxy_url: Option<String>,
     /// Whether the host network client emits standard browser request headers when absent.
     pub browser_headers: bool,
+}
+
+impl ChildRendererConfig {
+    /// Construct a [`ChildRendererConfig`] directly from an [`browsr_sandbox::IsolationPolicy`].
+    #[must_use]
+    pub fn from_policy(
+        binary: PathBuf,
+        policy: browsr_sandbox::IsolationPolicy,
+        open_timeout: Duration,
+        allow_loopback: bool,
+        proxy_url: Option<String>,
+        browser_headers: bool,
+    ) -> Self {
+        Self {
+            binary,
+            sandbox: policy.should_apply_sandbox(),
+            allow_degraded_sandbox: policy.allows_degraded(),
+            allow_jit: policy.allow_jit(),
+            open_timeout,
+            allow_loopback,
+            proxy_url,
+            browser_headers,
+        }
+    }
 }
 
 /// Process exit status captured from a reaped renderer child.
@@ -268,6 +292,21 @@ pub async fn spawn_renderer_child_with_profile_and_storage(
     Ok((adapter, handle))
 }
 
+/// Spawn a renderer child process and return its IPC transport, handle, and optional
+/// post-apply [`SandboxAttestation`].
+pub(crate) async fn spawn_renderer_child_with_attestation(
+    config: &ChildRendererConfig,
+) -> Result<
+    (
+        FramedTransport,
+        ChildRendererHandle,
+        Option<SandboxAttestation>,
+    ),
+    HostError,
+> {
+    spawn_child_attested(config, "renderer-child").await
+}
+
 /// Spawn a process that decodes one media file, with the sandbox of `config` and without JIT.
 pub(crate) async fn spawn_media_child(
     config: &ChildRendererConfig,
@@ -276,7 +315,8 @@ pub(crate) async fn spawn_media_child(
         allow_jit: false,
         ..config.clone()
     };
-    spawn_child(&config, "media-child").await
+    let (transport, handle, _att) = spawn_child_attested(&config, "media-child").await?;
+    Ok((transport, handle))
 }
 
 /// Spawn `subcommand` of the browser binary and perform the IPC handshake.
@@ -284,21 +324,44 @@ async fn spawn_child(
     config: &ChildRendererConfig,
     subcommand: &str,
 ) -> Result<(FramedTransport, ChildRendererHandle), HostError> {
-    let (ipc_stream, handle) = spawn_platform_child(config, subcommand)?;
+    let (transport, handle, _att) = spawn_child_attested(config, subcommand).await?;
+    Ok((transport, handle))
+}
+
+/// Spawn `subcommand`, perform the IPC handshake, and return the child's post-apply attestation.
+async fn spawn_child_attested(
+    config: &ChildRendererConfig,
+    subcommand: &str,
+) -> Result<
+    (
+        FramedTransport,
+        ChildRendererHandle,
+        Option<SandboxAttestation>,
+    ),
+    HostError,
+> {
+    let (ipc_stream, mut handle) = spawn_platform_child(config, subcommand)?;
     let mut transport = FramedTransport::new(ipc_stream);
-    tokio::time::timeout(
+    let attestation = match tokio::time::timeout(
         config.open_timeout,
-        transport.handshake_host(DEFAULT_RENDERER_BUILD_ID),
+        transport.handshake_host_attested(DEFAULT_RENDERER_BUILD_ID),
     )
     .await
-    .map_err(|_| {
-        HostError::Ipc(format!(
-            "{subcommand} handshake timed out after {:?}",
-            config.open_timeout
-        ))
-    })?
-    .map_err(|err| HostError::Ipc(err.to_string()))?;
-    Ok((transport, handle))
+    {
+        Ok(Ok(att)) => att,
+        Ok(Err(err)) => {
+            let _ = handle.kill_now();
+            return Err(HostError::Ipc(err.to_string()));
+        }
+        Err(_) => {
+            let _ = handle.kill_now();
+            return Err(HostError::Ipc(format!(
+                "{subcommand} handshake timed out after {:?}",
+                config.open_timeout
+            )));
+        }
+    };
+    Ok((transport, handle, attestation))
 }
 
 #[cfg(unix)]

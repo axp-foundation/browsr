@@ -13,6 +13,7 @@ use crate::adapter::{
 };
 use crate::error::HostError;
 use crate::oopif_bridge::OopifProcessPoolBridge;
+use crate::runtime_factory::RendererCrashEvent;
 use crate::socket_adapter::{FetchedDocument, SocketPairAdapter};
 use crate::spawn::{
     ChildExitStatus, ChildRendererConfig, ChildRendererHandle,
@@ -82,6 +83,7 @@ pub struct SupervisedRenderer {
     cookie_jar: Arc<std::sync::Mutex<CookieJar>>,
     profile_id: String,
     web_storage: Option<Arc<PartitionedStorage>>,
+    crash_tx: Option<tokio::sync::mpsc::Sender<RendererCrashEvent>>,
     restart_lock: Mutex<()>,
     state: Mutex<SupervisedState>,
 }
@@ -136,9 +138,31 @@ impl SupervisedRenderer {
             cookie_jar,
             profile_id,
             web_storage,
+            crash_tx: None,
             restart_lock: Mutex::new(()),
             state: Mutex::new(state),
         })
+    }
+
+    /// Attach a cross-OS channel receiving [`RendererCrashEvent`] on child crash or IPC EOF.
+    #[must_use]
+    pub fn with_crash_channel(mut self, tx: tokio::sync::mpsc::Sender<RendererCrashEvent>) -> Self {
+        self.crash_tx = Some(tx);
+        self
+    }
+
+    fn emit_crash_event(&self, state: &SupervisedState, exit_status: Option<ChildExitStatus>) {
+        if let Some(ref tx) = self.crash_tx {
+            let can_auto_restart = can_auto_restart_at(state.last_auto_restart_at, Instant::now());
+            let _ = tx.try_send(RendererCrashEvent {
+                tab_id: 0,
+                exit_code: exit_status.and_then(|s| s.exit_code),
+                signal: exit_status.and_then(|s| s.signal),
+                crash_count: state.crash_count,
+                can_auto_restart,
+                message: "renderer process ended unexpectedly",
+            });
+        }
     }
 
     /// Return the OS process ID of the current live child renderer, if any.
@@ -185,7 +209,11 @@ impl SupervisedRenderer {
         if exit_status.is_some() {
             state.last_exit_status = exit_status;
         }
+        let prev_count = state.crash_count;
         record_crash(&mut state);
+        if state.crash_count > prev_count {
+            self.emit_crash_event(&state, state.last_exit_status);
+        }
         let dead = state.active.take();
         drop(state);
         if let Some(dead) = dead {
@@ -304,7 +332,11 @@ impl SupervisedRenderer {
             if state.generation != call_gen {
                 return;
             }
+            let prev_count = state.crash_count;
             record_crash(&mut state);
+            if state.crash_count > prev_count {
+                self.emit_crash_event(&state, state.last_exit_status);
+            }
             state.active.take()
         };
         if let Some(dead) = dead
