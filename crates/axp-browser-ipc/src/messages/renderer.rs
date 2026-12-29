@@ -474,7 +474,7 @@ pub struct WireVisibleBox {
 
 impl WireResponse {
     /// Encode this response with `rkyv` while enforcing frame, node, and depth limits.
-    pub fn encode_checked(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode_checked(&self) -> Result<rkyv::util::AlignedVec, IpcError> {
         encode_checked_response(self)
     }
     /// Run `bytecheck` verification and decode a response enforcing frame, node, and depth limits.
@@ -484,7 +484,7 @@ impl WireResponse {
 }
 impl WireProjectionPatch {
     /// Encode this patch with `rkyv` while enforcing frame, node, and depth limits.
-    pub fn encode_checked(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode_checked(&self) -> Result<rkyv::util::AlignedVec, IpcError> {
         encode_checked_patch(self)
     }
     /// Run `bytecheck` verification and decode a patch enforcing frame, node, and depth limits.

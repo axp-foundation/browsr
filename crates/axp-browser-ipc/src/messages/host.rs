@@ -507,7 +507,7 @@ pub enum HostToRenderer {
 
 impl WireRequest {
     /// Encode this request with `rkyv` while enforcing `MAX_FRAME_BYTES`.
-    pub fn encode_checked(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode_checked(&self) -> Result<rkyv::util::AlignedVec, IpcError> {
         encode_checked_request(self)
     }
 

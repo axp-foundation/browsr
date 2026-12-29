@@ -12,6 +12,9 @@ pub const IPC_PROTOCOL_VERSION: u32 = 1;
 /// Maximum permitted payload bytes per IPC control or projection frame (16 MiB).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum bytes of one RGBA picture that travels next to its message (64 MiB, 4096x4096 pixels).
+pub const MAX_PIXEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
 /// Maximum nodes permitted inside a single semantic projection patch.
 pub const MAX_NODES_PER_PATCH: usize = 4_096;
 

@@ -12,6 +12,7 @@ use crate::error::IpcError;
 use crate::frame::{FrameHeader, Handshake, MessageTag};
 use crate::limits::FRAME_HEADER_BYTES;
 use crate::messages::{WireRequest, WireResponse};
+use crate::pixels::{CarriesPixels as _, attach_pixels};
 
 /// Bidirectional blocking framed IPC transport over a Unix domain stream.
 ///
@@ -70,15 +71,24 @@ impl SyncFramedTransport {
 
     /// Receive, `bytecheck`-verify, and decode a `WireRequest`.
     pub fn recv_request(&mut self) -> Result<WireRequest, IpcError> {
-        let (header, payload) = self.recv_frame()?;
+        let (mut header, mut payload) = self.recv_frame()?;
+        let mut pixels = None;
+        if header.tag == MessageTag::Pixels {
+            pixels = Some(payload);
+            (header, payload) = self.recv_frame()?;
+        }
         expect_tag(MessageTag::HostCommand, header.tag)?;
-        WireRequest::decode_checked(&payload)
+        attach_pixels(WireRequest::decode_checked(&payload)?, pixels)
     }
 
     /// Serialize and send a checked `WireResponse`.
     pub fn send_response(&mut self, response: &WireResponse) -> Result<(), IpcError> {
-        let payload = response.encode_checked()?;
-        self.send_frame(MessageTag::RendererReply, &payload)
+        let tag = MessageTag::RendererReply;
+        if let Some((response, pixels)) = response.split_pixels() {
+            self.send_frame(MessageTag::Pixels, pixels)?;
+            return self.send_frame(tag, &response.encode_checked()?);
+        }
+        self.send_frame(tag, &response.encode_checked()?)
     }
 }
 

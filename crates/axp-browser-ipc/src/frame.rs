@@ -3,9 +3,11 @@
 use rkyv::rancor::Error as RkyvError;
 use rkyv::util::AlignedVec;
 
+use crate::aligned::AlignedBytes;
 use crate::error::IpcError;
 use crate::limits::{
     FRAME_HEADER_BYTES, IPC_MAGIC, IPC_PROTOCOL_VERSION, MAX_FDS_PER_MSG, MAX_FRAME_BYTES,
+    MAX_PIXEL_FRAME_BYTES,
 };
 
 /// Discriminator tag identifying the payload type of an IPC frame.
@@ -24,6 +26,8 @@ pub enum MessageTag {
     HostCommand = 5,
     /// Correlated reply sent from a renderer to the host.
     RendererReply = 6,
+    /// Raw RGBA pixels of the picture that belongs to the next message.
+    Pixels = 7,
 }
 
 impl MessageTag {
@@ -36,6 +40,7 @@ impl MessageTag {
             4 => Ok(Self::PresentFrame),
             5 => Ok(Self::HostCommand),
             6 => Ok(Self::RendererReply),
+            7 => Ok(Self::Pixels),
             other => Err(IpcError::UnknownTag(other)),
         }
     }
@@ -45,7 +50,25 @@ impl MessageTag {
     pub const fn max_fds(self) -> usize {
         match self {
             Self::SharedFontMap | Self::PresentFrame => MAX_FDS_PER_MSG,
-            Self::Handshake | Self::ProjectionPatch | Self::HostCommand | Self::RendererReply => 0,
+            Self::Handshake
+            | Self::ProjectionPatch
+            | Self::HostCommand
+            | Self::RendererReply
+            | Self::Pixels => 0,
+        }
+    }
+
+    /// Maximum payload bytes of one frame with this message tag.
+    #[must_use]
+    pub const fn max_payload_bytes(self) -> usize {
+        match self {
+            Self::Pixels => MAX_PIXEL_FRAME_BYTES,
+            Self::Handshake
+            | Self::ProjectionPatch
+            | Self::SharedFontMap
+            | Self::PresentFrame
+            | Self::HostCommand
+            | Self::RendererReply => MAX_FRAME_BYTES,
         }
     }
 }
@@ -60,11 +83,12 @@ pub struct FrameHeader {
 }
 
 impl FrameHeader {
-    /// Construct a checked frame header enforcing `MAX_FRAME_BYTES` and FD limits.
+    /// Construct a checked frame header enforcing the byte and FD limits of `tag`.
     pub fn new(payload_len: usize, tag: MessageTag, fd_count: usize) -> Result<Self, IpcError> {
-        if payload_len > MAX_FRAME_BYTES {
+        let limit = tag.max_payload_bytes();
+        if payload_len > limit {
             return Err(IpcError::FrameTooLarge {
-                limit: MAX_FRAME_BYTES,
+                limit,
                 actual: payload_len,
             });
         }
@@ -77,7 +101,7 @@ impl FrameHeader {
             });
         }
         let payload_len = u32::try_from(payload_len).map_err(|_| IpcError::FrameTooLarge {
-            limit: MAX_FRAME_BYTES,
+            limit,
             actual: payload_len,
         })?;
         Ok(Self { payload_len, tag })
@@ -92,7 +116,7 @@ impl FrameHeader {
         out
     }
 
-    /// Decode an 8-byte header and enforce `MAX_FRAME_BYTES` and FD caps before allocation.
+    /// Decode an 8-byte header and enforce the byte and FD limits of its tag before allocation.
     pub fn decode(raw: [u8; FRAME_HEADER_BYTES], fd_count: usize) -> Result<Self, IpcError> {
         let len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
         let tag_raw = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
@@ -130,7 +154,7 @@ impl Handshake {
     }
 
     /// Serialize this handshake using `rkyv` and enforce `MAX_FRAME_BYTES`.
-    pub fn encode(&self) -> Result<Vec<u8>, IpcError> {
+    pub fn encode(&self) -> Result<AlignedVec, IpcError> {
         let bytes =
             rkyv::to_bytes::<RkyvError>(self).map_err(|e| IpcError::Codec(e.to_string()))?;
         if bytes.len() > MAX_FRAME_BYTES {
@@ -139,19 +163,12 @@ impl Handshake {
                 actual: bytes.len(),
             });
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 
     /// Run `rkyv::bytecheck` verification and deserialize a handshake payload.
     pub fn decode_checked(bytes: &[u8]) -> Result<Self, IpcError> {
-        if bytes.len() > MAX_FRAME_BYTES {
-            return Err(IpcError::FrameTooLarge {
-                limit: MAX_FRAME_BYTES,
-                actual: bytes.len(),
-            });
-        }
-        let mut aligned = AlignedVec::<16>::with_capacity(bytes.len());
-        aligned.extend_from_slice(bytes);
+        let aligned = AlignedBytes::new(bytes)?;
         let archived = rkyv::access::<ArchivedHandshake, RkyvError>(&aligned)
             .map_err(|e| IpcError::Codec(e.to_string()))?;
         rkyv::deserialize::<Self, RkyvError>(archived).map_err(|e| IpcError::Codec(e.to_string()))

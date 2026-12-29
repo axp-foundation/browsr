@@ -1,6 +1,7 @@
 //! Length-capped framed IPC transport, DoS caps, and `rkyv` + `bytecheck`
 //! wire types shared between `axp-browser-host` and sandboxed renderers.
 
+mod aligned;
 mod app_id;
 mod codec;
 #[cfg(feature = "bench-cpu-clock")]
@@ -27,6 +28,7 @@ mod messages_oopif;
 mod messages_permissions;
 mod navigation_wire;
 mod patch_limits;
+mod pixels;
 #[cfg(unix)]
 mod poll;
 #[cfg(unix)]
@@ -73,7 +75,7 @@ pub use input_wire::{
 pub use ipc_stream::{IpcReadHalf, IpcStream, IpcWriteHalf};
 pub use limits::{
     FRAME_HEADER_BYTES, IPC_MAGIC, IPC_PROTOCOL_VERSION, MAX_FDS_PER_MSG, MAX_FRAME_BYTES,
-    MAX_NODES_PER_PATCH, MAX_TREE_DEPTH,
+    MAX_NODES_PER_PATCH, MAX_PIXEL_FRAME_BYTES, MAX_TREE_DEPTH,
 };
 #[cfg(target_os = "macos")]
 pub use macos_shm::{MacOsShmMap, MacOsShmSurfaceTransport};

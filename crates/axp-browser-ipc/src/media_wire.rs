@@ -6,9 +6,10 @@
 use rkyv::rancor::Error as RkyvError;
 use rkyv::util::AlignedVec;
 
+use crate::aligned::AlignedBytes;
 use crate::error::IpcError;
 use crate::frame::MessageTag;
-use crate::limits::MAX_FRAME_BYTES;
+use crate::pixels::{CarriesPixels as _, attach_pixels};
 use crate::transport::FramedTransport;
 
 /// Most bytes of a media file that one [`HostToMedia::Bytes`] carries.
@@ -119,29 +120,15 @@ fn codec_error(err: RkyvError) -> IpcError {
     IpcError::Codec(err.to_string())
 }
 
-fn aligned(bytes: &[u8]) -> Result<AlignedVec<16>, IpcError> {
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(IpcError::FrameTooLarge {
-            limit: MAX_FRAME_BYTES,
-            actual: bytes.len(),
-        });
-    }
-    let mut aligned = AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(bytes);
-    Ok(aligned)
-}
-
 impl HostToMedia {
     /// Encode for one frame.
-    pub fn encode(&self) -> Result<Vec<u8>, IpcError> {
-        Ok(rkyv::to_bytes::<RkyvError>(self)
-            .map_err(codec_error)?
-            .into_vec())
+    pub fn encode(&self) -> Result<AlignedVec, IpcError> {
+        rkyv::to_bytes::<RkyvError>(self).map_err(codec_error)
     }
 
     /// Check and decode one frame.
     pub fn decode_checked(bytes: &[u8]) -> Result<Self, IpcError> {
-        let aligned = aligned(bytes)?;
+        let aligned = AlignedBytes::new(bytes)?;
         let archived =
             rkyv::access::<ArchivedHostToMedia, RkyvError>(&aligned).map_err(codec_error)?;
         rkyv::deserialize::<Self, RkyvError>(archived).map_err(codec_error)
@@ -150,18 +137,25 @@ impl HostToMedia {
 
 impl MediaToHost {
     /// Encode for one frame.
-    pub fn encode(&self) -> Result<Vec<u8>, IpcError> {
-        Ok(rkyv::to_bytes::<RkyvError>(self)
-            .map_err(codec_error)?
-            .into_vec())
+    pub fn encode(&self) -> Result<AlignedVec, IpcError> {
+        rkyv::to_bytes::<RkyvError>(self).map_err(codec_error)
     }
 
     /// Check and decode one frame.
     pub fn decode_checked(bytes: &[u8]) -> Result<Self, IpcError> {
-        let aligned = aligned(bytes)?;
+        Self::decode_with_pixels(bytes, None)
+    }
+
+    /// Check and decode one frame whose picture came in a frame of its own.
+    pub(crate) fn decode_with_pixels(
+        bytes: &[u8],
+        pixels: Option<Vec<u8>>,
+    ) -> Result<Self, IpcError> {
+        let aligned = AlignedBytes::new(bytes)?;
         let archived =
             rkyv::access::<ArchivedMediaToHost, RkyvError>(&aligned).map_err(codec_error)?;
         let message = rkyv::deserialize::<Self, RkyvError>(archived).map_err(codec_error)?;
+        let message = attach_pixels(message, pixels)?;
         match &message {
             Self::Picture(picture) if !picture.is_consistent() => Err(IpcError::Codec(format!(
                 "media picture of {}x{} pixels with {} bytes",
@@ -183,9 +177,8 @@ impl FramedTransport {
 
     /// Receive and check one message from a media process.
     pub async fn recv_from_media(&mut self) -> Result<MediaToHost, IpcError> {
-        let (header, payload) = self.recv_frame().await?;
-        expect(MessageTag::RendererReply, header.tag)?;
-        MediaToHost::decode_checked(&payload)
+        let (payload, pixels) = self.recv_message(MessageTag::RendererReply).await?;
+        MediaToHost::decode_with_pixels(&payload, pixels)
     }
 
     /// Receive and check one message from the host.
@@ -197,6 +190,11 @@ impl FramedTransport {
 
     /// Send one message to the host.
     pub async fn send_from_media(&mut self, message: &MediaToHost) -> Result<(), IpcError> {
+        if let Some((message, pixels)) = message.split_pixels() {
+            self.send_frame(MessageTag::Pixels, pixels).await?;
+            let payload = message.encode()?;
+            return self.send_frame(MessageTag::RendererReply, &payload).await;
+        }
         self.send_frame(MessageTag::RendererReply, &message.encode()?)
             .await
     }
@@ -213,6 +211,10 @@ impl crate::sync_transport::SyncFramedTransport {
 
     /// Send one message to the host.
     pub fn send_from_media(&mut self, message: &MediaToHost) -> Result<(), IpcError> {
+        if let Some((message, pixels)) = message.split_pixels() {
+            self.send_frame(MessageTag::Pixels, pixels)?;
+            return self.send_frame(MessageTag::RendererReply, &message.encode()?);
+        }
         self.send_frame(MessageTag::RendererReply, &message.encode()?)
     }
 }
