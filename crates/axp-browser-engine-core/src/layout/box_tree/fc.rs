@@ -345,6 +345,7 @@ struct WalkFrame<'a> {
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
+    has_fixed_cb_ancestor: bool,
     layer: HitLayer,
     z_index: i32,
     inert: bool,
@@ -389,6 +390,7 @@ pub fn fragment_to_layout_tree(
         parent_slot: None,
         offset_parent: None,
         clip: None,
+        has_fixed_cb_ancestor: false,
         layer: HitLayer::Normal,
         z_index: 0,
         inert: false,
@@ -507,6 +509,7 @@ fn process_walk_frame<'a>(
             frame.parent_slot,
             frame.offset_parent,
             frame.clip,
+            frame.has_fixed_cb_ancestor,
             dom,
             node.dom_slot,
             node_style,
@@ -514,7 +517,7 @@ fn process_walk_frame<'a>(
             styles,
             viewport,
         );
-    let flags @ (node_layer, node_z, node_inert, node_sensitive) = resolve_frame_flags(
+    let flags @ (node_layer, _, _, _) = resolve_frame_flags(
         frame.layer,
         frame.z_index,
         frame.inert,
@@ -535,7 +538,7 @@ fn process_walk_frame<'a>(
         node.kind == super::tree::BoxKind::Inline,
         *paint_order,
     );
-    let (boxes_start, my_slot) = emit_frame_boxes(
+    let my_slot = emit_frame_boxes(
         tree,
         &frame,
         node,
@@ -557,20 +560,16 @@ fn process_walk_frame<'a>(
     push_child_walk_frames(
         tree,
         placed,
-        abs_x,
-        abs_y,
+        (abs_x, abs_y),
         my_slot,
         next_offset_parent,
         child_clip,
-        node_layer,
-        node_z,
-        node_inert,
-        node_sensitive,
+        frame.has_fixed_cb_ancestor || super::positioned_fc::is_fixed_containing_block(node_style),
+        flags,
         frame.hidden_by_details,
         node_sc_id,
         stack,
     );
-    let _ = boxes_start;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -592,7 +591,7 @@ fn emit_frame_boxes(
     boxes: &mut Vec<LayoutBox>,
     metas: &mut Vec<super::stacking::BoxPaintMeta>,
     tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
-) -> (usize, Option<u32>) {
+) -> Option<u32> {
     let boxes_start = boxes.len();
     let my_slot = emit_node_and_svg(
         tree,
@@ -640,22 +639,19 @@ fn emit_frame_boxes(
             .iter_mut()
             .for_each(|b| b.visible = false);
     }
-    (boxes_start, my_slot)
+    my_slot
 }
 
 #[allow(clippy::too_many_arguments)]
 fn push_child_walk_frames<'a>(
     tree: &BoxTree,
     placed: &'a PlacedChild,
-    abs_x: f32,
-    abs_y: f32,
+    abs_pos: (f32, f32),
     my_slot: Option<u32>,
     next_offset_parent: Option<u32>,
     child_clip: Option<Rect>,
-    node_layer: HitLayer,
-    node_z: i32,
-    node_inert: bool,
-    node_sensitive: bool,
+    child_has_fixed_cb_ancestor: bool,
+    flags: (HitLayer, i32, bool, bool),
     parent_hidden_by_details: bool,
     node_sc_id: usize,
     stack: &mut Vec<WalkFrame<'a>>,
@@ -670,16 +666,17 @@ fn push_child_walk_frames<'a>(
             parent_hidden_by_details || (is_closed && Some(child.box_id) != first_summary);
         stack.push(WalkFrame {
             placed: child,
-            parent_x: abs_x,
-            parent_y: abs_y,
+            parent_x: abs_pos.0,
+            parent_y: abs_pos.1,
             parent_h: placed.fragment.height,
             parent_slot: my_slot,
             offset_parent: next_offset_parent,
             clip: child_clip,
-            layer: node_layer,
-            z_index: node_z,
-            inert: node_inert,
-            sensitive: node_sensitive,
+            has_fixed_cb_ancestor: child_has_fixed_cb_ancestor,
+            layer: flags.0,
+            z_index: flags.1,
+            inert: flags.2,
+            sensitive: flags.3,
             hidden_by_details,
             sc_id: node_sc_id,
             is_root: false,

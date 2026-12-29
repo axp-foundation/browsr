@@ -650,6 +650,7 @@ pub(super) fn resolve_frame_position(
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
+    has_fixed_cb_ancestor: bool,
     dom: &SlabDom,
     dom_slot: Option<u32>,
     node_style: &ComputedStyle,
@@ -662,8 +663,8 @@ pub(super) fn resolve_frame_position(
         fragment.width,
         fragment.height,
     );
-    let is_fixed = node_style.position == Position::Fixed;
-    let (mut abs_x, mut abs_y) = if is_fixed {
+    let is_viewport_fixed = node_style.position == Position::Fixed && !has_fixed_cb_ancestor;
+    let (mut abs_x, mut abs_y) = if is_viewport_fixed {
         (placed_x + tx, placed_y + ty)
     } else {
         (parent_x + placed_x + tx, parent_y + placed_y + ty)
@@ -700,7 +701,7 @@ pub(super) fn resolve_frame_position(
     } else {
         offset_parent
     };
-    let own_clip = if is_fixed { None } else { clip };
+    let own_clip = if is_viewport_fixed { None } else { clip };
     let child_clip = compute_overflow_clip(
         node_style,
         abs_x,

@@ -137,6 +137,7 @@ fn step_frame_position(
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
+    has_fixed_cb_ancestor: bool,
     dom_slot: Option<u32>,
     node_style: &ComputedStyle,
     ctx: &GeomCtx<'_>,
@@ -151,6 +152,7 @@ fn step_frame_position(
         parent_slot,
         offset_parent,
         clip,
+        has_fixed_cb_ancestor,
         ctx.dom,
         dom_slot,
         node_style,
@@ -340,6 +342,7 @@ pub fn query_fragment_geometry(
     let mut parent_h = viewport.height;
     let (mut parent_slot, mut offset_parent) = (None, None);
     let mut clip: Option<Rect> = None;
+    let mut has_fixed_cb_ancestor = false;
     let mut pct_base_w = viewport.width;
 
     loop {
@@ -353,6 +356,7 @@ pub fn query_fragment_geometry(
             parent_slot,
             offset_parent,
             clip,
+            has_fixed_cb_ancestor,
             node.dom_slot,
             node_style,
             &ctx,
@@ -391,6 +395,8 @@ pub fn query_fragment_geometry(
             parent_slot = my_slot;
             offset_parent = pos.next_offset_parent;
             clip = pos.child_clip;
+            has_fixed_cb_ancestor = has_fixed_cb_ancestor
+                || super::positioned_fc::is_fixed_containing_block(node_style);
             pct_base_w = next_pct_w;
             continue;
         }
@@ -435,6 +441,7 @@ struct IndexWalkFrame<'a> {
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
+    has_fixed_cb_ancestor: bool,
     pct_base_w: f32,
     layer: HitLayer,
     z_index: i32,
@@ -522,6 +529,7 @@ impl FragmentGeomIndex {
             parent_slot: None,
             offset_parent: None,
             clip: None,
+            has_fixed_cb_ancestor: false,
             pct_base_w: viewport.width,
             layer: HitLayer::Normal,
             z_index: 0,
@@ -580,6 +588,7 @@ fn index_walk_frame<'a>(
         frame.parent_slot,
         frame.offset_parent,
         frame.clip,
+        frame.has_fixed_cb_ancestor,
         node.dom_slot,
         node_style,
         ctx,
@@ -633,6 +642,8 @@ fn index_walk_frame<'a>(
     let inline_owned = index_inline_elements(&placed.fragment, scope, ctx, builder);
     index_inline_runs(&placed.fragment, &inline_owned, scope, ctx, builder);
 
+    let child_has_fixed_cb_ancestor =
+        frame.has_fixed_cb_ancestor || super::positioned_fc::is_fixed_containing_block(node_style);
     for child in placed.fragment.children.iter().rev() {
         stack.push(IndexWalkFrame {
             placed: child,
@@ -642,6 +653,7 @@ fn index_walk_frame<'a>(
             parent_slot: my_slot,
             offset_parent: pos.next_offset_parent,
             clip: pos.child_clip,
+            has_fixed_cb_ancestor: child_has_fixed_cb_ancestor,
             pct_base_w: next_pct_w,
             layer: node_layer,
             z_index: node_z,

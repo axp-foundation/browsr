@@ -15,8 +15,8 @@ use super::inline_fc::layout_inline_box_with_memo;
 use super::memo::LayoutMemo;
 use super::multicol_fc::layout_multicol_box;
 use super::positioned_fc::{
-    OutOfFlowEntry, is_abs_containing_block, layout_out_of_flow_box, padding_box_rect,
-    shift_oof_entries,
+    OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, layout_out_of_flow_box,
+    padding_box_rect, shift_oof_entries,
 };
 use super::replaced_fc::apply_aspect_ratio_to_block;
 pub use super::sizing::FontContext;
@@ -602,13 +602,20 @@ pub(super) fn flush_deferred_oof(
     parent_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) {
-    if !is_abs_containing_block(style) || local_oof.is_empty() {
+    let is_abs_cb = is_abs_containing_block(style);
+    let is_fixed_cb = is_fixed_containing_block(style);
+    if (!is_abs_cb && !is_fixed_cb) || local_oof.is_empty() {
         parent_oof.extend(local_oof);
         return;
     }
     let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
     for entry in local_oof {
-        if entry.position == Position::Fixed {
+        let captured = if entry.position == Position::Fixed {
+            is_fixed_cb
+        } else {
+            is_abs_cb
+        };
+        if !captured {
             parent_oof.push(entry);
         } else {
             let mut nested_oof = Vec::new();
