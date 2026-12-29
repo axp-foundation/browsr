@@ -6,13 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use browsr_app::{
+    HOME_URL, ZOOM_DEFAULT_MILLI as DEFAULT_TAB_ZOOM_MILLI, next_sidebar_mode,
+    resolve_default_tab_url, step_zoom_milli,
+};
 use browsr_host::{ActorContext, BrowserServerState, EngineAdapter, ExecOptions};
-use browsr_proto::{BrowserSettings, ShellControlCommand, WELCOME_URL};
+use browsr_proto::{BrowserSettings, ShellControlCommand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-/// Default home page URL opened once onboarding has been completed.
-pub(crate) const HOME_URL: &str = "browsr://home";
 
 /// Return `true` if `command` is whitelisted for the privileged desktop shell control channel.
 pub(crate) fn is_allowed_desktop_control_command(command: &ShellControlCommand) -> bool {
@@ -60,31 +61,7 @@ pub(crate) fn is_allowed_desktop_control_command(command: &ShellControlCommand) 
     }
 }
 
-/// Resolve the default URL for startup or `CreateTab { url: None }` from persisted settings.
-///
-/// Opens [`WELCOME_URL`] only while `settings.onboarding_completed` is `false`; once onboarding
-/// is completed, opens `settings.home_url` when set to a non-empty non-welcome URL, or
-/// [`HOME_URL`] (`"browsr://home"`).
-pub(crate) fn resolve_default_tab_url(settings: &BrowserSettings) -> String {
-    if !settings.onboarding_completed {
-        return WELCOME_URL.to_owned();
-    }
-    let home = settings.home_url.trim();
-    if !home.is_empty() && home != WELCOME_URL {
-        home.to_owned()
-    } else {
-        HOME_URL.to_owned()
-    }
-}
-
-/// Minimum allowed per-tab zoom in milli-scale units (`25%`).
-pub(crate) const MIN_TAB_ZOOM_MILLI: u32 = 250;
-/// Default per-tab zoom in milli-scale units (`100%`).
-pub(crate) const DEFAULT_TAB_ZOOM_MILLI: u32 = 1000;
-/// Maximum allowed per-tab zoom in milli-scale units (`500%`).
-pub(crate) const MAX_TAB_ZOOM_MILLI: u32 = 5000;
-/// Maximum absolute zoom delta per `SetZoom` control request.
-pub(crate) const MAX_ZOOM_DELTA_MILLI: i32 = 4000;
+/// Authoritative zoom math lives in [`browsr_app`].
 
 /// Extended desktop-shell settings hydrated from `browsr-host` `SETTINGS_TABLE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,22 +175,17 @@ impl DesktopControlState {
         self.extra = DesktopExtraSettings::from_host_state(state);
     }
 
-    /// Apply a signed milli-scale zoom delta to `tab_id` and return the clamped zoom.
+    /// Apply a signed milli-scale zoom delta to `tab_id` via [`browsr_app::step_zoom_milli`].
     pub(crate) fn apply_zoom(&mut self, tab_id: u64, delta_milli: i32) -> Result<u32, String> {
         if tab_id == 0 {
             return Err("SetZoom requires non-zero tab_id".to_owned());
-        }
-        if delta_milli == 0 || delta_milli.abs() > MAX_ZOOM_DELTA_MILLI {
-            return Err(format!("SetZoom delta_milli {delta_milli} out of bounds"));
         }
         let cur = self
             .tab_zoom_milli
             .get(&tab_id)
             .copied()
             .unwrap_or(DEFAULT_TAB_ZOOM_MILLI);
-        let next = cur
-            .saturating_add_signed(delta_milli)
-            .clamp(MIN_TAB_ZOOM_MILLI, MAX_TAB_ZOOM_MILLI);
+        let next = step_zoom_milli(cur, delta_milli).map_err(|e| e.to_string())?;
         self.tab_zoom_milli.insert(tab_id, next);
         Ok(next)
     }
@@ -258,16 +230,6 @@ impl DesktopControlState {
             "split_pane_windows": self.split_pane_windows,
         });
         serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
-    }
-}
-
-/// Resolve the next sidebar mode when toggling.
-pub(crate) fn next_sidebar_mode(current: &str) -> &'static str {
-    match current {
-        "expanded" => "compact",
-        "compact" => "auto_hide",
-        "auto_hide" => "collapsed",
-        _ => "expanded",
     }
 }
 

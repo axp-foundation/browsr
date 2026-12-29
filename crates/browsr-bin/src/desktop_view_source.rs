@@ -21,8 +21,7 @@ pub(crate) async fn resolve_create_tab_url<A: EngineAdapter + 'static>(
 
 /// Return `true` for a `view-source:` address.
 pub(crate) fn is_view_source_url(url: &str) -> bool {
-    url.get(..12)
-        .is_some_and(|p| p.eq_ignore_ascii_case("view-source:"))
+    browsr_app::is_view_source_url(url)
 }
 
 fn normalize_view_source_url(url: &str) -> &str {

@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use browsr_app::{AppDispatcher as _, BrowserCommand, CommandContext, DomainEvent};
 use browsr_host::{
-    ActorContext, BrowserServerState, EngineAdapter, ExecOptions, HistoryNavKind, LiveTabScheduler,
-    SaveAddress,
+    ActorContext, BrowserServerState, EngineAdapter, ExecOptions, HistoryNavKind,
+    HostAppDispatcher, LiveTabScheduler, SaveAddress,
 };
 use browsr_proto::{HostEvent, LastTabCloseBehavior, ShellControlCommand, state_snapshot_bounded};
 
@@ -328,18 +329,6 @@ async fn close_tab_with_policy<A: EngineAdapter + 'static>(
         .ok()
 }
 
-fn fallback_workspaces_snapshot_json(workspace_id: &str) -> String {
-    let payload = serde_json::json!({
-        "workspaces": [{
-            "id": workspace_id,
-            "name": workspace_id,
-            "active": true,
-        }],
-        "total_count": 1,
-    });
-    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
-}
-
 async fn apply_switch_workspace<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
@@ -347,51 +336,63 @@ async fn apply_switch_workspace<A: EngineAdapter + 'static>(
     tab_id: Option<u64>,
     opts: &ExecOptions,
 ) -> Option<u64> {
-    let switched = state
+    if let Err(err) = state
         .commands()
-        .switch_workspace(&ActorContext::Human, workspace_id, opts);
-    let rev = state.next_rev();
-    let payload = match switched {
-        Ok(_) => state
-            .build_state_snapshot("state://browser/workspaces")
-            .await
-            .unwrap_or_else(|| fallback_workspaces_snapshot_json(workspace_id)),
-        Err(err) => {
-            eprintln!(
-                "browsr desktop: switch_workspace({workspace_id}) store miss ({err}); broadcasting snapshot"
-            );
-            fallback_workspaces_snapshot_json(workspace_id)
-        }
-    };
-    emit_state_snapshot(state, event_tx, "state://browser/workspaces", rev, payload);
-
+        .switch_workspace(&ActorContext::Human, workspace_id, opts)
+    {
+        eprintln!("browsr desktop: switch_workspace({workspace_id}) failed: {err}");
+        return None;
+    }
+    if let Some(payload) = state
+        .build_state_snapshot("state://browser/workspaces")
+        .await
+    {
+        let rev = state.revision();
+        emit_state_snapshot(state, event_tx, "state://browser/workspaces", rev, payload);
+    }
     select_tab(state, tab_id?).await
 }
 
-async fn commit_host_setting<A: EngineAdapter + 'static>(
+async fn emit_receipt_events<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
+    event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
+    events: Vec<DomainEvent>,
+) {
+    for ev in events {
+        if let DomainEvent::StateChanged {
+            uri,
+            revision,
+            snapshot_json,
+        } = ev
+        {
+            emit_state_snapshot(state, event_tx, uri, revision, snapshot_json);
+        }
+    }
+}
+
+async fn commit_host_setting<A: EngineAdapter + 'static>(
+    state: &Arc<BrowserServerState<A>>,
     control_state: &mut DesktopControlState,
     event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
     key: &str,
     value: serde_json::Value,
 ) {
-    if let Err(err) =
-        state
-            .commands()
-            .set_setting(&ActorContext::Human, key, value, &ExecOptions::default())
-    {
-        eprintln!("browsr desktop: set_setting({key}) failed: {err}");
-        return;
-    }
-    control_state.refresh_from_host(state);
-    let rev = state.revision();
-    if let Some(payload) = state.build_state_snapshot("state://browser/settings").await {
-        emit_state_snapshot(state, event_tx, "state://browser/settings", rev, payload);
+    let disp = HostAppDispatcher::new(Arc::clone(state));
+    let cmd = BrowserCommand::SetSetting {
+        key: key.to_owned(),
+        value,
+    };
+    match disp.execute(cmd, CommandContext::human()).await {
+        Ok(r) => {
+            control_state.refresh_from_host(state);
+            emit_receipt_events(state, event_tx, r.events).await;
+        }
+        Err(err) => eprintln!("browsr desktop: SetSetting({key}) failed: {err}"),
     }
 }
 
 async fn apply_settings_update<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     control_state: &mut DesktopControlState,
     event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
     key: &str,
@@ -640,50 +641,25 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
             apply_sync_trigger(state);
         }
         ShellControlCommand::ExtensionSetEnabled { id, enabled } => {
-            apply_extension_set_enabled(state, event_tx, &id, enabled);
+            let cmd = BrowserCommand::ExtensionSetEnabled {
+                id: id.clone(),
+                enabled,
+            };
+            match HostAppDispatcher::new(Arc::clone(state))
+                .execute(cmd, CommandContext::human())
+                .await
+            {
+                Ok(r) => emit_receipt_events(state, event_tx, r.events).await,
+                Err(err) => {
+                    eprintln!("browsr desktop: ExtensionSetEnabled({id}={enabled}) failed: {err}")
+                }
+            }
         }
         other => {
             eprintln!(
                 "browsr desktop: unhandled control command {}",
                 other.kind_name()
             );
-        }
-    }
-}
-
-fn apply_extension_set_enabled<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
-    event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
-    id: &str,
-    enabled: bool,
-) {
-    let Some(store) = state.durable_store() else {
-        eprintln!(
-            "browsr desktop: ExtensionSetEnabled({id}={enabled}): no durable store configured"
-        );
-        return;
-    };
-    match store.get_extension(id) {
-        Ok(Some(mut record)) => {
-            record.enabled = enabled;
-            if let Err(err) = store.put_extension(&record) {
-                eprintln!("browsr desktop: put_extension({id}) failed: {err}");
-                return;
-            }
-            let rev = state.next_rev();
-            let extensions = store.list_extensions().unwrap_or_default();
-            let payload = serde_json::to_string(&serde_json::json!({
-                "revision": rev,
-                "extensions": extensions,
-            }))
-            .unwrap_or_else(|_| "{}".to_owned());
-            emit_state_snapshot(state, event_tx, "state://browser/extensions", rev, payload);
-        }
-        Ok(None) => {
-            eprintln!("browsr desktop: ExtensionSetEnabled: extension `{id}` not found");
-        }
-        Err(err) => {
-            eprintln!("browsr desktop: get_extension({id}) failed: {err}");
         }
     }
 }
@@ -1275,6 +1251,16 @@ mod tests {
         ));
 
         let (state, tx, mut rx) = test_state();
+        state
+            .commands()
+            .create_workspace(
+                &ActorContext::Human,
+                "work",
+                "Work",
+                None,
+                &ExecOptions::default(),
+            )
+            .expect("create workspace");
         let tab = state
             .commands()
             .create_tab(

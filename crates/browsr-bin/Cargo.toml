@@ -20,6 +20,7 @@ name = "browsr"
 path = "src/main.rs"
 
 [dependencies]
+browsr-app = { workspace = true }
 browsr-compositor = { workspace = true }
 browsr-engine-core = { workspace = true, default-features = false }
 browsr-host = { workspace = true, default-features = false }
