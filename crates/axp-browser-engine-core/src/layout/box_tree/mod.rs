@@ -14,6 +14,7 @@ mod fc_emit;
 mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
+mod float_place;
 mod fragment_geom;
 mod grid_abspos;
 mod inline_boxes;
@@ -42,6 +43,7 @@ mod step5_tests;
 mod sticky;
 mod svg_shapes;
 mod table_fc;
+mod table_heights;
 mod table_widths;
 #[cfg(test)]
 mod tests;

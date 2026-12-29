@@ -67,10 +67,10 @@ fn resolve_core_longhand(
 ) -> Option<String> {
     let val = match name {
         "display" => display_str(s.display).to_owned(),
-        "visibility" => if s.visibility == Visibility::Hidden {
-            "hidden"
-        } else {
-            "visible"
+        "visibility" => match s.visibility {
+            Visibility::Hidden => "hidden",
+            Visibility::Collapse => "collapse",
+            Visibility::Visible => "visible",
         }
         .to_owned(),
         "opacity" => format_num(s.opacity),

@@ -13,8 +13,7 @@ use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
 use super::fc::{
-    AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
-    SizingMode,
+    AvailableSize, ConstraintSpace, FloatSide, FloatSpace, Fragment, PlacedChild, SizingMode,
 };
 use super::grid_abspos::{PhysicalAlign, resolve_axis_align};
 use super::memo::LayoutMemo;
@@ -309,6 +308,8 @@ pub(super) fn layout_out_of_flow_box(
         memo,
     );
 
+    let is_flex_cb = matches!(cb_style.display, crate::css::Display::Flex)
+        || cb_style.display_computed.as_deref() == Some("inline-flex");
     let x = solve_axis_position(
         cb_origin_x,
         cb_w,
@@ -321,6 +322,7 @@ pub(super) fn layout_out_of_flow_box(
         style.margin_auto.right,
         entry.static_x,
         resolve_axis_align(align_x, cb_style, style, true),
+        !is_flex_cb,
     );
     let y = solve_axis_position(
         cb_origin_y,
@@ -334,6 +336,7 @@ pub(super) fn layout_out_of_flow_box(
         style.margin_auto.bottom,
         entry.static_y,
         resolve_axis_align(align_y, cb_style, style, false),
+        !is_flex_cb,
     );
 
     PlacedChild {
@@ -477,6 +480,27 @@ fn abspos_stretch_axis_base(
     }
 }
 
+fn align_in_span(
+    origin: f32,
+    span: f32,
+    size: f32,
+    m0: f32,
+    m1: f32,
+    phys: PhysicalAlign,
+    safe: bool,
+) -> f32 {
+    let free = span - m0 - m1 - size;
+    if safe && free < 0.0 {
+        return origin + m0;
+    }
+    let off = match phys {
+        PhysicalAlign::Start => 0.0,
+        PhysicalAlign::Center => free * 0.5,
+        PhysicalAlign::End => free,
+    };
+    origin + m0 + off
+}
+
 /// Solve one axis of the CSS 2.1 §10.3.7 / §10.6.4 and CSS Box Alignment §4.2/§5.2 equation.
 #[allow(clippy::too_many_arguments)]
 fn solve_axis_position(
@@ -491,6 +515,7 @@ fn solve_axis_position(
     auto_end: bool,
     static_pos: f32,
     align: Option<(PhysicalAlign, bool)>,
+    align_static: bool,
 ) -> f32 {
     match (start, end) {
         (Some(s), Some(e)) => {
@@ -502,24 +527,33 @@ fn solve_axis_position(
             } else if auto_end {
                 cb_origin + s + margin_start
             } else if let Some((phys, safe)) = align {
-                let avail = cb_size - s - e - margin_start - margin_end;
-                let free = avail - border_box_size;
-                if safe && free < 0.0 {
-                    cb_origin + s + margin_start
-                } else {
-                    let offset = match phys {
-                        PhysicalAlign::Start => 0.0,
-                        PhysicalAlign::Center => free * 0.5,
-                        PhysicalAlign::End => free,
-                    };
-                    cb_origin + s + margin_start + offset
-                }
+                align_in_span(
+                    cb_origin + s,
+                    cb_size - s - e,
+                    border_box_size,
+                    margin_start,
+                    margin_end,
+                    phys,
+                    safe,
+                )
             } else {
                 cb_origin + s + margin_start
             }
         }
         (Some(s), None) => cb_origin + s + margin_start,
         (None, Some(e)) => cb_origin + cb_size - e - margin_end - border_box_size,
+        (None, None) if align_static && !auto_start && !auto_end => match align {
+            Some((phys, safe)) => align_in_span(
+                cb_origin,
+                cb_size,
+                border_box_size,
+                margin_start,
+                margin_end,
+                phys,
+                safe,
+            ),
+            None => static_pos + margin_start,
+        },
         (None, None) => static_pos + margin_start,
     }
 }
@@ -576,9 +610,15 @@ pub(super) fn resolve_flex_grid_oof_static_pos(
     };
 
     if is_grid {
+        let (pad_x0, pad_y0, pad_w, pad_h) = padding_box_rect(border_box_w, border_box_h, edges);
+        let j = if child_style.justify_self.keyword != AlignKeyword::Auto {
+            child_style.justify_self.keyword
+        } else {
+            container_style.justify_items.keyword
+        };
         return (
-            content_x0 + align_static_offset(justify, content_w, false),
-            content_y0 + align_static_offset(cross, content_h, false),
+            pad_x0 + align_static_offset(j, pad_w, false),
+            pad_y0 + align_static_offset(cross, pad_h, false),
         );
     }
 
@@ -675,7 +715,7 @@ pub(super) fn place_and_record_float(
     placed: &mut Vec<PlacedChild>,
 ) {
     let mut float_oof = Vec::new();
-    let mut float_child = place_float_child(
+    let mut float_child = super::float_place::place_float_child(
         tree,
         cid,
         cstyle,
@@ -698,66 +738,6 @@ pub(super) fn place_and_record_float(
     shift_oof_entries(&mut float_oof, float_child.x, float_child.y);
     deferred_oof.extend(float_oof);
     placed.push(float_child);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn place_float_child(
-    tree: &BoxTree,
-    cid: BoxId,
-    cstyle: &ComputedStyle,
-    cedges: BoxEdgesResolved,
-    side: FloatSide,
-    content_w: f32,
-    explicit_h: Option<f32>,
-    content_x0: f32,
-    content_y0: f32,
-    flow_y: f32,
-    is_rtl: bool,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    floats: &mut FloatSpace,
-    fonts: FontContext<'_>,
-    float_oof: &mut Vec<OutOfFlowEntry>,
-    memo: &mut LayoutMemo,
-) -> PlacedChild {
-    let fspace = ConstraintSpace {
-        available_width: AvailableSize::Definite(content_w),
-        available_height: explicit_h.map_or(AvailableSize::Indefinite, AvailableSize::Definite),
-        pct_base_width: Some(content_w),
-        pct_base_height: explicit_h,
-        sizing_mode: SizingMode::FitContent,
-        viewport: space.viewport,
-    };
-    let mut empty_floats = FloatSpace::new();
-    let frag = super::block_fc::layout_block_box_with_memo(
-        tree,
-        cid,
-        styles,
-        fspace,
-        &mut empty_floats,
-        fonts,
-        float_oof,
-        memo,
-    );
-    let fw = frag.width + cedges.h_margin();
-    let fh = frag.height + cedges.v_margin();
-    let start_y = floats
-        .clear_y(cstyle.clear, flow_y, is_rtl)
-        .max(floats.last_float_top());
-    let (fx, fy) = floats.place_float(side, start_y, fw, fh, content_w);
-    floats.push(FloatRect {
-        x: fx,
-        y: fy,
-        width: fw,
-        height: fh,
-        side,
-    });
-    PlacedChild {
-        box_id: cid,
-        x: content_x0 + fx + cedges.margin[3],
-        y: content_y0 + fy + cedges.margin[0],
-        fragment: Arc::new(frag),
-    }
 }
 
 #[cfg(test)]
@@ -940,6 +920,7 @@ mod tests {
                 false,
                 0.0,
                 resolved,
+                true,
             )
         };
 
@@ -981,6 +962,7 @@ mod tests {
                 false,
                 0.0,
                 resolved,
+                true,
             )
         };
 
@@ -1018,6 +1000,7 @@ mod tests {
                 false,
                 0.0,
                 resolved,
+                true,
             )
         };
 

@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use markup5ever::interface::tree_builder::QuirksMode;
+
 use crate::css::{
     ComputedStyle, Display, Float, ListStyleType, MulticolSpec, Overflow, Position,
     PseudoElementKind, StyleMap,
@@ -62,6 +64,7 @@ pub(crate) fn build_box_tree_with_resources(
         textarea_text: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
+        quirks_mode: dom.quirks_mode() == QuirksMode::Quirks,
     };
     if let Some(ps_map) = pseudo_styles {
         tree.pseudo_styles.reserve(ps_map.len());
@@ -267,9 +270,10 @@ fn push_element_box(
     let Some(mut box_node) = make_element_box_node(slot, style) else {
         return;
     };
-    box_node.is_bfc |= stack
-        .last()
-        .is_some_and(|f| f.dom_slot == dom.document_slot());
+    box_node.is_bfc |= !tree.quirks_mode
+        && stack
+            .last()
+            .is_some_and(|f| f.dom_slot == dom.document_slot());
     let node_kind = box_node.kind;
     let node_fc = box_node.formatting_context;
     let is_list_item = is_list_item_node(slot, style);

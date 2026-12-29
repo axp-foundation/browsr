@@ -491,7 +491,8 @@ pub(super) fn apply_declaration_normalized(
         "display" => style.display = parse_display(v, style.display),
         "visibility" => {
             style.visibility = match v {
-                "hidden" | "collapse" => Visibility::Hidden,
+                "hidden" => Visibility::Hidden,
+                "collapse" => Visibility::Collapse,
                 _ => Visibility::Visible,
             };
             flags.visibility_set = true;

@@ -372,29 +372,54 @@ fn distribute_colspan_widths_with_prefs(
             continue;
         }
         let span_gap = gap_h * span.saturating_sub(1) as f32;
-        let pref_weights: Option<Vec<f32>> =
-            if col_pref.len() >= end && col_pref[cell.col..end].iter().all(Option::is_some) {
-                Some(
-                    col_pref[cell.col..end]
-                        .iter()
-                        .map(|p| p.unwrap_or(0.0).max(0.0))
-                        .collect(),
-                )
-            } else {
-                None
-            };
+        let pref_weights: Option<Vec<f32>> = (col_pref.len() >= end
+            && col_pref[cell.col..end].iter().all(Option::is_some))
+        .then(|| {
+            col_pref[cell.col..end]
+                .iter()
+                .map(|p| p.unwrap_or(0.0).max(0.0))
+                .collect()
+        });
         let cur_min: f32 = min_w[cell.col..end].iter().sum::<f32>() + span_gap;
         if cell.min_w > cur_min {
             let extra = cell.min_w - cur_min;
-            let weights = pref_weights.as_deref().unwrap_or(&max_w[cell.col..end]);
-            distribute_span_extra(&mut min_w[cell.col..end], weights, extra);
+            if let Some(prefs) = pref_weights.as_deref() {
+                distribute_span_to_prefs(&mut min_w[cell.col..end], prefs, extra);
+            } else {
+                distribute_span_extra(&mut min_w[cell.col..end], &max_w[cell.col..end], extra);
+            }
         }
         let cur_max: f32 = max_w[cell.col..end].iter().sum::<f32>() + span_gap;
         if cell.max_w > cur_max {
-            let extra = cell.max_w - cur_max;
-            let fallback = pref_weights.as_deref().unwrap_or(&[]);
-            distribute_span_extra_by_slice(&mut max_w[cell.col..end], fallback, extra);
+            let slice = &mut max_w[cell.col..end];
+            let weights = if slice.iter().any(|&w| w > 0.0) {
+                slice.to_vec()
+            } else {
+                pref_weights.clone().unwrap_or_default()
+            };
+            distribute_span_extra(slice, &weights, cell.max_w - cur_max);
         }
+    }
+}
+
+fn distribute_span_to_prefs(slice: &mut [f32], prefs: &[f32], extra: f32) {
+    let total_def: f32 = slice
+        .iter()
+        .zip(prefs)
+        .map(|(&c, &p)| (p - c).max(0.0))
+        .sum();
+    if total_def >= extra && total_def > 0.0 {
+        let scale = extra / total_def;
+        for (s, &p) in slice.iter_mut().zip(prefs) {
+            *s += (p - *s).max(0.0) * scale;
+        }
+        return;
+    }
+    for (s, &p) in slice.iter_mut().zip(prefs) {
+        *s = s.max(p);
+    }
+    if extra > total_def {
+        distribute_span_extra(slice, prefs, extra - total_def);
     }
 }
 
@@ -416,18 +441,6 @@ fn distribute_span_extra(slice: &mut [f32], weights: &[f32], extra: f32) {
         for slot in slice {
             *slot += share;
         }
-    }
-}
-
-fn distribute_span_extra_by_slice(slice: &mut [f32], fallback: &[f32], extra: f32) {
-    let slice_sum: f32 = slice.iter().map(|w| w.max(0.0)).sum();
-    if slice_sum > 0.0 {
-        let snapshot: Vec<f32> = slice.iter().map(|w| w.max(0.0)).collect();
-        for (slot, w) in slice.iter_mut().zip(snapshot) {
-            *slot += extra * (w / slice_sum);
-        }
-    } else {
-        distribute_span_extra(slice, fallback, extra);
     }
 }
 
@@ -626,6 +639,31 @@ fn col_placed(
     }
 }
 
+fn collect_col_nodes(t: &BoxTree, table_id: BoxId, s: &StyleMap, d: &ComputedStyle) -> Vec<BoxId> {
+    use super::table_fc::{is_anon_col_only_cell, is_col_or_group};
+    let mut out = Vec::new();
+    for &cid in t.children(table_id) {
+        if is_col_or_group(t, cid, s, d) {
+            out.push(cid);
+        } else if t
+            .get(cid)
+            .is_some_and(|n| n.kind == super::tree::BoxKind::TableRow && n.dom_slot.is_none())
+        {
+            for &cell in t.children(cid) {
+                if is_anon_col_only_cell(t, cell, s, d) {
+                    out.extend(
+                        t.children(cell)
+                            .iter()
+                            .copied()
+                            .filter(|&g| is_col_or_group(t, g, s, d)),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_table_col_boxes(
     tree: &BoxTree,
@@ -645,7 +683,7 @@ pub(super) fn emit_table_col_boxes(
     let mut col_idx = 0usize;
     let mut cur_x = origin_x + gap_h;
 
-    for &cid in tree.children(table_id) {
+    for cid in collect_col_nodes(tree, table_id, styles, &default_style) {
         let disp = tree
             .box_style_of(cid, styles, &default_style)
             .display_computed
@@ -740,12 +778,11 @@ pub(super) fn distribute_row_heights(
 }
 
 pub(super) fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Option<f32> {
+    let vp = space.viewport;
     let px = match len {
-        Length::Percent(_) => len.resolve_with_viewport(
-            space.pct_base_height?,
-            space.viewport.width,
-            space.viewport.height,
-        )?,
+        Length::Percent(_) => {
+            len.resolve_with_viewport(space.pct_base_height?, vp.width, vp.height)?
+        }
         Length::Calc { px, pct } => {
             if pct.abs() > 0.0 {
                 space.pct_base_height? * pct / 100.0 + px
@@ -753,26 +790,7 @@ pub(super) fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Op
                 px
             }
         }
-        other => other.resolve_with_viewport(0.0, space.viewport.width, space.viewport.height)?,
+        other => other.resolve_with_viewport(0.0, vp.width, vp.height)?,
     };
     (px.is_finite() && px > 0.0).then_some(px)
-}
-
-pub(super) fn resolve_cell_pct_h(
-    style: &ComputedStyle,
-    base_h: f32,
-    space: ConstraintSpace,
-) -> Option<f32> {
-    let raw = match style.height {
-        Length::Percent(pct) => base_h * pct / 100.0,
-        Length::Calc { px, pct } if pct.abs() > 0.0 => base_h * pct / 100.0 + px,
-        _ => return None,
-    };
-    let v_bp = if style.border_box_sizing {
-        0.0
-    } else {
-        resolve_edges(style, space).v_bp()
-    };
-    let total = raw + v_bp;
-    (total.is_finite() && total > 0.0).then_some(total)
 }
