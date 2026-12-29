@@ -97,6 +97,7 @@ pub(super) fn queue_css_image_hints(
     effective_css: &str,
     stylesheet_base_url: &str,
     max_hints: usize,
+    add_to_pending: bool,
 ) {
     for raw_img_url in extract_css_image_urls(effective_css) {
         if frame.pending_tick_subresources.len() >= max_hints {
@@ -116,7 +117,9 @@ pub(super) fn queue_css_image_hints(
         {
             continue;
         }
-        frame.pending_image_urls.insert(resolved.clone());
+        if add_to_pending {
+            frame.pending_image_urls.insert(resolved.clone());
+        }
         frame
             .pending_tick_subresources
             .push(WireSubresourceHint::get(
@@ -158,7 +161,7 @@ pub(super) fn scan_style_element_subresources(
         super::subresource_ingest_helpers::register_font_faces_from_css(frame, &css, &base_url);
     }
     if has_css_url_token(&css) {
-        queue_css_image_hints(frame, &css, &base_url, max_hints);
+        queue_css_image_hints(frame, &css, &base_url, max_hints, false);
     }
 }
 
@@ -172,7 +175,7 @@ pub(super) fn scan_inline_style_images(frame: &mut FrameState, slot_index: u32, 
         .map(str::to_owned);
     if let Some(css) = inline {
         let base_url = frame.url.clone();
-        queue_css_image_hints(frame, &css, &base_url, max_hints);
+        queue_css_image_hints(frame, &css, &base_url, max_hints, true);
     }
 }
 
