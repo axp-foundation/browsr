@@ -1542,11 +1542,11 @@ fn image_header_probe_and_lru_cache_decode_png_and_evict_under_budget() -> TestR
     let too_wide = encode_solid_png(MAX_IMAGE_DIM + 1, 1, red)?;
     assert!(matches!(
         probe_image_dimensions(&too_wide),
-        Err(CoreEngineError::Image(_))
+        Err(browsr_engine_paint::PaintError::Image(_))
     ));
     assert!(matches!(
         decode_image_rgba(&too_wide),
-        Err(CoreEngineError::Image(_))
+        Err(browsr_engine_paint::PaintError::Image(_))
     ));
 
     // Tight budget holds at most two 2x2 RGBA images (32 bytes).
@@ -1573,7 +1573,7 @@ fn image_header_probe_and_lru_cache_decode_png_and_evict_under_budget() -> TestR
     // Single image larger than cache budget (64 > 32) is rejected without eviction.
     assert!(matches!(
         cache.insert_or_decode("big", &png_big),
-        Err(CoreEngineError::Image(_))
+        Err(browsr_engine_paint::PaintError::Image(_))
     ));
     assert_eq!(cache.len(), 2);
     assert_eq!(cache.used_bytes(), 32);

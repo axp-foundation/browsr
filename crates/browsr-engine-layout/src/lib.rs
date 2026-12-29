@@ -54,7 +54,7 @@ pub use field_text::{FieldFont, has_wrap_off};
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub use hooks::{
     ImageDimensionProbeHook, SystemFallbackHook, register_image_dimension_probe_hook,
-    register_system_fallback_hook,
+    register_system_fallback_hook, resolve_system_fallback,
 };
 pub use image_dims::ImageDimensions;
 pub use multicol_fragment::fragment_inline_rects_in_multicol;

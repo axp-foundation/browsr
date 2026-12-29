@@ -2,25 +2,25 @@
 
 use vello_cpu::kurbo::{Arc as KArc, BezPath, PathEl, Rect as KRect, Shape};
 
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 
 use super::types::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM, MAX_PATH_ELEMENTS};
 
-pub(crate) fn checked_canvas_bytes(width: u32, height: u32) -> Result<usize, CoreEngineError> {
+pub(crate) fn checked_canvas_bytes(width: u32, height: u32) -> Result<usize, PaintError> {
     if width == 0 || height == 0 {
         return Ok(0);
     }
     if width > MAX_CANVAS_DIM || height > MAX_CANVAS_DIM {
-        return Err(CoreEngineError::Paint(format!(
+        return Err(PaintError::Paint(format!(
             "canvas dimension ({width}x{height}) exceeds MAX_CANVAS_DIM ({MAX_CANVAS_DIM})"
         )));
     }
     let byte_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| CoreEngineError::Paint("canvas byte size overflow".to_owned()))?;
+        .ok_or_else(|| PaintError::Paint("canvas byte size overflow".to_owned()))?;
     if byte_len > MAX_CANVAS_BYTES {
-        return Err(CoreEngineError::Paint(format!(
+        return Err(PaintError::Paint(format!(
             "canvas buffer ({byte_len} bytes) exceeds MAX_CANVAS_BYTES ({MAX_CANVAS_BYTES})"
         )));
     }

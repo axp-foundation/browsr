@@ -925,6 +925,7 @@ dependencies = [
  "brotli",
  "browsr-engine-dom",
  "browsr-engine-layout",
+ "browsr-engine-paint",
  "browsr-engine-style",
  "browsr-ipc",
  "browsr-proto",
@@ -974,6 +975,23 @@ dependencies = [
  "skrifa",
  "taffy",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "browsr-engine-paint"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "browsr-engine-dom",
+ "browsr-engine-layout",
+ "browsr-engine-style",
+ "browsr-proto",
+ "image",
+ "rastr",
+ "shapr",
+ "skrifa",
+ "thiserror 2.0.21",
+ "url",
+ "vello_cpu",
 ]
 
 [[package]]

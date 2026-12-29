@@ -8,7 +8,7 @@ use image::{ImageReader, Limits};
 use vello_cpu::peniko::ImageAlphaType;
 use vello_cpu::{PixelMetadata, Pixmap};
 
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 
 /// Maximum permitted image width or height in pixels.
 pub const MAX_IMAGE_DIM: u32 = 4_096;
@@ -79,9 +79,9 @@ impl browsr_engine_layout::ImageDimensions for DecodedImageCache {
 /// Probe image dimensions from header bytes only, rejecting zero or oversized dimensions.
 ///
 /// Supports PNG, JPEG, GIF, WebP, and SVG documents (`<svg ...>`).
-pub fn probe_image_dimensions(bytes: &[u8]) -> Result<ImageDimensions, CoreEngineError> {
+pub fn probe_image_dimensions(bytes: &[u8]) -> Result<ImageDimensions, PaintError> {
     if is_avif_bytes(bytes) {
-        return Err(CoreEngineError::Image(
+        return Err(PaintError::Image(
             "AVIF decoding is not enabled in this build (missing avif feature/decoder dependency)"
                 .to_owned(),
         ));
@@ -90,13 +90,13 @@ pub fn probe_image_dimensions(bytes: &[u8]) -> Result<ImageDimensions, CoreEngin
         let (_dom, svg_slot) = parse_svg_dom(bytes)?;
         let node = _dom
             .get(svg_slot)
-            .ok_or_else(|| CoreEngineError::Image("SVG root element missing".to_owned()))?;
+            .ok_or_else(|| PaintError::Image("SVG root element missing".to_owned()))?;
         return extract_svg_dimensions(node);
     }
     let reader = bounded_image_reader(bytes)?;
     let (width, height) = reader
         .into_dimensions()
-        .map_err(|err| CoreEngineError::Image(format!("dimension probe failed: {err}")))?;
+        .map_err(|err| PaintError::Image(format!("dimension probe failed: {err}")))?;
     check_dimensions(width, height)?;
     Ok(ImageDimensions { width, height })
 }
@@ -104,9 +104,9 @@ pub fn probe_image_dimensions(bytes: &[u8]) -> Result<ImageDimensions, CoreEngin
 /// Probe dimensions first, then decode PNG/JPEG/GIF/WebP or SVG bytes into a verified RGBA8 buffer.
 ///
 /// SVG images are parsed and rasterized purely in CPU memory inside the sandboxed renderer.
-pub fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
+pub fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImage, PaintError> {
     if is_avif_bytes(bytes) {
-        return Err(CoreEngineError::Image(
+        return Err(PaintError::Image(
             "AVIF decoding is not enabled in this build (missing avif feature/decoder dependency)"
                 .to_owned(),
         ));
@@ -120,19 +120,19 @@ pub fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> 
     let reader = bounded_image_reader(bytes)?;
     let dynamic = reader
         .decode()
-        .map_err(|err| CoreEngineError::Image(format!("image decode failed: {err}")))?;
+        .map_err(|err| PaintError::Image(format!("image decode failed: {err}")))?;
     let rgba_img = dynamic.into_rgba8();
     let width = rgba_img.width();
     let height = rgba_img.height();
     if width != dims.width || height != dims.height {
-        return Err(CoreEngineError::Image(format!(
+        return Err(PaintError::Image(format!(
             "decoded dimensions {width}x{height} differ from header {}x{}",
             dims.width, dims.height
         )));
     }
     let rgba = rgba_img.into_raw();
     if rgba.len() != expected_len {
-        return Err(CoreEngineError::Image(format!(
+        return Err(PaintError::Image(format!(
             "decoded RGBA length {} does not match expected {expected_len}",
             rgba.len()
         )));
@@ -166,13 +166,13 @@ fn build_cached_pixmap(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<Pixma
     Some(Arc::new(pixmap))
 }
 
-fn bounded_image_reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, CoreEngineError> {
+fn bounded_image_reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, PaintError> {
     if bytes.is_empty() {
-        return Err(CoreEngineError::Image("empty image bytes".to_owned()));
+        return Err(PaintError::Image("empty image bytes".to_owned()));
     }
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|err| CoreEngineError::Image(format!("format guess failed: {err}")))?;
+        .map_err(|err| PaintError::Image(format!("format guess failed: {err}")))?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIM);
     limits.max_image_height = Some(MAX_IMAGE_DIM);
@@ -233,7 +233,7 @@ impl DecodedImageCache {
         &mut self,
         key: impl Into<String>,
         bytes: &[u8],
-    ) -> Result<Arc<DecodedImage>, CoreEngineError> {
+    ) -> Result<Arc<DecodedImage>, PaintError> {
         let key = key.into();
         if let Some(hit) = self.get(&key) {
             return Ok(hit);
@@ -242,7 +242,7 @@ impl DecodedImageCache {
         let decoded = decode_image_rgba(bytes)?;
         let byte_len = decoded.rgba.len();
         if byte_len > self.max_bytes {
-            return Err(CoreEngineError::Image(format!(
+            return Err(PaintError::Image(format!(
                 "decoded image ({byte_len} bytes) exceeds cache budget ({} bytes)",
                 self.max_bytes
             )));
@@ -360,14 +360,14 @@ impl DecodedImageCache {
     }
 }
 
-fn check_dimensions(width: u32, height: u32) -> Result<(), CoreEngineError> {
+fn check_dimensions(width: u32, height: u32) -> Result<(), PaintError> {
     if width == 0 || height == 0 {
-        return Err(CoreEngineError::Image(format!(
+        return Err(PaintError::Image(format!(
             "image dimension is zero ({width}x{height})"
         )));
     }
     if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
-        return Err(CoreEngineError::Image(format!(
+        return Err(PaintError::Image(format!(
             "image dimension {width}x{height} exceeds MAX_IMAGE_DIM ({MAX_IMAGE_DIM})"
         )));
     }
@@ -435,32 +435,32 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn parse_svg_dom(bytes: &[u8]) -> Result<(crate::dom::SlabDom, u32), CoreEngineError> {
+fn parse_svg_dom(bytes: &[u8]) -> Result<(crate::dom::SlabDom, u32), PaintError> {
     if bytes.is_empty() {
-        return Err(CoreEngineError::Image("empty SVG image bytes".to_owned()));
+        return Err(PaintError::Image("empty SVG image bytes".to_owned()));
     }
     if bytes.len() > MAX_SVG_IMAGE_BYTES {
-        return Err(CoreEngineError::Image(format!(
+        return Err(PaintError::Image(format!(
             "SVG image ({} bytes) exceeds max ({MAX_SVG_IMAGE_BYTES} bytes)",
             bytes.len()
         )));
     }
     let text = std::str::from_utf8(bytes)
-        .map_err(|err| CoreEngineError::Image(format!("SVG UTF-8 error: {err}")))?;
+        .map_err(|err| PaintError::Image(format!("SVG UTF-8 error: {err}")))?;
     let dom = crate::dom::parse_html_chunked(text);
     let svg_slot = dom
         .iter_slots()
         .find(|slot| slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")))
         .map(|slot| slot.slot_index)
-        .ok_or_else(|| CoreEngineError::Image("SVG root element not found".to_owned()))?;
+        .ok_or_else(|| PaintError::Image("SVG root element not found".to_owned()))?;
     Ok((dom, svg_slot))
 }
 
-fn decode_svg_image(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
+fn decode_svg_image(bytes: &[u8]) -> Result<DecodedImage, PaintError> {
     let (dom, svg_slot) = parse_svg_dom(bytes)?;
     let node = dom
         .get(svg_slot)
-        .ok_or_else(|| CoreEngineError::Image("SVG root element missing".to_owned()))?;
+        .ok_or_else(|| PaintError::Image("SVG root element missing".to_owned()))?;
     let dims = extract_svg_dimensions(node)?;
     let expected_len = expected_rgba_len(dims.width, dims.height)?;
     let list =
@@ -480,7 +480,7 @@ fn decode_svg_image(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
         },
     );
     if rgba.len() != expected_len {
-        return Err(CoreEngineError::Image(format!(
+        return Err(PaintError::Image(format!(
             "SVG raster length {} does not match expected {expected_len}",
             rgba.len()
         )));
@@ -494,7 +494,7 @@ fn decode_svg_image(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
     })
 }
 
-fn extract_svg_dimensions(node: &crate::dom::NodeSlot) -> Result<ImageDimensions, CoreEngineError> {
+fn extract_svg_dimensions(node: &crate::dom::NodeSlot) -> Result<ImageDimensions, PaintError> {
     let w_attr = node.attr("width").and_then(parse_svg_intrinsic_length);
     let h_attr = node.attr("height").and_then(parse_svg_intrinsic_length);
     let vb = node.attr("viewbox").and_then(crate::svg::parse_viewbox);
@@ -508,7 +508,7 @@ fn extract_svg_dimensions(node: &crate::dom::NodeSlot) -> Result<ImageDimensions
         (None, None, None) => (DEFAULT_SVG_WIDTH, DEFAULT_SVG_HEIGHT),
     };
     if !w.is_finite() || !h.is_finite() {
-        return Err(CoreEngineError::Image(
+        return Err(PaintError::Image(
             "non-finite SVG intrinsic dimensions".to_owned(),
         ));
     }
@@ -542,11 +542,11 @@ fn parse_svg_intrinsic_length(raw: &str) -> Option<f32> {
     (val.is_finite() && val > 0.0).then_some(val)
 }
 
-fn expected_rgba_len(width: u32, height: u32) -> Result<usize, CoreEngineError> {
+fn expected_rgba_len(width: u32, height: u32) -> Result<usize, PaintError> {
     (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| CoreEngineError::Image("image RGBA buffer size overflow".to_owned()))
+        .ok_or_else(|| PaintError::Image("image RGBA buffer size overflow".to_owned()))
 }
 
 #[cfg(test)]

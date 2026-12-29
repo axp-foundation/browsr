@@ -7,7 +7,7 @@ use skrifa::FontRef;
 
 use crate::css::StyleMap;
 use crate::dom::SlabDom;
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 use crate::images::DecodedImageCache;
 use crate::layout::LayoutTree;
 use crate::selection::{Caret, SelectedText};
@@ -79,25 +79,25 @@ impl<'f> SceneResources<'_, '_, 'f> {
 pub(super) fn checked_target_dims(
     max_width: u32,
     max_height: u32,
-) -> Result<(u32, u32), CoreEngineError> {
+) -> Result<(u32, u32), PaintError> {
     let width = max_width.min(MAX_CAPTURE_DIM);
     let height = max_height.min(MAX_CAPTURE_DIM);
     checked_byte_len(width, height)?;
     Ok((width, height))
 }
 
-pub(super) fn checked_byte_len(width: u32, height: u32) -> Result<usize, CoreEngineError> {
+pub(super) fn checked_byte_len(width: u32, height: u32) -> Result<usize, PaintError> {
     if width == 0 || height == 0 {
-        return Err(CoreEngineError::Paint(format!(
+        return Err(PaintError::Paint(format!(
             "raster dimension is zero ({width}x{height})"
         )));
     }
     let byte_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| CoreEngineError::Paint("raster buffer byte size overflow".to_owned()))?;
+        .ok_or_else(|| PaintError::Paint("raster buffer byte size overflow".to_owned()))?;
     if byte_len > MAX_CAPTURE_BYTES {
-        return Err(CoreEngineError::Paint(format!(
+        return Err(PaintError::Paint(format!(
             "raster buffer ({byte_len} bytes) exceeds MAX_CAPTURE_BYTES ({MAX_CAPTURE_BYTES})"
         )));
     }
@@ -119,7 +119,7 @@ pub fn render_rgba_with_resources_scaled(
     phys_w: u32,
     phys_h: u32,
     dpr: f32,
-) -> Result<RasterFrame, CoreEngineError> {
+) -> Result<RasterFrame, PaintError> {
     let (width, height) = checked_target_dims(phys_w, phys_h)?;
     let font = match paint_ctx.font_bytes {
         Some(bytes) => FontRef::new(bytes).ok(),
@@ -176,7 +176,7 @@ pub fn render_rgba_with_resources_scaled(
 /// With `redact_sensitive`, sensitive boxes are covered and their content is never painted. Images
 /// for agents need it. Without it, password fields still never paint their value.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_rgba_with_text_font_resolver_inner<'f, F>(
+pub fn render_rgba_with_text_font_resolver_inner<'f, F>(
     dom: &SlabDom,
     layout: &LayoutTree,
     styles: &StyleMap,
@@ -185,7 +185,7 @@ pub(crate) fn render_rgba_with_text_font_resolver_inner<'f, F>(
     max_width: u32,
     max_height: u32,
     redact_sensitive: bool,
-) -> Result<RasterFrame, CoreEngineError>
+) -> Result<RasterFrame, PaintError>
 where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
@@ -236,7 +236,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::{Viewport, compute_layout, compute_styles, parse_html_chunked};
+    use crate::css::compute_styles;
+    use crate::dom::parse_html_chunked;
+    use crate::layout::{Viewport, compute_layout};
 
     use super::*;
 

@@ -5,7 +5,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use vello_cpu::color::{AlphaColor, Srgb};
 
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -160,7 +160,7 @@ pub(crate) fn encode_rgba_bytes(
     height: u32,
     mime_type: &str,
     quality: Option<f64>,
-) -> Result<(Vec<u8>, &'static str), CoreEngineError> {
+) -> Result<(Vec<u8>, &'static str), PaintError> {
     let normalized = mime_type.trim().to_ascii_lowercase();
     let mut out = Vec::new();
     if normalized == "image/jpeg" {
@@ -168,13 +168,13 @@ pub(crate) fn encode_rgba_bytes(
         let encoder = JpegEncoder::new_with_quality(&mut out, normalize_jpeg_quality(quality));
         encoder
             .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
-            .map_err(|err| CoreEngineError::Paint(format!("JPEG encode error: {err}")))?;
+            .map_err(|err| PaintError::Paint(format!("JPEG encode error: {err}")))?;
         return Ok((out, "image/jpeg"));
     }
     let encoder = PngEncoder::new(&mut out);
     encoder
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|err| CoreEngineError::Paint(format!("PNG encode error: {err}")))?;
+        .map_err(|err| PaintError::Paint(format!("PNG encode error: {err}")))?;
     Ok((out, "image/png"))
 }
 
@@ -184,10 +184,10 @@ pub(crate) fn encode_rgba_png_data_url(
     width: u32,
     height: u32,
     mime_type: &str,
-) -> Result<String, CoreEngineError> {
+) -> Result<String, PaintError> {
     let normalized = mime_type.trim().to_ascii_lowercase();
     if !normalized.is_empty() && normalized != "image/png" && normalized != "image/jpeg" {
-        return Err(CoreEngineError::Paint(format!(
+        return Err(PaintError::Paint(format!(
             "unsupported canvas toDataURL mime type '{mime_type}'"
         )));
     }
@@ -198,7 +198,7 @@ pub(crate) fn encode_rgba_png_data_url(
 
 /// Encode bytes using standard RFC 4648 base64 alphabet with `=` padding.
 #[must_use]
-pub(crate) fn encode_base64(input: &[u8]) -> String {
+pub fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = usize::from(chunk[0]);

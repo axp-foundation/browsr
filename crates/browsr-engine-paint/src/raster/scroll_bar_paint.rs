@@ -167,7 +167,7 @@ fn page_bars(layout: &LayoutTree, limit: (f32, f32), is_thin: bool) -> Vec<Scrol
 }
 
 /// Paint the bars of the page over the finished picture `rgba`. The user scrolls it by `limit`.
-pub(crate) fn paint_page_bars(
+pub fn paint_page_bars(
     rgba: &mut [u8],
     (width, height): (u32, u32),
     dom: &SlabDom,

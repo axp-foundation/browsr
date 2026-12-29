@@ -2,7 +2,7 @@
 
 use vello_cpu::kurbo::BezPath;
 
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 
 use super::color::{encode_rgba_bytes, encode_rgba_png_data_url, format_css_color};
 use super::helpers::{
@@ -43,7 +43,7 @@ impl Canvas2D {
     /// Create a new bounded `Canvas2D` context with the given pixel dimensions.
     ///
     /// Zero dimensions produce a valid empty surface; sizes exceeding limits return `Err`.
-    pub fn new(width: u32, height: u32) -> Result<Self, CoreEngineError> {
+    pub fn new(width: u32, height: u32) -> Result<Self, PaintError> {
         checked_canvas_bytes(width, height)?;
         Ok(Self {
             width,
@@ -260,7 +260,7 @@ impl Canvas2D {
         height: u32,
         data: Vec<u8>,
         repeat: CanvasPatternRepeat,
-    ) -> Result<CanvasPattern, CoreEngineError> {
+    ) -> Result<CanvasPattern, PaintError> {
         CanvasPattern::new(width, height, data, repeat)
     }
 
@@ -635,13 +635,13 @@ impl Canvas2D {
         self.snapshot_rgba()
     }
 
-    fn clean_pixels(&mut self) -> Result<&[u8], CoreEngineError> {
+    fn clean_pixels(&mut self) -> Result<&[u8], PaintError> {
         self.require_origin_clean()?;
         self.flush_pending();
         self.ensure_pixel_buffer();
         self.pixels
             .as_deref()
-            .ok_or_else(|| CoreEngineError::Paint("canvas backing buffer unavailable".into()))
+            .ok_or_else(|| PaintError::Paint("canvas backing buffer unavailable".into()))
     }
 
     /// Encode canvas RGBA8 pixels to PNG or JPEG bytes with optional quality.
@@ -649,13 +649,13 @@ impl Canvas2D {
         &mut self,
         mime: &str,
         quality: Option<f64>,
-    ) -> Result<(Vec<u8>, &'static str), CoreEngineError> {
+    ) -> Result<(Vec<u8>, &'static str), PaintError> {
         let (w, h) = (self.width, self.height);
         encode_rgba_bytes(self.clean_pixels()?, w, h, mime, quality)
     }
 
     /// Encode canvas RGBA8 pixels to a PNG or JPEG data URL.
-    pub fn to_data_url(&mut self, mime: &str) -> Result<String, CoreEngineError> {
+    pub fn to_data_url(&mut self, mime: &str) -> Result<String, PaintError> {
         self.require_origin_clean()?;
         if self.width == 0 || self.height == 0 {
             return Ok("data:,".to_owned());
@@ -671,10 +671,10 @@ impl Canvas2D {
         sy: i32,
         sw: i32,
         sh: i32,
-    ) -> Result<CanvasImageData, CoreEngineError> {
+    ) -> Result<CanvasImageData, PaintError> {
         self.require_origin_clean()?;
         if sw == 0 || sh == 0 {
-            return Err(CoreEngineError::Paint(
+            return Err(PaintError::Paint(
                 "IndexSizeError: getImageData width and height must be non-zero".to_owned(),
             ));
         }
@@ -746,11 +746,11 @@ impl Canvas2D {
         }
     }
 
-    fn require_origin_clean(&self) -> Result<(), CoreEngineError> {
+    fn require_origin_clean(&self) -> Result<(), PaintError> {
         if self.origin_clean {
             Ok(())
         } else {
-            Err(CoreEngineError::ActionRejected(
+            Err(PaintError::ActionRejected(
                 "SecurityError: canvas is tainted by cross-origin data".to_owned(),
             ))
         }

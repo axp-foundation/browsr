@@ -23,12 +23,12 @@ pub use backend::{
     render_rgba_with_resources,
 };
 pub use embedded_frame::{EmbeddedContent, EmbeddedFrame, EmbeddedFrames};
-pub(crate) use field_layout::{
+pub(crate) use field_layout::is_text_field_slot;
+pub use field_layout::{
     FieldBox, LineMove, field_caret_view, field_offset_by_line, field_offset_from_point,
-    is_text_field_slot,
 };
-pub(crate) use projection::is_on_screen;
+pub use projection::is_on_screen;
 pub use scaled::render_rgba_with_resources_scaled;
-pub(crate) use scaled::render_rgba_with_text_font_resolver_inner;
+pub use scaled::render_rgba_with_text_font_resolver_inner;
 pub use scroll_bar_paint::ShownScrollBars;
-pub(crate) use scroll_bar_paint::paint_page_bars;
+pub use scroll_bar_paint::paint_page_bars;

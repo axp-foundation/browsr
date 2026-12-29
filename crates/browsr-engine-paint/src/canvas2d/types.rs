@@ -2,7 +2,7 @@
 
 use vello_cpu::kurbo::BezPath;
 
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 
 /// Maximum pixel width or height permitted for a `Canvas2D` backing surface.
 pub const MAX_CANVAS_DIM: u32 = 4_096;
@@ -321,25 +321,23 @@ impl CanvasPattern {
         height: u32,
         data: Vec<u8>,
         repeat: CanvasPatternRepeat,
-    ) -> Result<Self, CoreEngineError> {
+    ) -> Result<Self, PaintError> {
         if width == 0 || height == 0 {
-            return Err(CoreEngineError::Paint(
+            return Err(PaintError::Paint(
                 "canvas pattern dimensions must be non-zero".to_owned(),
             ));
         }
         if width > MAX_PATTERN_DIM || height > MAX_PATTERN_DIM {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(PaintError::Paint(format!(
                 "canvas pattern dimensions ({width}x{height}) exceed MAX_PATTERN_DIM ({MAX_PATTERN_DIM})"
             )));
         }
         let expected = (width as usize)
             .checked_mul(height as usize)
             .and_then(|px| px.checked_mul(4))
-            .ok_or_else(|| {
-                CoreEngineError::Paint("canvas pattern byte size overflow".to_owned())
-            })?;
+            .ok_or_else(|| PaintError::Paint("canvas pattern byte size overflow".to_owned()))?;
         if data.len() < expected {
-            return Err(CoreEngineError::Paint(format!(
+            return Err(PaintError::Paint(format!(
                 "canvas pattern buffer length {} smaller than expected {expected}",
                 data.len()
             )));

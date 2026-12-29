@@ -111,11 +111,11 @@ fn encode_canvas_bytes(
     let key = (handle.doc_id, handle.slot, handle.generation);
     let encoded = with_surface_mut(vm, key, |surface| surface.to_encoded_bytes(mime, quality));
     if let Some(res) = encoded {
-        return res.map_err(|e| map_canvas_export_err(vm, e));
+        return res.map_err(|e| map_canvas_export_err(vm, e.into()));
     }
     let mut temp = Canvas2D::new(width, height).map_err(|e| range_error(&e.to_string()))?;
     temp.to_encoded_bytes(mime, quality)
-        .map_err(|e| map_canvas_export_err(vm, e))
+        .map_err(|e| map_canvas_export_err(vm, e.into()))
 }
 
 fn check_surface_clean(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<()> {

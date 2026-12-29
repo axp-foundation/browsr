@@ -239,12 +239,12 @@ fn offscreen_convert_to_blob(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
                 "canvas is tainted by cross-origin data".to_owned(),
             ));
         }
-        surface.to_encoded_bytes(mime, quality)
+        surface.to_encoded_bytes(mime, quality).map_err(Into::into)
     });
     let res = match encoded {
         Some(r) => r,
         None => match Canvas2D::new(width, height) {
-            Ok(mut tmp) => tmp.to_encoded_bytes(mime, quality),
+            Ok(mut tmp) => tmp.to_encoded_bytes(mime, quality).map_err(Into::into),
             Err(e) => return Err(range_error(&e.to_string())),
         },
     };

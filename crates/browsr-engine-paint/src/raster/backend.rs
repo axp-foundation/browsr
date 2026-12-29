@@ -13,7 +13,7 @@ use vello_cpu::{
 
 use crate::css::{BorderSides, Color, ObjectFit, ObjectPosition, Position, StyleMap, Transform2D};
 use crate::dom::SlabDom;
-use crate::error::CoreEngineError;
+use crate::error::PaintError;
 use crate::images::DecodedImageCache;
 use crate::layout::{LayoutBox, LayoutTree, Viewport};
 
@@ -111,7 +111,7 @@ pub fn render_rgba_with_font_resolver<'f, F>(
     resolve_font: F,
     max_width: u32,
     max_height: u32,
-) -> Result<RasterFrame, CoreEngineError>
+) -> Result<RasterFrame, PaintError>
 where
     F: Fn(Option<&str>, u16, bool) -> Option<&'f [u8]>,
 {
@@ -136,7 +136,7 @@ pub(crate) fn render_rgba_with_text_font_resolver<'f, F>(
     resolve_font: F,
     max_width: u32,
     max_height: u32,
-) -> Result<RasterFrame, CoreEngineError>
+) -> Result<RasterFrame, PaintError>
 where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
@@ -164,7 +164,7 @@ pub fn render_rgba_with_resources(
     paint_ctx: &PaintContext<'_>,
     max_width: u32,
     max_height: u32,
-) -> Result<RasterFrame, CoreEngineError> {
+) -> Result<RasterFrame, PaintError> {
     render_rgba_with_font_resolver(
         dom,
         layout,
@@ -219,11 +219,11 @@ pub(super) fn render_scene(
     height: u32,
     dpr: Option<f32>,
     redact_sensitive: bool,
-) -> Result<Vec<u8>, CoreEngineError> {
+) -> Result<Vec<u8>, PaintError> {
     let w_u16 = u16::try_from(width)
-        .map_err(|_| CoreEngineError::Paint(format!("width {width} exceeds u16::MAX")))?;
+        .map_err(|_| PaintError::Paint(format!("width {width} exceeds u16::MAX")))?;
     let h_u16 = u16::try_from(height)
-        .map_err(|_| CoreEngineError::Paint(format!("height {height} exceeds u16::MAX")))?;
+        .map_err(|_| PaintError::Paint(format!("height {height} exceeds u16::MAX")))?;
 
     let mut ctx = RenderContext::new(w_u16, h_u16);
     let (sx, sy) = dpr.map_or(

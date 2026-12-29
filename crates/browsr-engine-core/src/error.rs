@@ -43,3 +43,13 @@ pub enum CoreEngineError {
     #[error("paint error: {0}")]
     Paint(String),
 }
+
+impl From<browsr_engine_paint::PaintError> for CoreEngineError {
+    fn from(err: browsr_engine_paint::PaintError) -> Self {
+        match err {
+            browsr_engine_paint::PaintError::Image(msg) => Self::Image(msg),
+            browsr_engine_paint::PaintError::Paint(msg) => Self::Paint(msg),
+            browsr_engine_paint::PaintError::ActionRejected(msg) => Self::ActionRejected(msg),
+        }
+    }
+}

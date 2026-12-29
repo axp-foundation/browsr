@@ -103,6 +103,7 @@ browsr-ipc = { path = "crates/browsr-ipc", version = "0.0.0-alpha.1" }
 browsr-engine-dom = { path = "crates/browsr-engine-dom", version = "0.0.0-alpha.1" }
 browsr-engine-style = { path = "crates/browsr-engine-style", version = "0.0.0-alpha.1" }
 browsr-engine-layout = { path = "crates/browsr-engine-layout", version = "0.0.0-alpha.1" }
+browsr-engine-paint = { path = "crates/browsr-engine-paint", version = "0.0.0-alpha.1" }
 browsr-engine-core = { path = "crates/browsr-engine-core", version = "0.0.0-alpha.1" }
 browsr-net = { path = "crates/browsr-net", version = "0.0.0-alpha.1" }
 browsr-projection = { path = "crates/browsr-projection", version = "0.0.0-alpha.1" }

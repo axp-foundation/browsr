@@ -1,0 +1,18 @@
+//! Software rasterization, SVG display-list/CPU raster, Canvas 2D, and image decoding.
+
+pub use browsr_engine_dom::{attachments, dom, dom_predicates, geom, hash};
+pub use browsr_engine_layout as layout;
+pub use browsr_engine_layout::{inner_text, selection};
+pub use browsr_engine_style as css;
+pub use shapr::{
+    font_decode, font_face, font_fallback, font_weight, fonts, line_break, opentype_cache,
+    opentype_font_meta, opentype_shaper, shaping_metrics, text_shaping,
+};
+
+pub mod canvas2d;
+mod error;
+pub mod images;
+pub mod raster;
+pub mod svg;
+
+pub use error::PaintError;

@@ -1,0 +1,28 @@
+[package]
+name = "browsr-engine-paint"
+description = "Software rasterization, SVG display-list/CPU raster, Canvas 2D, and image decoding for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+browsr-engine-dom = { workspace = true }
+browsr-engine-layout = { workspace = true }
+browsr-engine-style = { workspace = true }
+browsr-proto = { workspace = true }
+image = { workspace = true }
+rastr = { workspace = true, default-features = false, features = ["cpu"] }
+shapr = { workspace = true, features = ["bundled-fonts"] }
+skrifa = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+vello_cpu = { workspace = true }
+
+[lints]
+workspace = true

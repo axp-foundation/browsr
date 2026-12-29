@@ -50,19 +50,24 @@ pub(super) struct FieldGeometry<'a, 'f> {
 
 /// Field with its box and its style.
 #[derive(Clone, Copy)]
-pub(crate) struct FieldBox<'a> {
-    pub(crate) dom: &'a SlabDom,
-    pub(crate) slot: &'a NodeSlot,
-    pub(crate) layout: &'a LayoutBox,
-    pub(crate) style: Option<&'a ComputedStyle>,
+pub struct FieldBox<'a> {
+    /// Document DOM containing the field element.
+    pub dom: &'a SlabDom,
+    /// Node slot of the field element.
+    pub slot: &'a NodeSlot,
+    /// Layout box of the field element.
+    pub layout: &'a LayoutBox,
+    /// Optional computed style of the field element.
+    pub style: Option<&'a ComputedStyle>,
     /// Border box in the coordinates of the result.
-    pub(crate) rect: KRect,
-    pub(crate) scale: f32,
+    pub rect: KRect,
+    /// Device pixel scale factor.
+    pub scale: f32,
 }
 
 /// Move of the caret along the lines that the user sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LineMove {
+pub enum LineMove {
     /// To the line above.
     Up,
     /// To the line below.
@@ -432,7 +437,7 @@ impl FieldGeometry<'_, '_> {
 
 /// Map a point `(px, py)` (in the same coordinate space as `field.rect`) to a UTF-16 offset.
 #[must_use]
-pub(crate) fn field_offset_from_point(
+pub fn field_offset_from_point(
     field: FieldBox<'_>,
     font: Option<&FontRef<'_>>,
     (px, py): (f64, f64),
@@ -455,10 +460,7 @@ pub(crate) fn field_offset_from_point(
 /// Return the scroll offset at which the `<textarea>` `field` shows its caret, and the place of
 /// the caret at this offset. A field with one line scrolls by itself.
 #[must_use]
-pub(crate) fn field_caret_view(
-    field: FieldBox<'_>,
-    font: Option<&FontRef<'_>>,
-) -> ((f64, f64), KRect) {
+pub fn field_caret_view(field: FieldBox<'_>, font: Option<&FontRef<'_>>) -> ((f64, f64), KRect) {
     let geometry = compute_field_geometry(field, font);
     let (caret, view) = (geometry.caret_rect, geometry.text_rect);
     let from = (geometry.scroll_x, geometry.scroll_y);
@@ -488,7 +490,7 @@ pub(crate) fn field_caret_view(
 ///
 /// `goal_x` is the place that the step before returned.
 #[must_use]
-pub(crate) fn field_offset_by_line(
+pub fn field_offset_by_line(
     field: FieldBox<'_>,
     font: Option<&FontRef<'_>>,
     from: usize,

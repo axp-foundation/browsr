@@ -6,7 +6,7 @@ pub use browsr_engine_dom::{
     dom_user_state, field_undo, geom, hash,
 };
 
-mod canvas2d;
+pub use browsr_engine_paint::canvas2d;
 pub use browsr_engine_style as css;
 mod engine;
 mod error;
@@ -14,8 +14,8 @@ mod font_fallback_cache;
 mod fonts;
 mod fonts_slab;
 mod frame_tree;
-mod images;
 pub use browsr_engine_layout::inner_text;
+pub use browsr_engine_paint::images;
 mod js;
 pub use browsr_engine_layout as layout;
 mod multipart;
@@ -23,11 +23,11 @@ mod page_text;
 mod pdf_viewer;
 mod project;
 mod project_budget;
-mod raster;
 pub use browsr_engine_layout::selection;
+pub use browsr_engine_paint::raster;
 mod storage_engine;
 mod subresource;
-mod svg;
+pub use browsr_engine_paint::svg;
 mod url_pattern;
 mod webgl2;
 mod webgl2_commands;
@@ -39,8 +39,8 @@ mod layout_basics_tests;
 mod layout_integration_tests;
 
 pub(crate) use shapr::{
-    font_decode, font_face, font_fallback, line_break, opentype_cache, opentype_font_meta,
-    opentype_shaper, shaping_metrics, text_shaping,
+    font_decode, font_face, font_fallback, line_break, opentype_cache, opentype_shaper,
+    shaping_metrics, text_shaping,
 };
 
 #[cfg(test)]

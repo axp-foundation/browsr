@@ -19,7 +19,7 @@ pub fn register_system_fallback_hook(hook: SystemFallbackHook) {
 }
 
 /// Resolve a fallback font for `ch` via the registered hook, if installed.
-pub(crate) fn resolve_system_fallback(
+pub fn resolve_system_fallback(
     ch: char,
     family_list: Option<&str>,
     weight: u16,
