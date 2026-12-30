@@ -266,3 +266,43 @@ fn inspect_paint_layers_and_fonts_reflect_real_pipeline_zero_raster() {
         0
     );
 }
+
+#[test]
+fn inspect_measures_real_raster_alloc_counter_with_positive_control() {
+    let mut renderer = CoreRenderer::new();
+    let frame_id = open_fixture(&mut renderer);
+    let before_inspect = browsr_engine_paint::raster_alloc_count();
+
+    for stage in [
+        InspectStage::Dom,
+        InspectStage::Styles,
+        InspectStage::Cascade,
+        InspectStage::Layout,
+        InspectStage::Fragments,
+        InspectStage::Paint,
+        InspectStage::Layers,
+        InspectStage::Fonts,
+        InspectStage::Accessibility,
+        InspectStage::Invalidation,
+        InspectStage::Performance,
+    ] {
+        let resp = renderer
+            .inspect(&InspectRequest::new(frame_id, stage))
+            .expect("inspect stage");
+        if let InspectPayload::Performance(perf) = resp.payload {
+            assert_eq!(perf.raster_allocs, 0);
+        }
+    }
+    assert_eq!(
+        browsr_engine_paint::raster_alloc_count(),
+        before_inspect,
+        "inspect must perform zero real Pixmap allocations"
+    );
+
+    let capture = renderer.capture(frame_id, 320, 240).expect("real capture");
+    assert!(matches!(capture, RendererToHost::CaptureFrame { .. }));
+    assert!(
+        browsr_engine_paint::raster_alloc_count() > before_inspect,
+        "real capture must increment raster_alloc_count()"
+    );
+}

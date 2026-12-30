@@ -31,6 +31,7 @@ impl CoreRenderer {
     /// or bumps `mutation_seq`.
     pub fn inspect(&mut self, req: &InspectRequest) -> Result<InspectResponse, CoreEngineError> {
         let frame_id = req.frame_id;
+        let allocs_before = browsr_engine_paint::raster_alloc_count();
         if needs_layout(req.stage) {
             let _read_only = crate::css::ReadOnlyTransitionsGuard::enter();
             let _ = self.refresh_frame_layout_with_resources(frame_id);
@@ -67,7 +68,12 @@ impl CoreRenderer {
         let _read_only = crate::css::ReadOnlyTransitionsGuard::enter();
         let limit = req.effective_max_entries() as usize;
         let offset = req.cursor.unwrap_or(0) as usize;
-        let (payload, truncated, next_cursor) = build_stage_payload(frame, req, offset, limit);
+        let (mut payload, truncated, next_cursor) = build_stage_payload(frame, req, offset, limit);
+        let measured_allocs =
+            browsr_engine_paint::raster_alloc_count().saturating_sub(allocs_before);
+        if let InspectPayload::Performance(ref mut perf) = payload {
+            perf.raster_allocs = measured_allocs;
+        }
         Ok(InspectResponse {
             frame_id: frame.frame_id,
             document_epoch: frame.document_epoch,
@@ -500,29 +506,98 @@ fn collect_fonts(frame: &FrameState) -> InspectFontsData {
             list.push(trimmed.to_owned());
         }
     };
+    let mut run_log = shapr::FontResolutionLog::new();
+    let mut seen_probes: Vec<(String, u16, bool, char)> = Vec::new();
     for slot in frame.dom.iter_slots() {
-        if !matches!(slot.kind, NodeKind::Element { .. }) {
-            continue;
-        }
-        if let Some(style) = styles.get(&slot.slot_index)
-            && let Some(raw_family) = style.font_family.as_deref()
-        {
-            for candidate in raw_family.split(',') {
-                push_unique(&mut fallback_chain, candidate);
+        match &slot.kind {
+            NodeKind::Element { .. } => {
+                if let Some(style) = styles.get(&slot.slot_index)
+                    && let Some(raw_family) = style.font_family.as_deref()
+                {
+                    for candidate in raw_family.split(',') {
+                        push_unique(&mut fallback_chain, candidate);
+                    }
+                }
             }
+            NodeKind::Text(text) => {
+                record_text_node_font_probes(
+                    frame,
+                    &styles,
+                    slot.parent,
+                    text,
+                    &mut seen_probes,
+                    &mut run_log,
+                );
+            }
+            _ => {}
         }
     }
     for face in &loaded_faces {
         push_unique(&mut fallback_chain, &face.family);
     }
-    if let Some(family) =
-        crate::font_fallback_cache::resolve_system_fallback_family_for_char('A', None, 400, false)
-    {
+    for family in run_log.resolved_families() {
         push_unique(&mut fallback_chain, &family);
     }
     InspectFontsData {
         loaded_faces,
         fallback_chain,
+    }
+}
+
+fn record_text_node_font_probes(
+    frame: &FrameState,
+    styles: &StyleMap,
+    parent_slot: u32,
+    text: &str,
+    seen_probes: &mut Vec<(String, u16, bool, char)>,
+    run_log: &mut shapr::FontResolutionLog,
+) {
+    let style = styles
+        .get(&parent_slot)
+        .or_else(|| styles.get(&frame.dom.document_slot()));
+    let raw_family = style.and_then(|s| s.font_family.as_deref());
+    let weight = style.map_or(400, |s| s.font_weight);
+    let italic = style.is_some_and(|s| s.font_italic);
+    let requested: Vec<String> = raw_family
+        .map(|f| {
+            f.split(',')
+                .map(|c| c.trim().trim_matches(|ch| ch == '"' || ch == '\''))
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let family_key = raw_family.unwrap_or_default().to_owned();
+    let mut sample_chars = Vec::new();
+    for ch in text.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            continue;
+        }
+        let is_ascii = ch.is_ascii();
+        let already_have_class = sample_chars.iter().any(|existing: &char| {
+            existing.is_ascii() == is_ascii && (is_ascii || existing == &ch)
+        });
+        if !already_have_class {
+            sample_chars.push(ch);
+            if sample_chars.len() >= 4 {
+                break;
+            }
+        }
+    }
+    for ch in sample_chars {
+        let probe_key = (family_key.clone(), weight, italic, ch);
+        if seen_probes.contains(&probe_key) || seen_probes.len() >= 32 {
+            continue;
+        }
+        seen_probes.push(probe_key);
+        if let Some(resolved) = crate::font_fallback_cache::resolve_system_fallback_family_for_char(
+            ch, raw_family, weight, italic,
+        ) {
+            let fallback_used = requested
+                .first()
+                .is_some_and(|first| !first.eq_ignore_ascii_case(&resolved));
+            shapr::record_shaped_run(&requested, &resolved, fallback_used, text, &[], run_log);
+        }
     }
 }
 
