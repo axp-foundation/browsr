@@ -156,6 +156,13 @@ impl HostUiState {
         self.tab_zoom_milli.clone()
     }
 
+    /// Remove any stored per-tab zoom override for `tab_id` when that tab closes.
+    pub(crate) fn remove_tab_zoom_milli(&mut self, tab_id: u64) {
+        if self.tab_zoom_milli.remove(&tab_id).is_some() {
+            self.bump_visual_revision();
+        }
+    }
+
     /// Return the window that shows the pages.
     pub(crate) const fn page_window(&self) -> PageWindow {
         self.page_window

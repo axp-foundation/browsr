@@ -507,3 +507,83 @@ async fn multi_window_split_and_tab_switch_zoom_sync() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn closing_background_tab_preserves_active_tab_zoom_and_prunes_closed_entry() -> TestResult {
+    let (disp, dir) = make_dispatcher("bg-close-zoom")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+
+    let _t1 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://one.example/")
+        .await?;
+    let t2 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://two.example/")
+        .await?;
+    let t3 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://three.example/")
+        .await?;
+    disp.execute(
+        BrowserCommand::SetTabZoom {
+            tab_id: t2,
+            delta_milli: 250,
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    disp.execute(
+        BrowserCommand::SetTabZoom {
+            tab_id: t3,
+            delta_milli: 500,
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    state.commands().activate_tab(&human, 1, t3, &opts).await?;
+
+    state.commands().remove_tab(&human, t2, &opts).await?;
+    let snap = disp
+        .query(BrowserQuery::ReadStateSnapshot {
+            uri: "state://browser/ui".to_owned(),
+        })
+        .await?;
+    let QueryResponse::JsonSnapshot { payload, .. } = snap else {
+        return Err("expected JsonSnapshot".into());
+    };
+    assert_eq!(payload["state"]["zoom_milli"], 1500);
+    assert_eq!(
+        disp.query(BrowserQuery::GetTabZoom { tab_id: t2 }).await?,
+        QueryResponse::TabZoom {
+            tab_id: t2,
+            zoom_milli: 1000
+        }
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_dry_run_rejects_single_tab_window() -> TestResult {
+    let (disp, dir) = make_dispatcher("split-dry-run-one-tab")?;
+    let state = Arc::clone(disp.state());
+    let _t1 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://only.example/")
+        .await?;
+    let err = disp
+        .execute(
+            BrowserCommand::ToggleSplitPane { window_id: 1 },
+            CommandContext {
+                dry_run: true,
+                ..CommandContext::human()
+            },
+        )
+        .await;
+    assert!(err.is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

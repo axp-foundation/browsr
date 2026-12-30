@@ -164,7 +164,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     }
 
     /// Record `tab_id` as the active tab for `window_id`, bump revision, and notify listeners.
-    pub(crate) fn set_active_tab_for_window(&self, window_id: u64, tab_id: u64) -> u64 {
+    pub fn set_active_tab_for_window(&self, window_id: u64, tab_id: u64) -> u64 {
         if let Ok(mut active) = self.active_tab_by_window.lock() {
             active.insert(window_id, tab_id);
         }
@@ -369,11 +369,13 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         if let Ok(mut snaps) = self.snapshots.lock() {
             snaps.remove(&tab_id);
         }
+        let active_for_ui = self.active_tab_id(self.ui_window_id());
         let _ = self.with_ui_state(|ui| {
             ui.bump_view_epoch();
+            ui.remove_tab_zoom_milli(tab_id);
             ui.clear_split_for_tab(removed_tab.window_id, tab_id);
-            let next_zoom = next_in_window
-                .and_then(|(_, next_id)| ui.tab_zoom_milli(next_id))
+            let next_zoom = active_for_ui
+                .and_then(|aid| ui.tab_zoom_milli(aid))
                 .unwrap_or(browsr_proto::DEFAULT_PAGE_ZOOM_MILLI);
             ui.set_zoom_milli(next_zoom);
         });

@@ -383,16 +383,6 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             ));
         }
         let prev = self.check_uri_rev(UI_URI, ctx)?;
-        if ctx.dry_run {
-            return Ok(Self::make_receipt(
-                cmd,
-                ctx,
-                prev,
-                prev,
-                Vec::new(),
-                Vec::new(),
-            ));
-        }
         let mut win_tabs: Vec<u64> = self
             .state
             .tabs
@@ -425,6 +415,16 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
                 }
             }
         };
+        if ctx.dry_run {
+            return Ok(Self::make_receipt(
+                cmd,
+                ctx,
+                prev,
+                prev,
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
         let split_open = next_tree.is_some();
         self.state
             .with_ui_state(|ui| ui.set_split_tree_for_window(window_id, next_tree))
