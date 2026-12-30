@@ -424,9 +424,21 @@ async fn assert_split_ratio_scroll_and_focus(
     }
     assert_eq!(h._state.active_tab_id(DESKTOP_WINDOW_ID), Some(tab_b));
 
-    // 4. Close split without window resize -> restores full 1200px viewport and desktop blue.
+    assert_split_close_restores_viewports(h, &disp, tab_a, tab_b).await;
+}
+
+async fn assert_split_close_restores_viewports(
+    h: &mut super::harness::LiveDesktopHarness,
+    disp: &browsr_host::HostAppDispatcher<super::harness::CountingAdapter>,
+    tab_a: u64,
+    tab_b: u64,
+) {
+    // 4. Close split without window resize -> surviving active tab_b restores 1200px logical
+    // (2400px physical at DPR 2.0) and emits a fresh post-collapse desktop red frame, and tab_a
+    // viewport also restores to 1200px.
+    let pre_collapse_frame_id = drain_buffered_frame_id(&mut h.client).await;
     browsr_app::AppDispatcher::execute(
-        &disp,
+        disp,
         browsr_app::BrowserCommand::ToggleSplitPane {
             window_id: DESKTOP_WINDOW_ID,
         },
@@ -434,22 +446,48 @@ async fn assert_split_ratio_scroll_and_focus(
     )
     .await
     .expect("ToggleSplitPane OFF");
-    let (restored_w, _, _) = wait_for_pane_metrics(
+    assert_eq!(h._state.active_tab_id(DESKTOP_WINDOW_ID), Some(tab_b));
+    let (restored_w_b, _, _) = wait_for_pane_metrics(
         &h._state,
-        tab_a,
+        tab_b,
         |w, _, _| w == 1200,
-        "split close restore w=1200",
+        "split close restore tab B w=1200",
     )
     .await;
     assert_eq!(
-        restored_w, 1200,
-        "split close must restore 1200px without window resize"
+        restored_w_b, 1200,
+        "surviving active tab B must restore 1200px without window resize"
     );
-    wait_for_blue_a_frame(&mut h.client, tab_a).await;
+    wait_for_fresh_red_b_frame(&mut h.client, tab_b, pre_collapse_frame_id).await;
+    let (restored_w_a, _, _) = wait_for_pane_metrics(
+        &h._state,
+        tab_a,
+        |w, _, _| w == 1200,
+        "split close restore tab A w=1200",
+    )
+    .await;
+    assert_eq!(
+        restored_w_a, 1200,
+        "collapsed tab A must restore 1200px without window resize"
+    );
 }
 
-async fn wait_for_blue_a_frame(client: &mut super::harness::AckingViewerClient, tab_a: u64) {
-    let mut last_px = None;
+async fn drain_buffered_frame_id(client: &mut super::harness::AckingViewerClient) -> u64 {
+    let mut max_frame_id = 0u64;
+    while let Ok(Ok((meta, _))) =
+        tokio::time::timeout(Duration::from_millis(50), client.recv_frame()).await
+    {
+        max_frame_id = max_frame_id.max(meta.frame_id);
+    }
+    max_frame_id
+}
+
+async fn wait_for_fresh_red_b_frame(
+    client: &mut super::harness::AckingViewerClient,
+    tab_b: u64,
+    pre_collapse_frame_id: u64,
+) {
+    let mut last = None;
     let mut frames = 0usize;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while tokio::time::Instant::now() < deadline {
@@ -458,18 +496,19 @@ async fn wait_for_blue_a_frame(client: &mut super::harness::AckingViewerClient, 
         else {
             continue;
         };
-        if meta.tab_id == tab_a
+        if meta.tab_id == tab_b
+            && meta.frame_id > pre_collapse_frame_id
             && let Some(px) = sample_center_px(meta.width, meta.height, &rgba)
         {
             frames += 1;
-            last_px = Some(px);
-            if px[2] > 200 && px[0] < 40 {
+            last = Some((meta.frame_id, meta.width, px));
+            if (meta.width as i32 - 2400).abs() <= 8 && px[0] > 200 && px[1] < 40 && px[2] < 40 {
                 return;
             }
         }
     }
     panic!(
-        "split close must render desktop blue for tab A without window resize (frames={frames}, last_px={last_px:?})"
+        "split close must emit fresh desktop red frame (~2400px at DPR 2.0, frame_id > {pre_collapse_frame_id}) for tab B (frames={frames}, last={last:?})"
     );
 }
 

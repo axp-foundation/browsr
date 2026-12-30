@@ -23,6 +23,36 @@ fn take_tail<T>(mut items: Vec<T>, limit: usize) -> (Vec<T>, usize) {
     (items, total)
 }
 
+fn split_pane_rects(
+    tree: Option<&browsr_ui::SplitNode>,
+    page_w: u32,
+    page_h: u32,
+) -> Option<Vec<(u64, browsr_ui::PixelRect)>> {
+    tree.map(|t| {
+        t.layout_pixel_rects(browsr_ui::PixelRect {
+            x: 0,
+            y: 0,
+            width: page_w,
+            height: page_h,
+        })
+    })
+}
+
+fn pane_dims_for_tab(
+    rects: Option<&[(u64, browsr_ui::PixelRect)]>,
+    tab_id: u64,
+    page_w: u32,
+    page_h: u32,
+) -> (u32, u32) {
+    rects
+        .and_then(|list| {
+            list.iter()
+                .find(|&&(id, _)| id == tab_id)
+                .map(|&(_, r)| (r.width.max(1), r.height.max(1)))
+        })
+        .unwrap_or((page_w, page_h))
+}
+
 impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     /// Build a compact JSON snapshot for a canonical `state://browser/*` URI.
     ///
@@ -201,6 +231,11 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.with_ui_state(|ui| ui.window_id()).unwrap_or(1)
     }
 
+    /// Return the authoritative visual chrome revision for cache invalidation checks.
+    pub fn ui_revision(&self) -> Result<u64, HostError> {
+        self.with_ui_state(|ui| ui.revision())
+    }
+
     /// Update the authoritative owning window identifier for chrome layout.
     pub fn set_ui_window_id(&self, window_id: u64) {
         let _ = self.with_ui_state(|ui| ui.set_window_id(window_id));
@@ -245,15 +280,81 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             .unwrap_or_default()
     }
 
+    /// Atomically apply `next_tree` for `window_id`, resizing only live tabs whose logical
+    /// viewport actually changed and rolling back previously resized panes on any error.
+    pub async fn apply_window_split_tree(
+        &self,
+        window_id: u64,
+        next_tree: Option<browsr_ui::SplitNode>,
+    ) -> Result<(), HostError> {
+        let (page_w, page_h) = self.with_ui_state(|ui| ui.page_size())?;
+        let mut applied: Vec<(u64, u64, (u32, u32))> = Vec::new();
+        if page_w > 0 && page_h > 0 {
+            let prev_tree = self.ui_split_tree_for_window(window_id);
+            let prev_rects = split_pane_rects(prev_tree.as_ref(), page_w, page_h);
+            let next_rects = split_pane_rects(next_tree.as_ref(), page_w, page_h);
+            let mut live_tabs: Vec<(u64, u64)> = self
+                .tabs
+                .lock()
+                .await
+                .values()
+                .filter(|t| t.window_id == window_id && t.has_page())
+                .map(|t| (t.tab_id, t.root_frame_id))
+                .collect();
+            live_tabs.sort_by_key(|&(tab_id, _)| tab_id);
+            for (tab_id, frame_id) in live_tabs {
+                let prev_dim = pane_dims_for_tab(prev_rects.as_deref(), tab_id, page_w, page_h);
+                let next_dim = pane_dims_for_tab(next_rects.as_deref(), tab_id, page_w, page_h);
+                if prev_dim == next_dim {
+                    continue;
+                }
+                if let Err(err) = self
+                    .adapter()
+                    .set_frame_viewport(frame_id, next_dim.0, next_dim.1)
+                    .await
+                {
+                    for (_, applied_frame_id, (pw, ph)) in applied.into_iter().rev() {
+                        let _ = self
+                            .adapter()
+                            .set_frame_viewport(applied_frame_id, pw, ph)
+                            .await;
+                    }
+                    return Err(err);
+                }
+                applied.push((tab_id, frame_id, prev_dim));
+            }
+        }
+        self.with_ui_state(|ui| ui.set_split_tree_for_window(window_id, next_tree))?;
+        for (tab_id, _, _) in applied {
+            self.touch_tab(tab_id);
+        }
+        Ok(())
+    }
+
     /// Synchronize logical CSS viewports for every live tab in `window_id` to match
     /// the active split tree (or full logical `page_size` when split is closed).
     pub async fn sync_window_pane_viewports(&self, window_id: u64) -> Result<(), HostError> {
+        self.sync_window_viewports_inner(window_id, false).await
+    }
+
+    /// Synchronize logical CSS viewports only for live tabs that are leaves in
+    /// `window_id`'s active split tree (leaving non-split tabs untouched).
+    pub async fn sync_window_split_leaf_viewports(&self, window_id: u64) -> Result<(), HostError> {
+        self.sync_window_viewports_inner(window_id, true).await
+    }
+
+    async fn sync_window_viewports_inner(
+        &self,
+        window_id: u64,
+        split_leaves_only: bool,
+    ) -> Result<(), HostError> {
         let (page_w, page_h) = self.with_ui_state(|ui| ui.page_size())?;
         if page_w == 0 || page_h == 0 {
             return Ok(());
         }
         let split_tree = self.ui_split_tree_for_window(window_id);
-        let live_tabs: Vec<(u64, u64)> = self
+        let pane_rects = split_pane_rects(split_tree.as_ref(), page_w, page_h);
+        let mut live_tabs: Vec<(u64, u64)> = self
             .tabs
             .lock()
             .await
@@ -261,25 +362,23 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             .filter(|t| t.window_id == window_id && t.has_page())
             .map(|t| (t.tab_id, t.root_frame_id))
             .collect();
-        let pane_rects = split_tree.map(|tree| {
-            tree.layout_pixel_rects(browsr_ui::PixelRect {
-                x: 0,
-                y: 0,
-                width: page_w,
-                height: page_h,
-            })
-        });
+        live_tabs.sort_by_key(|&(tab_id, _)| tab_id);
         for (tab_id, frame_id) in live_tabs {
-            let (tw, th) = pane_rects
-                .as_ref()
-                .and_then(|rects| {
-                    rects
-                        .iter()
-                        .find(|&&(id, _)| id == tab_id)
-                        .map(|&(_, r)| (r.width.max(1), r.height.max(1)))
-                })
-                .unwrap_or((page_w, page_h));
-            self.adapter().set_frame_viewport(frame_id, tw, th).await?;
+            let target = if split_leaves_only {
+                let Some(rect) = pane_rects
+                    .as_deref()
+                    .and_then(|rects| rects.iter().find(|&&(id, _)| id == tab_id))
+                    .map(|&(_, r)| r)
+                else {
+                    continue;
+                };
+                (rect.width.max(1), rect.height.max(1))
+            } else {
+                pane_dims_for_tab(pane_rects.as_deref(), tab_id, page_w, page_h)
+            };
+            self.adapter()
+                .set_frame_viewport(frame_id, target.0, target.1)
+                .await?;
             self.touch_tab(tab_id);
         }
         Ok(())

@@ -592,6 +592,8 @@ struct RecordingViewportAdapter {
     inner: InProcessTestAdapter,
     calls: std::sync::Mutex<Vec<(u64, u32, u32)>>,
     fail_next: std::sync::atomic::AtomicBool,
+    fail_on_call: std::sync::atomic::AtomicUsize,
+    call_count: std::sync::atomic::AtomicUsize,
 }
 
 impl RecordingViewportAdapter {
@@ -600,14 +602,25 @@ impl RecordingViewportAdapter {
             inner: InProcessTestAdapter::new(),
             calls: std::sync::Mutex::new(Vec::new()),
             fail_next: std::sync::atomic::AtomicBool::new(false),
+            fail_on_call: std::sync::atomic::AtomicUsize::new(0),
+            call_count: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     fn take_calls(&self) -> Vec<(u64, u32, u32)> {
+        self.call_count
+            .store(0, std::sync::atomic::Ordering::Release);
         self.calls
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
             .unwrap_or_default()
+    }
+
+    fn fail_on_nth_call(&self, nth: usize) {
+        self.call_count
+            .store(0, std::sync::atomic::Ordering::Release);
+        self.fail_on_call
+            .store(nth, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -677,9 +690,15 @@ impl browsr_host::EngineAdapter for RecordingViewportAdapter {
         width: u32,
         height: u32,
     ) -> Result<(), browsr_host::HostError> {
-        if self
-            .fail_next
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        let nth = self
+            .call_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        let fail_at = self.fail_on_call.load(std::sync::atomic::Ordering::Acquire);
+        if (fail_at != 0 && nth == fail_at)
+            || self
+                .fail_next
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
         {
             return Err(browsr_host::HostError::Ipc(
                 "injected set_frame_viewport failure".to_owned(),
@@ -854,6 +873,152 @@ async fn split_viewport_lifecycle_propagates_errors_and_capture_is_read_only() -
     let off_calls = state.adapter().take_calls();
     assert!(off_calls.contains(&(f1, 1000, 600)));
     assert!(off_calls.contains(&(f2, 1000, 600)));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_mutation_rolls_back_first_pane_and_state_on_second_pane_failure() -> TestResult {
+    let (disp, dir) = make_recording_dispatcher("split-vp-rollback")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+    let t1 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://one.example/", &opts)
+        .await?
+        .tab_id;
+    let t2 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://two.example/", &opts)
+        .await?
+        .tab_id;
+    let (page_w, page_h) = state.commands().page_area()?;
+    let f1 = state.get_tab(t1).await?.root_frame_id;
+    let f2 = state.get_tab(t2).await?.root_frame_id;
+    let mut events = state.subscribe_state_events();
+    while events.try_recv().is_ok() {}
+    state.adapter().take_calls();
+
+    // (a) ToggleSplitPane ON failing on pane 2 rolls back pane 1 and leaves state unchanged.
+    let prev_host_rev = state.uri_revision("state://browser/ui");
+    let prev_visual_rev = state.ui_revision()?;
+    state.adapter().fail_on_nth_call(2);
+    let err = disp
+        .execute(
+            BrowserCommand::ToggleSplitPane { window_id: 1 },
+            CommandContext::human(),
+        )
+        .await;
+    assert!(err.is_err());
+    let calls = state.adapter().take_calls();
+    assert_eq!(calls.len(), 2, "expected apply(f1) then rollback(f1)");
+    assert_eq!(calls[0].0, f1);
+    assert_eq!(calls[1], (f1, page_w, page_h));
+    assert!(state.ui_split_tree_for_window(1).is_none());
+    assert_eq!(state.uri_revision("state://browser/ui"), prev_host_rev);
+    assert_eq!(state.ui_revision()?, prev_visual_rev);
+    assert!(events.try_recv().is_err());
+
+    // Open split cleanly at ratio 500.
+    state.adapter().fail_on_nth_call(0);
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let open_calls = state.adapter().take_calls();
+    let f1_open_w = open_calls
+        .iter()
+        .find(|c| c.0 == f1)
+        .map(|c| c.1)
+        .ok_or("missing f1 open call")?;
+    assert!(open_calls.iter().any(|c| c.0 == f2));
+    while events.try_recv().is_ok() {}
+
+    // (b) SetSplitRatio(700) failing on pane 2 rolls back pane 1 to 500 width.
+    let prev_host_rev = state.uri_revision("state://browser/ui");
+    let prev_visual_rev = state.ui_revision()?;
+    state.adapter().fail_on_nth_call(2);
+    let err = disp
+        .execute(
+            BrowserCommand::SetSplitRatio {
+                window_id: 1,
+                ratio_milli: 700,
+            },
+            CommandContext::human(),
+        )
+        .await;
+    assert!(err.is_err());
+    let calls = state.adapter().take_calls();
+    assert_eq!(calls.len(), 2, "expected apply(f1) then rollback(f1)");
+    assert_eq!(calls[0].0, f1);
+    assert_eq!(calls[1], (f1, f1_open_w, page_h));
+    let ratio = match state.ui_split_tree_for_window(1) {
+        Some(browsr_ui::SplitNode::Split { ratio_milli, .. }) => ratio_milli,
+        _ => return Err("expected active split tree after rollback".into()),
+    };
+    assert_eq!(ratio, browsr_ui::SplitNode::DEFAULT_RATIO_MILLI);
+    assert_eq!(state.uri_revision("state://browser/ui"), prev_host_rev);
+    assert_eq!(state.ui_revision()?, prev_visual_rev);
+    assert!(events.try_recv().is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn set_split_ratio_only_resizes_split_panes_not_background_tabs() -> TestResult {
+    let (disp, dir) = make_recording_dispatcher("split-ratio-leaves-only")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+    let t1 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://one.example/", &opts)
+        .await?
+        .tab_id;
+    let t2 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://two.example/", &opts)
+        .await?
+        .tab_id;
+    let t3 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://three.example/", &opts)
+        .await?
+        .tab_id;
+    let f1 = state.get_tab(t1).await?.root_frame_id;
+    let f2 = state.get_tab(t2).await?.root_frame_id;
+    let f3 = state.get_tab(t3).await?.root_frame_id;
+
+    // Select t1 so ToggleSplitPane pairs t1 and t2, leaving t3 in the background.
+    state.commands().select_tab(1, t1).await?;
+    state.adapter().take_calls();
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let _ = state.adapter().take_calls();
+
+    disp.execute(
+        BrowserCommand::SetSplitRatio {
+            window_id: 1,
+            ratio_milli: 700,
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    let calls = state.adapter().take_calls();
+    assert!(calls.iter().any(|c| c.0 == f1));
+    assert!(calls.iter().any(|c| c.0 == f2));
+    assert!(
+        calls.iter().all(|c| c.0 != f3),
+        "background tab must not receive set_frame_viewport on SetSplitRatio"
+    );
+    assert_eq!(calls.len(), 2);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

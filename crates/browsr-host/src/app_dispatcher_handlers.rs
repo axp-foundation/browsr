@@ -427,10 +427,7 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
         }
         let split_open = next_tree.is_some();
         self.state
-            .with_ui_state(|ui| ui.set_split_tree_for_window(window_id, next_tree))
-            .map_err(|e| AppError::Engine(e.to_string()))?;
-        self.state
-            .sync_window_pane_viewports(window_id)
+            .apply_window_split_tree(window_id, next_tree)
             .await
             .map_err(|e| Self::map_host_error(UI_URI, 0, e))?;
         let rev = self.state.next_rev();
@@ -500,10 +497,7 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             second,
         };
         self.state
-            .with_ui_state(|ui| ui.set_split_tree_for_window(window_id, Some(updated)))
-            .map_err(|e| AppError::Engine(e.to_string()))?;
-        self.state
-            .sync_window_pane_viewports(window_id)
+            .apply_window_split_tree(window_id, Some(updated))
             .await
             .map_err(|e| Self::map_host_error(UI_URI, 0, e))?;
         let rev = self.state.next_rev();
