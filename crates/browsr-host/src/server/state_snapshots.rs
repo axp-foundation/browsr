@@ -229,6 +229,19 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         let _ = self.with_ui_state(|ui| ui.set_split_tree(tree));
     }
 
+    /// Return a clone of the canonical split-pane layout tree for `window_id`, if any.
+    #[must_use]
+    pub fn ui_split_tree_for_window(&self, window_id: u64) -> Option<browsr_ui::SplitNode> {
+        self.with_ui_state(|ui| ui.split_tree_for_window(window_id).cloned())
+            .ok()
+            .flatten()
+    }
+
+    /// Update the canonical split-pane layout tree for `window_id`.
+    pub fn set_ui_split_tree_for_window(&self, window_id: u64, tree: Option<browsr_ui::SplitNode>) {
+        let _ = self.with_ui_state(|ui| ui.set_split_tree_for_window(window_id, tree));
+    }
+
     /// Return the authoritative DevTools dock placement.
     #[must_use]
     pub fn ui_devtools_dock(&self) -> browsr_ui::DevToolsDock {

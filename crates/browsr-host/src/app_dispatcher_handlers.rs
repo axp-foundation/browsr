@@ -13,15 +13,6 @@ use crate::app_dispatcher::{
 use crate::commands::{ActorContext as HostActor, ExecOptions};
 use crate::server::state_provider::UI_URI;
 
-fn split_tree_contains(node: &browsr_ui::SplitNode, tab_id: u64) -> bool {
-    match node {
-        browsr_ui::SplitNode::Leaf { tab_id: id } => *id == tab_id,
-        browsr_ui::SplitNode::Split { first, second, .. } => {
-            split_tree_contains(first, tab_id) || split_tree_contains(second, tab_id)
-        }
-    }
-}
-
 impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
     fn rev_and_uris(
         &self,
@@ -100,16 +91,6 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             .remove_tab(actor, tab_id, opts)
             .await
             .map_err(|e| Self::map_host_error(TABS_URI, tab_id, e))?;
-        if !ctx.dry_run
-            && let Some(tree) = self.state.ui_split_tree()
-            && split_tree_contains(&tree, tab_id)
-        {
-            let _ = self.state.with_ui_state(|ui| {
-                ui.set_split_tree(None);
-                ui.set_split_pane_open(false);
-            });
-            self.state.notify_state_changed(UI_URI, res.revision);
-        }
         let events = if ctx.dry_run {
             Vec::new()
         } else {
@@ -422,26 +403,31 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             .map(|t| t.tab_id)
             .collect();
         win_tabs.sort_unstable();
-        let next_tree = if self.state.ui_split_tree().is_some() {
+        let next_tree = if self.state.ui_split_tree_for_window(window_id).is_some() {
             None
         } else {
-            match win_tabs.as_slice() {
-                [first, second, ..] => Some(browsr_ui::SplitNode::Split {
+            let active = self.state.active_tab_id(window_id);
+            let first = active
+                .filter(|id| win_tabs.contains(id))
+                .or_else(|| win_tabs.first().copied());
+            let second = first.and_then(|f| win_tabs.iter().copied().find(|&id| id != f));
+            match (first, second) {
+                (Some(f), Some(s)) => Some(browsr_ui::SplitNode::Split {
                     axis: browsr_ui::SplitAxis::Horizontal,
                     ratio_milli: browsr_ui::SplitNode::DEFAULT_RATIO_MILLI,
-                    first: Box::new(browsr_ui::SplitNode::Leaf { tab_id: *first }),
-                    second: Box::new(browsr_ui::SplitNode::Leaf { tab_id: *second }),
+                    first: Box::new(browsr_ui::SplitNode::Leaf { tab_id: f }),
+                    second: Box::new(browsr_ui::SplitNode::Leaf { tab_id: s }),
                 }),
-                [only] => Some(browsr_ui::SplitNode::Leaf { tab_id: *only }),
-                [] => None,
+                _ => {
+                    return Err(AppError::InvalidInput(
+                        "split pane requires at least two tabs in the window".to_owned(),
+                    ));
+                }
             }
         };
         let split_open = next_tree.is_some();
         self.state
-            .with_ui_state(|ui| {
-                ui.set_split_tree(next_tree);
-                ui.set_split_pane_open(split_open);
-            })
+            .with_ui_state(|ui| ui.set_split_tree_for_window(window_id, next_tree))
             .map_err(|e| AppError::Engine(e.to_string()))?;
         let rev = self.state.next_rev();
         self.state.notify_state_changed(UI_URI, rev);

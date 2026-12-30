@@ -173,6 +173,10 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         }
         let _ = self.with_ui_state(|ui| {
             ui.bump_view_epoch();
+            let zoom = ui
+                .tab_zoom_milli(tab_id)
+                .unwrap_or(browsr_proto::DEFAULT_PAGE_ZOOM_MILLI);
+            ui.set_zoom_milli(zoom);
         });
         let revision = self.next_rev();
         self.notify_tab_changed(tab_id, revision);
@@ -367,6 +371,11 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         }
         let _ = self.with_ui_state(|ui| {
             ui.bump_view_epoch();
+            ui.clear_split_for_tab(removed_tab.window_id, tab_id);
+            let next_zoom = next_in_window
+                .and_then(|(_, next_id)| ui.tab_zoom_milli(next_id))
+                .unwrap_or(browsr_proto::DEFAULT_PAGE_ZOOM_MILLI);
+            ui.set_zoom_milli(next_zoom);
         });
         if let Ok(mut history) = self.tab_history.lock() {
             history.remove_tab(tab_id);

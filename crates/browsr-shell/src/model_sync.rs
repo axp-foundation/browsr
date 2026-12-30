@@ -685,39 +685,15 @@ impl ShellState {
             self.tab_zoom_milli.insert(tab_id, zoom);
         }
 
-        let want_split = value
-            .get("split_pane_enabled")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                value
-                    .get("split_pane_windows")
-                    .and_then(Value::as_array)
-                    .map(|arr| !arr.is_empty())
-            });
-        let Some(enable_split) = want_split else {
-            return;
-        };
-        if let Some(ws) = self.active_workspace_mut() {
-            if enable_split {
-                if !matches!(ws.split_layout, Some(SplitNode::Split { .. }))
-                    && let Some(first_id) = ws
-                        .active_tab_id
-                        .or_else(|| ws.tabs.first().map(|t| t.tab_id))
-                {
-                    let second_id = ws
-                        .tabs
-                        .iter()
-                        .find(|t| t.tab_id != first_id)
-                        .map_or(first_id, |t| t.tab_id);
-                    ws.split_layout = Some(SplitNode::Split {
-                        axis: SplitAxis::Horizontal,
-                        ratio: 0.5,
-                        first: Box::new(SplitNode::Leaf { tab_id: first_id }),
-                        second: Box::new(SplitNode::Leaf { tab_id: second_id }),
-                    });
-                }
-            } else {
+        if let Some(raw_tree) = value.get("split_tree")
+            && let Some(ws) = self.active_workspace_mut()
+        {
+            if raw_tree.is_null() {
                 ws.split_layout = None;
+            } else if let Ok(host_tree) =
+                serde_json::from_value::<browsr_ui::SplitNode>(raw_tree.clone())
+            {
+                ws.split_layout = Some(ui_split_to_shell(host_tree));
             }
         }
     }
@@ -775,6 +751,26 @@ impl ShellState {
         } else {
             self.sync_ui.status_text = format!("Synced (rev {revision})");
         }
+    }
+}
+
+fn ui_split_to_shell(node: browsr_ui::SplitNode) -> SplitNode {
+    match node {
+        browsr_ui::SplitNode::Leaf { tab_id } => SplitNode::Leaf { tab_id },
+        browsr_ui::SplitNode::Split {
+            axis,
+            ratio_milli,
+            first,
+            second,
+        } => SplitNode::Split {
+            axis: match axis {
+                browsr_ui::SplitAxis::Horizontal => SplitAxis::Horizontal,
+                browsr_ui::SplitAxis::Vertical => SplitAxis::Vertical,
+            },
+            ratio: (f32::from(ratio_milli) / 1000.0).clamp(0.1, 0.9),
+            first: Box::new(ui_split_to_shell(*first)),
+            second: Box::new(ui_split_to_shell(*second)),
+        },
     }
 }
 
@@ -1015,9 +1011,14 @@ mod tests {
             "tab_id": 1,
             "zoom_milli": 1250,
             "window_id": 1,
-            "split_pane_enabled": true,
-            "tab_zoom_milli": { "1": 1250 },
-            "split_pane_windows": [1]
+            "split_tree": {
+                "kind": "split",
+                "axis": "horizontal",
+                "ratio_milli": 500,
+                "first": { "kind": "leaf", "tab_id": 1 },
+                "second": { "kind": "leaf", "tab_id": 2 }
+            },
+            "tab_zoom_milli": { "1": 1250 }
         }"#;
         state.reconcile_state_snapshot("state://browser/ui", 13, ui_on);
         assert_eq!(state.tab_zoom_milli.get(&1), Some(&1250));
@@ -1030,9 +1031,8 @@ mod tests {
             "tab_id": 1,
             "zoom_milli": 1000,
             "window_id": 1,
-            "split_pane_enabled": false,
-            "tab_zoom_milli": { "1": 1000 },
-            "split_pane_windows": []
+            "split_tree": null,
+            "tab_zoom_milli": { "1": 1000 }
         }"#;
         state.reconcile_state_snapshot("state://browser/ui", 14, ui_off);
         assert_eq!(state.tab_zoom_milli.get(&1), Some(&1000));
@@ -1183,5 +1183,58 @@ mod tests {
         assert!(state.internal_page_filter.is_empty());
         assert!(!state.internal_page_filter_focused);
         assert_eq!(state.internal_nav_scroll_y, 0.0);
+    }
+
+    #[test]
+    fn apply_ui_snapshot_consumes_canonical_host_split_tree_verbatim() {
+        let mut state = ShellState::new("default", None);
+        state.reconcile_host_tabs(
+            &[
+                (1, "One".to_owned(), "https://one.example/".to_owned()),
+                (2, "Two".to_owned(), "https://two.example/".to_owned()),
+                (3, "Three".to_owned(), "https://three.example/".to_owned()),
+            ],
+            Some(1),
+        );
+        let split_payload = serde_json::json!({
+            "window_id": 1,
+            "split_tree": {
+                "kind": "split",
+                "axis": "horizontal",
+                "ratio_milli": 600,
+                "first": { "kind": "leaf", "tab_id": 3 },
+                "second": { "kind": "leaf", "tab_id": 1 },
+            }
+        })
+        .to_string();
+        state.reconcile_state_snapshot("state://browser/ui", 10, &split_payload);
+        let ws = state.active_workspace().expect("active workspace");
+        let Some(SplitNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        }) = ws.split_layout.as_ref()
+        else {
+            panic!("expected SplitNode::Split, got {:?}", ws.split_layout);
+        };
+        assert_eq!(*axis, SplitAxis::Horizontal);
+        assert!((*ratio - 0.6).abs() < 1e-4);
+        assert_eq!(first.as_ref(), &SplitNode::Leaf { tab_id: 3 });
+        assert_eq!(second.as_ref(), &SplitNode::Leaf { tab_id: 1 });
+
+        let clear_payload = serde_json::json!({
+            "window_id": 1,
+            "split_tree": serde_json::Value::Null,
+        })
+        .to_string();
+        state.reconcile_state_snapshot("state://browser/ui", 11, &clear_payload);
+        assert!(
+            state
+                .active_workspace()
+                .expect("active workspace")
+                .split_layout
+                .is_none()
+        );
     }
 }

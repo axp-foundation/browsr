@@ -208,6 +208,11 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             ));
         }
         let prev = self.check_uri_rev(UI_URI, ctx)?;
+        let tab = self
+            .state
+            .get_tab(tab_id)
+            .await
+            .map_err(|e| Self::map_host_error(UI_URI, tab_id, e))?;
         let cur = self
             .state
             .with_ui_state(|ui| ui.tab_zoom_milli(tab_id))
@@ -227,11 +232,6 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
                 Vec::new(),
             ));
         }
-        let tab = self
-            .state
-            .get_tab(tab_id)
-            .await
-            .map_err(|e| Self::map_host_error(UI_URI, tab_id, e))?;
         if tab.root_frame_id != 0 && next != cur {
             self.state
                 .adapter()

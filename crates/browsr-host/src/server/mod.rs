@@ -23,6 +23,7 @@ mod tab_snapshot;
 mod transport;
 mod ui_menu;
 pub(crate) mod ui_state;
+mod ui_state_visual;
 pub(crate) mod window_links;
 
 pub use options::{

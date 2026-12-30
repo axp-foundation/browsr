@@ -195,6 +195,15 @@ report();
         zoom_w < base_w,
         "expected zoomed innerWidth ({zoom_w}) < baseline ({base_w})"
     );
+    assert_tab_switch_syncs_zoom(
+        &daemon.socket_path,
+        &sid,
+        &token,
+        &url,
+        tab_id,
+        zoomed_milli,
+    )
+    .await?;
 
     let reset = run_cap_job(
         &daemon.socket_path,
@@ -285,6 +294,60 @@ async fn probe_viewport_metrics(
         .parse::<f64>()
         .map_err(|e| format!("bad w `{w_part}`: {e}"))?;
     Ok((dpr, w))
+}
+
+async fn assert_tab_switch_syncs_zoom(
+    socket_path: &std::path::Path,
+    sid: &str,
+    token: &str,
+    url: &str,
+    zoomed_tab_id: u64,
+    zoomed_milli: u64,
+) -> TestResult {
+    let opened_2 = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.open",
+        json!({ "url": url }),
+    )
+    .await?;
+    assert_eq!(
+        opened_2["status"], "exited",
+        "open 2nd tab failed: {opened_2}"
+    );
+    let tab_2 = opened_2["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_2")?;
+    let act_2 = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.tabs",
+        json!({ "action": "switch", "tab_id": tab_2 }),
+    )
+    .await?;
+    assert_eq!(act_2["status"], "exited", "activate tab_2 failed: {act_2}");
+    let ui_2 = read_resource(socket_path, sid, token, "state://browser/ui").await?;
+    assert_eq!(
+        ui_2["value"]["state"]["zoom_milli"], 1000,
+        "expected unzoomed tab_2 zoom_milli == 1000: {ui_2}"
+    );
+    let act_1 = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.tabs",
+        json!({ "action": "switch", "tab_id": zoomed_tab_id }),
+    )
+    .await?;
+    assert_eq!(act_1["status"], "exited", "activate tab_1 failed: {act_1}");
+    let ui_1 = read_resource(socket_path, sid, token, "state://browser/ui").await?;
+    assert_eq!(
+        ui_1["value"]["state"]["zoom_milli"], zoomed_milli,
+        "expected zoomed tab_1 zoom_milli == {zoomed_milli}: {ui_1}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -407,6 +470,7 @@ async fn acceptance_split_pane_and_theme_single_authority() -> TestResult {
     let daemon = ServeDaemon::start("split-theme", None).await?;
     let (sid, token) = open_session(&daemon.socket_path).await?;
 
+    let mut tab_ids = Vec::new();
     for _ in 0..2 {
         let opened = run_cap_job(
             &daemon.socket_path,
@@ -417,6 +481,11 @@ async fn acceptance_split_pane_and_theme_single_authority() -> TestResult {
         )
         .await?;
         assert_eq!(opened["status"], "exited", "browser.open failed: {opened}");
+        tab_ids.push(
+            opened["result"]["tab_id"]
+                .as_u64()
+                .ok_or("missing tab_id")?,
+        );
     }
 
     let initial_settings = run_cap_job(
@@ -457,6 +526,11 @@ async fn acceptance_split_pane_and_theme_single_authority() -> TestResult {
         "expected theme_dark to flip cleanly in one step"
     );
 
+    let ui_before = read_resource(&daemon.socket_path, &sid, &token, "state://browser/ui").await?;
+    let rev_before = ui_before["value"]["revision"].as_u64().unwrap_or(0);
+    let art_before = ui_before["value"]["artifact_id"]
+        .as_str()
+        .map(str::to_owned);
     let split_control_id = find_split_control_id(&daemon.socket_path, &sid, &token).await?;
 
     let split_on = run_cap_job(
@@ -472,10 +546,7 @@ async fn acceptance_split_pane_and_theme_single_authority() -> TestResult {
         "split toggle ON failed: {split_on}"
     );
     let ui_on = read_resource(&daemon.socket_path, &sid, &token, "state://browser/ui").await?;
-    assert_eq!(
-        ui_on["value"]["state"]["split_pane_open"], true,
-        "expected split_pane_open == true: {ui_on}"
-    );
+    assert_split_ui_active(&ui_on, &tab_ids, rev_before, art_before.as_deref())?;
 
     let split_off = run_cap_job(
         &daemon.socket_path,
@@ -526,6 +597,71 @@ async fn find_split_control_id(
         .and_then(|c| c["id"].as_str())
         .ok_or_else(|| format!("missing split.toggle control in {controls}"))?
         .to_owned())
+}
+
+fn collect_leaf_tab_ids(node: &Value, out: &mut Vec<u64>) {
+    match node["kind"].as_str() {
+        Some("leaf") => {
+            if let Some(id) = node["tab_id"].as_u64() {
+                out.push(id);
+            }
+        }
+        Some("split") => {
+            collect_leaf_tab_ids(&node["first"], out);
+            collect_leaf_tab_ids(&node["second"], out);
+        }
+        _ => {}
+    }
+}
+
+fn assert_split_ui_active(
+    ui_on: &Value,
+    tab_ids: &[u64],
+    rev_before: u64,
+    art_before: Option<&str>,
+) -> TestResult {
+    assert_eq!(
+        ui_on["value"]["state"]["split_pane_open"], true,
+        "expected split_pane_open == true: {ui_on}"
+    );
+    let rev_on = ui_on["value"]["revision"].as_u64().unwrap_or(0);
+    assert!(
+        rev_on > rev_before,
+        "expected ui revision to advance ({rev_before} -> {rev_on}) on split toggle"
+    );
+    if let (Some(before), Some(after)) = (art_before, ui_on["value"]["artifact_id"].as_str()) {
+        assert_ne!(
+            before, after,
+            "expected artifact_id to change on split toggle"
+        );
+    }
+    let mut leaves = Vec::new();
+    collect_leaf_tab_ids(&ui_on["value"]["split_tree"], &mut leaves);
+    leaves.sort_unstable();
+    let mut expected = tab_ids.to_vec();
+    expected.sort_unstable();
+    assert_eq!(
+        leaves, expected,
+        "split_tree leaves must match opened tab_ids: {ui_on}"
+    );
+    let panes = ui_on["value"]["layout"]["panes"]
+        .as_array()
+        .ok_or_else(|| format!("missing layout.panes in {ui_on}"))?;
+    assert_eq!(panes.len(), 2, "expected 2 split pane rects: {panes:?}");
+    let rect_of = |entry: &Value| -> TestResult<(f64, f64, f64, f64)> {
+        let r = entry.get(1).unwrap_or(entry);
+        let x = r["x"].as_f64().ok_or("pane x")?;
+        let y = r["y"].as_f64().ok_or("pane y")?;
+        let w = r["width"].as_f64().ok_or("pane width")?;
+        let h = r["height"].as_f64().ok_or("pane height")?;
+        assert!(w > 0.0 && h > 0.0, "pane rect must have non-zero area: {r}");
+        Ok((x, y, w, h))
+    };
+    let (ax, ay, aw, ah) = rect_of(&panes[0])?;
+    let (bx, by, bw, bh) = rect_of(&panes[1])?;
+    let disjoint = ax + aw <= bx || bx + bw <= ax || ay + ah <= by || by + bh <= ay;
+    assert!(disjoint, "split pane rects must be disjoint: {panes:?}");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

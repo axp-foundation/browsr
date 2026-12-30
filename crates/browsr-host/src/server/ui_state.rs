@@ -26,22 +26,22 @@ pub const DEFAULT_UI_HEIGHT: u32 = 800;
 /// Host wrapper around [`UiState`] plus logical viewport dimensions and attachment state.
 #[derive(Debug, Clone)]
 pub struct HostUiState {
-    ui: UiState,
-    window_id: u64,
+    pub(super) ui: UiState,
+    pub(super) window_id: u64,
     viewport_width: u32,
     viewport_height: u32,
-    scale: f32,
-    show_home_button: bool,
+    pub(super) scale: f32,
+    pub(super) show_home_button: bool,
     page_size: (u32, u32),
     page_window: PageWindow,
-    split_tree: Option<SplitNode>,
-    devtools_dock: DevToolsDock,
-    profile_rows: Vec<ProfileRowInput>,
-    profile_scroll_offset: usize,
+    pub(super) split_trees: std::collections::BTreeMap<u64, SplitNode>,
+    pub(super) devtools_dock: DevToolsDock,
+    pub(super) profile_rows: Vec<ProfileRowInput>,
+    pub(super) profile_scroll_offset: usize,
     attached: bool,
     view_epoch: u64,
     tab_zoom_milli: std::collections::BTreeMap<u64, u32>,
-    cached_capture: Option<(u64, String, String)>,
+    pub(super) cached_capture: Option<(u64, String, String)>,
 }
 
 /// Window that shows the pages of the browser.
@@ -96,7 +96,7 @@ impl HostUiState {
             show_home_button: browsr_proto::BrowserSettings::default().show_home_button,
             page_size: (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT),
             page_window: PageWindow::default(),
-            split_tree: None,
+            split_trees: std::collections::BTreeMap::new(),
             devtools_dock: DevToolsDock::default(),
             profile_rows: Vec::new(),
             profile_scroll_offset: 0,
@@ -105,62 +105,6 @@ impl HostUiState {
             tab_zoom_milli: std::collections::BTreeMap::new(),
             cached_capture: None,
         }
-    }
-
-    /// Return the authoritative owning window identifier.
-    #[must_use]
-    pub const fn window_id(&self) -> u64 {
-        self.window_id
-    }
-
-    /// Update the authoritative owning window identifier.
-    pub const fn set_window_id(&mut self, window_id: u64) {
-        self.window_id = window_id;
-    }
-
-    /// Return the authoritative HiDPI display scale factor.
-    #[must_use]
-    pub const fn scale(&self) -> f32 {
-        self.scale
-    }
-
-    /// Update the authoritative HiDPI display scale factor (clamped to `0.5..=4.0`).
-    pub fn set_scale(&mut self, scale: f32) {
-        if scale.is_finite() && scale > 0.0 {
-            self.scale = scale.clamp(0.5, 4.0);
-        }
-    }
-
-    /// Return the canonical split-pane layout tree for the active workspace, if any.
-    #[must_use]
-    pub const fn split_tree(&self) -> Option<&SplitNode> {
-        self.split_tree.as_ref()
-    }
-
-    /// Update the canonical split-pane layout tree for the active workspace.
-    pub fn set_split_tree(&mut self, tree: Option<SplitNode>) {
-        self.split_tree = tree;
-    }
-
-    /// Return the authoritative DevTools dock placement.
-    #[must_use]
-    pub const fn devtools_dock(&self) -> DevToolsDock {
-        self.devtools_dock
-    }
-
-    /// Update the authoritative DevTools dock placement.
-    pub const fn set_devtools_dock(&mut self, dock: DevToolsDock) {
-        self.devtools_dock = dock;
-    }
-
-    /// Update the profile list displayed in the profile switcher popover.
-    pub fn set_profile_rows(&mut self, rows: Vec<ProfileRowInput>) {
-        self.profile_rows = rows;
-    }
-
-    /// Update the profile switcher scroll offset.
-    pub const fn set_profile_scroll_offset(&mut self, offset: usize) {
-        self.profile_scroll_offset = offset;
     }
 
     /// Update the measured logical viewport dimensions and window attachment flag.
@@ -205,7 +149,10 @@ impl HostUiState {
         tab_id: u64,
         zoom_milli: u32,
     ) -> std::collections::BTreeMap<u64, u32> {
-        self.tab_zoom_milli.insert(tab_id, zoom_milli);
+        let prev = self.tab_zoom_milli.insert(tab_id, zoom_milli);
+        if prev != Some(zoom_milli) {
+            self.bump_visual_revision();
+        }
         self.tab_zoom_milli.clone()
     }
 
@@ -279,6 +226,7 @@ impl HostUiState {
         artifact_store: &axp_core::ArtifactStore,
     ) -> Option<(String, String)> {
         let cache_key = self.ui.revision.rotate_left(21)
+            ^ self.window_id.rotate_left(31)
             ^ self.view_epoch.rotate_left(7)
             ^ u64::from(self.scale.to_bits()).rotate_left(13)
             ^ (live_tabs.len() as u64)
@@ -380,7 +328,7 @@ impl HostUiState {
             window_id: self.window_id,
             sidebar_mode: self.ui.sidebar_mode,
             tabs,
-            split_tree: self.split_tree.clone(),
+            split_tree: self.split_tree().cloned(),
             split_panes: None,
             spaces: Vec::new(),
             active_workspace_id: "main".to_owned(),
@@ -448,6 +396,9 @@ impl HostUiState {
         let controls_arr = ordered_control_values(self, &controls);
         let mut payload = json!({
             "revision": self.ui.revision,
+            "window_id": self.window_id,
+            "split_tree": self.split_tree(),
+            "split_trees": &self.split_trees,
             "view_epoch": self.view_epoch,
             "attached": self.is_attached(),
             "viewport": {
@@ -526,41 +477,6 @@ impl HostUiState {
     #[must_use]
     pub fn home_url(&self) -> &str {
         &self.ui.home_url
-    }
-
-    /// Update the live dark-theme preference in `UiState`.
-    pub(crate) fn set_theme_dark(&mut self, dark: bool) {
-        self.ui.theme_dark = dark;
-    }
-
-    /// Update the live sidebar layout mode in `UiState`.
-    pub(crate) fn set_sidebar_mode(&mut self, mode: browsr_ui::SidebarMode) {
-        self.ui.sidebar_mode = mode;
-    }
-
-    /// Update the live DevTools open state in `UiState`.
-    pub(crate) fn set_devtools_open(&mut self, open: bool) {
-        self.ui.devtools_open = open;
-    }
-
-    /// Update the live home URL in `UiState`.
-    pub(crate) fn set_home_url(&mut self, url: String) {
-        self.ui.home_url = url;
-    }
-
-    /// Update the authoritative home-button visibility flag.
-    pub(crate) const fn set_show_home_button(&mut self, show: bool) {
-        self.show_home_button = show;
-    }
-
-    /// Mirror the active tab's authoritative milli-scale zoom in `UiState`.
-    pub(crate) fn set_zoom_milli(&mut self, zoom_milli: u32) {
-        self.ui.zoom_milli = zoom_milli;
-    }
-
-    /// Mirror whether `split_tree` is currently active in `UiState`.
-    pub(crate) fn set_split_pane_open(&mut self, open: bool) {
-        self.ui.split_pane_open = open;
     }
 
     /// Dispatch a [`UiCommand`] through [`CommandDispatcher`] for `actor`.
@@ -995,5 +911,62 @@ mod tests {
                 .unwrap_or_else(|| panic!("control `{key}` did not resolve a UiCommand"));
             assert_eq!(resolved, expected_cmd, "command mismatch for `{key}`");
         }
+    }
+
+    #[test]
+    fn capture_invalidates_on_split_toggle_without_tab_count_change() {
+        use browsr_proto::{DiscardBlockers, TabLifecycleState};
+        use browsr_ui::{SplitAxis, SplitNode};
+
+        let mut ui = HostUiState::default();
+        let make_snap = |tab_id: u64, url: &str| TabSnapshot {
+            tab_id,
+            profile_id: "default".to_owned(),
+            root_frame_id: tab_id * 10,
+            origin_id: tab_id,
+            document_epoch: 1,
+            url: url.to_owned(),
+            mutation_seq: 0,
+            cursor: 0,
+            control_generation: 0,
+            control_owner: ControlOwner::Human,
+            revision: 1,
+            lifecycle_state: TabLifecycleState::Active,
+            discard_blockers: DiscardBlockers::default(),
+        };
+        let snaps = [
+            make_snap(1, "https://one.example/"),
+            make_snap(2, "https://two.example/"),
+        ];
+        let active = ActiveTab {
+            id: Some(1),
+            can_go_back: false,
+            can_go_forward: false,
+        };
+        let store = axp_core::ArtifactStore::new();
+        let rev_before = ui.revision();
+        let (art_before, _) = ui
+            .ensure_ui_capture_artifacts(&snaps, active, &store)
+            .expect("initial capture");
+
+        ui.set_split_tree(Some(SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_milli: SplitNode::DEFAULT_RATIO_MILLI,
+            first: Box::new(SplitNode::Leaf { tab_id: 1 }),
+            second: Box::new(SplitNode::Leaf { tab_id: 2 }),
+        }));
+        let rev_after = ui.revision();
+        let (art_after, _) = ui
+            .ensure_ui_capture_artifacts(&snaps, active, &store)
+            .expect("split capture");
+        assert!(rev_after > rev_before);
+        assert_ne!(art_before, art_after);
+        let payload = ui.snapshot_with_artifacts(&snaps, active, Some((art_after, String::new())));
+        let panes = payload["layout"]["panes"]
+            .as_array()
+            .expect("layout.panes array");
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0][0], 1);
+        assert_eq!(panes[1][0], 2);
     }
 }

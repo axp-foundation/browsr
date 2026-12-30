@@ -427,3 +427,83 @@ async fn host_chrome_state_setters_and_show_home_button_flow_into_ui_snapshot() 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn multi_window_split_and_tab_switch_zoom_sync() -> TestResult {
+    let (disp, dir) = make_dispatcher("multi-win-split-zoom")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+
+    // Dry-run SetTabZoom on nonexistent tab must fail.
+    let dry_err = disp
+        .execute(
+            BrowserCommand::SetTabZoom {
+                tab_id: 9999,
+                delta_milli: 100,
+            },
+            CommandContext {
+                dry_run: true,
+                ..CommandContext::human()
+            },
+        )
+        .await;
+    assert!(dry_err.is_err());
+
+    // Toggling split with only 1 tab in window 1 must fail.
+    let t1 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://one.example/")
+        .await?;
+    assert!(
+        disp.execute(
+            BrowserCommand::ToggleSplitPane { window_id: 1 },
+            CommandContext::human(),
+        )
+        .await
+        .is_err()
+    );
+    let t2 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://two.example/")
+        .await?;
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    assert!(state.ui_split_tree_for_window(1).is_some());
+    assert!(state.ui_split_tree_for_window(2).is_none());
+
+    // Switching between a 150% tab and a 100% tab syncs UiState.zoom_milli immediately.
+    disp.execute(
+        BrowserCommand::SetTabZoom {
+            tab_id: t1,
+            delta_milli: 500,
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    state.commands().activate_tab(&human, 1, t2, &opts).await?;
+    let snap2 = disp
+        .query(BrowserQuery::ReadStateSnapshot {
+            uri: "state://browser/ui".to_owned(),
+        })
+        .await?;
+    let QueryResponse::JsonSnapshot { payload: p2, .. } = snap2 else {
+        return Err("expected JsonSnapshot".into());
+    };
+    assert_eq!(p2["state"]["zoom_milli"], 1000);
+    state.commands().activate_tab(&human, 1, t1, &opts).await?;
+    let snap1 = disp
+        .query(BrowserQuery::ReadStateSnapshot {
+            uri: "state://browser/ui".to_owned(),
+        })
+        .await?;
+    let QueryResponse::JsonSnapshot { payload: p1, .. } = snap1 else {
+        return Err("expected JsonSnapshot".into());
+    };
+    assert_eq!(p1["state"]["zoom_milli"], 1500);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
