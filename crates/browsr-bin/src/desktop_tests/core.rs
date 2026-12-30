@@ -252,9 +252,26 @@ async fn loopback_tcp_transport_streams_live_devtools_and_control() {
         },
     };
     send_control_request_endpoint(&control_endpoint, &req).expect("control ok");
-    let (meta2, _rgba2) = recv_next_tcp_frame(&mut client, "frame after navigate").await;
+    let (meta2, dt2) = {
+        let mut last = None;
+        let mut found = None;
+        for _ in 0..8 {
+            let (meta, _) = recv_next_tcp_frame(&mut client, "frame after navigate").await;
+            let title = meta.devtools.as_ref().map(|d| d.title.clone());
+            last = Some((meta.frame_id, title));
+            if meta.frame_id > dt_frame_id
+                && let Some(devtools) = meta.devtools.clone()
+                && devtools.title == "Next Page"
+            {
+                found = Some((meta, devtools));
+                break;
+            }
+        }
+        found.unwrap_or_else(|| {
+            panic!("expected live devtools frame for Next Page (frame_id > {dt_frame_id}), last={last:?}")
+        })
+    };
     assert!(meta2.frame_id > dt_frame_id);
-    let dt2 = meta2.devtools.expect("live devtools after nav");
     assert_eq!(dt2.title, "Next Page");
     assert!(dt2.perf.dom_nodes > 0);
 
