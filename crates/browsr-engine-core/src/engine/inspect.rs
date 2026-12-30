@@ -11,7 +11,9 @@ use browsr_proto::{
     MAX_INSPECT_JSON_BYTES,
 };
 
-use crate::css::{ComputedStyle, StyleDamage, StyleMap, compute_styles_with_state};
+use crate::css::{
+    ComputedStyle, StyleDamage, StyleMap, compute_styles_with_state, trace_element_cascade,
+};
 use crate::dom::{NodeKind, ShadowMode};
 use crate::error::CoreEngineError;
 use crate::geom::Rect;
@@ -33,11 +35,29 @@ impl CoreRenderer {
             let _read_only = crate::css::ReadOnlyTransitionsGuard::enter();
             let _ = self.refresh_frame_layout_with_resources(frame_id);
             if let Some(frame) = self.frames.get_mut(&frame_id)
-                && frame.pipeline.layer_tree.is_empty()
+                && (frame.pipeline.layer_tree.is_empty()
+                    || matches!(req.stage, InspectStage::Paint | InspectStage::Layers))
             {
-                frame
-                    .pipeline
-                    .sync_from_layout(&frame.layout, &frame.styles);
+                let image_slots: Vec<u32> = frame
+                    .dom
+                    .iter_slots()
+                    .filter(|s| {
+                        matches!(&s.kind, NodeKind::Element { tag } if tag.eq_ignore_ascii_case("img"))
+                    })
+                    .map(|s| s.slot_index)
+                    .collect();
+                let remote_holes: Vec<u32> = frame
+                    .frame_tree
+                    .remote_children_of(frame_id)
+                    .into_iter()
+                    .map(|(_, slot)| slot)
+                    .collect();
+                frame.pipeline.sync_from_layout_with_slots(
+                    &frame.layout,
+                    &frame.styles,
+                    &image_slots,
+                    &remote_holes,
+                );
             }
         }
         let frame = self
@@ -328,48 +348,29 @@ fn collect_styles(frame: &FrameState, node_filter: Option<u64>) -> Vec<InspectNo
 }
 
 fn collect_cascade(frame: &FrameState, node_filter: Option<u64>) -> Vec<InspectCascadeRule> {
-    let styles = styles_for_read(frame);
-    let mut out = Vec::new();
-    for slot in frame.dom.iter_slots() {
-        let NodeKind::Element { tag } = &slot.kind else {
-            continue;
-        };
-        if node_filter.is_some_and(|id| id != u64::from(slot.slot_index)) {
-            continue;
-        }
-        let Some(style) = styles.get(&slot.slot_index) else {
-            continue;
-        };
-        let origin = if slot.attr("style").is_some() {
-            "inline"
-        } else {
-            "author"
-        };
-        let declarations = style_props(style)
-            .into_iter()
-            .map(|p| InspectCascadeDecl {
-                property: p.name,
-                value: p.value,
-                important: false,
-                won: true,
-            })
-            .collect();
-        out.push(InspectCascadeRule {
-            node_id: u64::from(slot.slot_index),
-            pseudo: None,
-            origin: origin.to_owned(),
-            layer: None,
-            specificity: if origin == "inline" {
-                (1, 0, 0)
-            } else {
-                (0, 0, 1)
-            },
-            order: slot.slot_index,
-            selector: tag.clone(),
-            declarations,
-        });
-    }
-    out
+    let interaction = frame.dom.interaction_state();
+    trace_element_cascade(&frame.dom, &frame.media_env(), &interaction, node_filter)
+        .into_iter()
+        .map(|r| InspectCascadeRule {
+            node_id: r.node_id,
+            pseudo: r.pseudo,
+            origin: r.origin.to_owned(),
+            layer: r.layer,
+            specificity: r.specificity,
+            order: r.order,
+            selector: r.selector,
+            declarations: r
+                .declarations
+                .into_iter()
+                .map(|d| InspectCascadeDecl {
+                    property: d.property,
+                    value: d.value,
+                    important: d.important,
+                    won: d.won,
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 fn collect_layout(frame: &FrameState, node_filter: Option<u64>) -> Vec<InspectLayoutBox> {
@@ -476,7 +477,8 @@ fn collect_layers(frame: &FrameState) -> Vec<InspectLayerEntry> {
 }
 
 fn collect_fonts(frame: &FrameState) -> InspectFontsData {
-    let loaded_faces = frame
+    let styles = styles_for_read(frame);
+    let loaded_faces: Vec<InspectFontFace> = frame
         .font_faces
         .faces()
         .iter()
@@ -487,13 +489,40 @@ fn collect_fonts(frame: &FrameState) -> InspectFontsData {
             load_state: format!("{:?}", f.load_state),
         })
         .collect();
+    let mut fallback_chain: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, name: &str| {
+        let trimmed = name.trim().trim_matches(|c| c == '"' || c == '\'');
+        if !trimmed.is_empty()
+            && !list
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            list.push(trimmed.to_owned());
+        }
+    };
+    for slot in frame.dom.iter_slots() {
+        if !matches!(slot.kind, NodeKind::Element { .. }) {
+            continue;
+        }
+        if let Some(style) = styles.get(&slot.slot_index)
+            && let Some(raw_family) = style.font_family.as_deref()
+        {
+            for candidate in raw_family.split(',') {
+                push_unique(&mut fallback_chain, candidate);
+            }
+        }
+    }
+    for face in &loaded_faces {
+        push_unique(&mut fallback_chain, &face.family);
+    }
+    if let Some(family) =
+        crate::font_fallback_cache::resolve_system_fallback_family_for_char('A', None, 400, false)
+    {
+        push_unique(&mut fallback_chain, &family);
+    }
     InspectFontsData {
         loaded_faces,
-        fallback_chain: vec![
-            "sans-serif".to_owned(),
-            "serif".to_owned(),
-            "monospace".to_owned(),
-        ],
+        fallback_chain,
     }
 }
 

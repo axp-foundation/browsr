@@ -10,9 +10,11 @@ pub use shapr::{
 };
 
 pub mod canvas2d;
+mod display_plan;
 mod error;
 pub mod images;
 pub mod raster;
 pub mod svg;
 
+pub use display_plan::{DisplayPlan, PlannedLayer, PlannedPaintOp, build_display_plan};
 pub use error::PaintError;

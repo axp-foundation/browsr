@@ -30,6 +30,7 @@ mod cascade_decl;
 mod cascade_decl_ext;
 mod cascade_pseudo;
 mod cascade_resolve;
+mod cascade_trace;
 mod cascade_wide;
 mod color_value;
 mod container_style;
@@ -159,6 +160,9 @@ pub use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
+};
+pub use cascade_trace::{
+    TracedCascadeDecl, TracedCascadeRule, format_selector, trace_element_cascade,
 };
 pub use color::{canonicalize_inline_color, parse_color_with_current};
 pub use color_spaces::{

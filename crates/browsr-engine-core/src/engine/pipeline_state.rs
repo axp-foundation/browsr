@@ -144,51 +144,48 @@ impl PipelineState {
 
     /// Rebuild the zero-raster retained display list and layer tree from `layout`.
     pub(crate) fn sync_from_layout(&mut self, layout: &LayoutTree, styles: &StyleMap) {
+        self.sync_from_layout_with_slots(layout, styles, &[], &[]);
+    }
+
+    /// Rebuild the zero-raster retained display list and layer tree from `layout`,
+    /// annotating image slots and out-of-process iframe hole slots.
+    pub(crate) fn sync_from_layout_with_slots(
+        &mut self,
+        layout: &LayoutTree,
+        styles: &StyleMap,
+        image_slots: &[u32],
+        remote_holes: &[u32],
+    ) {
         let start = std::time::Instant::now();
-        self.retained_display_list.clear();
-        let boxes = layout.boxes();
-        for (idx, b) in boxes.iter().enumerate() {
-            let style = styles.get(&b.slot_index);
-            let opacity = style.map_or(1.0, |s| s.opacity);
-            let is_redacted = b.is_sensitive;
-            let kind = if is_redacted {
-                "redacted"
-            } else if b.is_text {
-                "text"
-            } else {
-                "box"
-            };
-            self.retained_display_list.push(RetainedPaintOp {
-                op_index: idx as u32,
-                kind,
-                rect: b.bounds,
-                clip_depth: u16::from(b.clip_rect.is_some()),
-                opacity,
-                is_redacted,
-                node_id: b.slot_index,
-            });
-        }
-        let vp = layout.viewport;
-        let root_layer = CompositorLayerRecord {
-            layer_id: 0,
-            parent_id: None,
-            z_order: 0,
-            bounds: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: vp.width,
-                height: vp.height,
-            },
-            scroll_offset: (vp.scroll_x, vp.scroll_y),
-            backing_size: (
-                vp.width.max(1.0).round() as u32,
-                vp.height.max(1.0).round() as u32,
-            ),
-            is_remote_hole: false,
-            dirty_rects: Vec::new(),
-        };
-        self.layer_tree.clear();
-        self.layer_tree.push(root_layer);
+        let plan =
+            browsr_engine_paint::build_display_plan(layout, styles, image_slots, remote_holes);
+        self.retained_display_list = plan
+            .ops
+            .into_iter()
+            .map(|op| RetainedPaintOp {
+                op_index: op.op_index,
+                kind: op.kind,
+                rect: op.rect,
+                clip_depth: op.clip_depth,
+                opacity: op.opacity,
+                is_redacted: op.is_redacted,
+                node_id: op.node_id,
+            })
+            .collect();
+        self.layer_tree = plan
+            .layers
+            .into_iter()
+            .map(|l| CompositorLayerRecord {
+                layer_id: l.layer_id,
+                parent_id: l.parent_id,
+                z_order: l.z_order,
+                bounds: l.bounds,
+                scroll_offset: l.scroll_offset,
+                backing_size: l.backing_size,
+                is_remote_hole: l.is_remote_hole,
+                dirty_rects: l.dirty_rects,
+            })
+            .collect();
         self.timings.paint_us = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
     }
 }

@@ -135,6 +135,36 @@ impl FallbackFontCache {
         }
         None
     }
+
+    fn resolve_family_for_char(
+        &mut self,
+        ch: char,
+        family_list: Option<&str>,
+        weight: u16,
+        italic: bool,
+    ) -> Option<String> {
+        let candidates: Vec<(PathBuf, String)> = self
+            .index
+            .fallback_chain(family_list, weight, italic, ch)
+            .into_iter()
+            .take(MAX_FALLBACK_PROBES_PER_CHAR)
+            .map(|entry| (entry.path.clone(), entry.family.clone()))
+            .collect();
+        for (path, family) in candidates {
+            let Some((bytes, font_id)) = self.load_font_bytes(&path) else {
+                continue;
+            };
+            if let Ok(font) = FontRef::from_index(&bytes, 0)
+                && crate::opentype_cache::prepared_font_meta(&font, font_id)
+                    .map_char(&font, ch)
+                    .to_u32()
+                    != 0
+            {
+                return Some(family);
+            }
+        }
+        None
+    }
 }
 
 static SYSTEM_FALLBACK_CACHE: LazyLock<Mutex<FallbackFontCache>> =
@@ -167,6 +197,24 @@ pub(crate) fn resolve_system_fallback_with_id_for_char(
         return None;
     };
     guard.resolve_for_char(ch, family_list, weight, italic)
+}
+
+/// Resolve cached OS fallback font family name covering `ch`, if any installed font does.
+///
+/// Passes `family_list` as a preference hint to [`SystemFontFallback::fallback_chain`].
+pub(crate) fn resolve_system_fallback_family_for_char(
+    ch: char,
+    family_list: Option<&str>,
+    weight: u16,
+    italic: bool,
+) -> Option<String> {
+    if ch.is_ascii_control() || ch.is_ascii_whitespace() {
+        return None;
+    }
+    let Ok(mut guard) = SYSTEM_FALLBACK_CACHE.lock() else {
+        return None;
+    };
+    guard.resolve_family_for_char(ch, family_list, weight, italic)
 }
 
 /// Resolve cached OS fallback font bytes that cover `ch`, if any installed font does.

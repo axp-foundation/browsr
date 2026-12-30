@@ -95,3 +95,174 @@ fn inspect_paginates_and_round_trips_over_ipc() {
     assert_eq!(resp.next_cursor, Some(2));
     assert!(matches!(resp.payload, InspectPayload::Dom(v) if v.len() == 2));
 }
+
+#[test]
+fn inspect_cascade_reports_real_selectors_specificity_and_winners() {
+    let mut renderer = CoreRenderer::new();
+    let html = r#"<!doctype html><html><head><style>
+        button { color: black; }
+        .primary { color: blue; }
+        #checkout { color: red !important; }
+    </style></head><body>
+        <button id="checkout" class="primary">Buy</button>
+    </body></html>"#;
+    let frame_id = match renderer
+        .open_url(1, "https://a.example/cascade", Some(html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected reply: {other:?}"),
+    };
+    let btn_slot = renderer
+        .frames
+        .get(&frame_id)
+        .expect("frame")
+        .dom
+        .iter_slots()
+        .find(|s| s.attr("id") == Some("checkout"))
+        .expect("checkout button")
+        .slot_index;
+    let req = InspectRequest {
+        node_id: Some(u64::from(btn_slot)),
+        ..InspectRequest::new(frame_id, InspectStage::Cascade)
+    };
+    let resp = renderer.inspect(&req).expect("inspect cascade");
+    let InspectPayload::Cascade(rules) = resp.payload else {
+        panic!("expected Cascade payload");
+    };
+    assert_eq!(rules.len(), 3, "got rules: {rules:?}");
+    let find = |sel: &str| {
+        rules
+            .iter()
+            .find(|r| r.selector == sel)
+            .unwrap_or_else(|| panic!("missing selector {sel} in {rules:?}"))
+    };
+    let r_btn = find("button");
+    assert_eq!(r_btn.specificity, (0, 0, 1));
+    assert!(!r_btn.declarations[0].important);
+    assert!(!r_btn.declarations[0].won);
+
+    let r_cls = find(".primary");
+    assert_eq!(r_cls.specificity, (0, 1, 0));
+    assert!(!r_cls.declarations[0].important);
+    assert!(!r_cls.declarations[0].won);
+
+    let r_id = find("#checkout");
+    assert_eq!(r_id.specificity, (1, 0, 0));
+    assert!(r_id.declarations[0].important);
+    assert!(r_id.declarations[0].won);
+    assert_eq!(
+        renderer
+            .frames
+            .get(&frame_id)
+            .expect("frame")
+            .pipeline
+            .timings
+            .raster_allocs,
+        0
+    );
+}
+
+#[test]
+fn inspect_paint_layers_and_fonts_reflect_real_pipeline_zero_raster() {
+    let mut renderer = CoreRenderer::new();
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0; font-family: "CustomBrand", Georgia, serif; }
+        #card {
+            width: 200px;
+            height: 100px;
+            background-color: #fafafa;
+            border: 2px solid #222222;
+            box-shadow: 4px 4px 8px rgba(0,0,0,0.5);
+            opacity: 0.75;
+            transform: translateX(12px);
+        }
+        #scroller { width: 120px; height: 80px; overflow: scroll; }
+        #sticky { position: fixed; top: 0; left: 0; width: 40px; height: 20px; }
+    </style></head><body>
+        <div id="card">Hello</div>
+        <div id="scroller"><div style="height:300px">Tall</div></div>
+        <div id="sticky">Bar</div>
+    </body></html>"#;
+    let frame_id = match renderer
+        .open_url(1, "https://a.example/paint-layers", Some(html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected reply: {other:?}"),
+    };
+    let card_slot = renderer
+        .frames
+        .get(&frame_id)
+        .expect("frame")
+        .dom
+        .iter_slots()
+        .find(|s| s.attr("id") == Some("card"))
+        .expect("card slot")
+        .slot_index;
+
+    let paint_resp = renderer
+        .inspect(&InspectRequest {
+            node_id: Some(u64::from(card_slot)),
+            ..InspectRequest::new(frame_id, InspectStage::Paint)
+        })
+        .expect("inspect paint");
+    let InspectPayload::Paint(ops) = paint_resp.payload else {
+        panic!("expected Paint payload");
+    };
+    let kinds: Vec<&str> = ops.iter().map(|op| op.kind.as_str()).collect();
+    for expected in [
+        "transform",
+        "opacity-group",
+        "box-shadow",
+        "background",
+        "border",
+        "text",
+    ] {
+        assert!(
+            kinds.contains(&expected),
+            "missing paint op {expected} in {kinds:?}"
+        );
+    }
+
+    let layers_resp = renderer
+        .inspect(&InspectRequest::new(frame_id, InspectStage::Layers))
+        .expect("inspect layers");
+    let InspectPayload::Layers(layers) = layers_resp.payload else {
+        panic!("expected Layers payload");
+    };
+    assert!(
+        layers.len() >= 4,
+        "expected root + promoted card/scroller/sticky layers, got {layers:?}"
+    );
+    assert_eq!(layers[0].layer_id, 0);
+    assert_eq!(layers[0].parent_id, None);
+    assert!(layers[1..].iter().all(|l| l.parent_id == Some(0)));
+
+    let fonts_resp = renderer
+        .inspect(&InspectRequest::new(frame_id, InspectStage::Fonts))
+        .expect("inspect fonts");
+    let InspectPayload::Fonts(fonts) = fonts_resp.payload else {
+        panic!("expected Fonts payload");
+    };
+    assert!(
+        fonts.fallback_chain.iter().any(|f| f == "CustomBrand"),
+        "expected declared font family in fallback chain, got {:?}",
+        fonts.fallback_chain
+    );
+    assert!(
+        fonts.fallback_chain.iter().any(|f| f == "Georgia"),
+        "expected Georgia in fallback chain, got {:?}",
+        fonts.fallback_chain
+    );
+    assert_eq!(
+        renderer
+            .frames
+            .get(&frame_id)
+            .expect("frame")
+            .pipeline
+            .timings
+            .raster_allocs,
+        0
+    );
+}
