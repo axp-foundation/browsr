@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::super::desktop::*;
-use super::*;
+use super::harness::{serve_delayed_routes, spawn_live_desktop_harness};
+use crate::desktop::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_loop_slow_3s_server_does_not_block_click_active_or_background() {
     let routes = Arc::new(vec![
@@ -590,7 +590,7 @@ setTimeout(function(){
     }
 }
 
-async fn spawn_fetch_test_server() -> (
+pub(super) async fn spawn_fetch_test_server() -> (
     String,
     Arc<std::sync::Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
@@ -682,7 +682,7 @@ async fn spawn_fetch_test_server() -> (
     (format!("http://127.0.0.1:{}", addr.port()), hits_ret, task)
 }
 
-async fn run_live_loop_until_done(url: &str) -> String {
+pub(super) async fn run_live_loop_until_done(url: &str) -> String {
     let mut h = spawn_live_desktop_harness(url).await;
     let _ = h.client.recv_frame().await.expect("initial frame");
     let (_, fid, _) = active_tab_frame(&h._state).await.expect("active frame");
@@ -759,7 +759,7 @@ async fn fetch_request_id_http_cache_xhr_and_worker_through_live_loop() {
     srv.abort();
 }
 
-async fn run_bench_url_until_done(url: String) -> String {
+pub(super) async fn run_bench_url_until_done(url: String) -> String {
     let rep = crate::bench_url::bench_url_async(crate::bench_url::BenchUrlOptions {
         url,
         click: None,

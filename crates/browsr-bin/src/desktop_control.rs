@@ -713,7 +713,7 @@ mod tests {
         tokio::sync::mpsc::Receiver<HostEvent>,
     ) {
         let adapter = Arc::new(InProcessTestAdapter::new());
-        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let (tx, rx) = tokio::sync::mpsc::channel(128);
         let mut opts = BrowserServerOptions::insecure_for_tests();
         opts.download_event_tx = Some(tx.clone());
         let state = Arc::new(
@@ -1244,32 +1244,28 @@ mod tests {
         ));
 
         let (state, tx, mut rx) = test_state();
-        state
+        let (human, opts) = (ActorContext::Human, ExecOptions::default());
+        let ws = state
             .commands()
-            .create_workspace(
-                &ActorContext::Human,
-                "work",
-                "Work",
-                None,
-                &ExecOptions::default(),
-            )
-            .expect("create workspace");
+            .create_workspace(&human, "Work", &[], &[], true, &opts)
+            .await
+            .expect("ws");
         let tab = state
             .commands()
             .create_tab(
-                &ActorContext::Human,
+                &human,
                 DESKTOP_WINDOW_ID,
                 Some("default"),
                 "https://example.com",
-                &ExecOptions::default(),
+                &opts,
             )
             .await
-            .expect("create tab");
+            .expect("tab");
 
         let focused = apply_switch_workspace(
             &state,
             Some(&tx),
-            "work",
+            &ws.id,
             Some(tab.tab_id),
             &ExecOptions::default(),
         )
@@ -1285,12 +1281,13 @@ mod tests {
             {
                 let parsed: serde_json::Value =
                     serde_json::from_str(&payload_json).expect("valid workspaces json");
-                let has_work = parsed["workspaces"].as_array().is_some_and(|arr| {
-                    arr.iter().any(|w| w["id"] == "work" && w["active"] == true)
-                });
+                let has_work = parsed["workspaces"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|w| w["id"] == ws.id && w["active"] == true));
                 assert!(
                     has_work,
-                    "expected active workspace 'work' in {payload_json}"
+                    "expected active workspace '{}' in {payload_json}",
+                    ws.id
                 );
                 saw_snapshot = true;
             }

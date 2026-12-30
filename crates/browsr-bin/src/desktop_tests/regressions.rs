@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::super::desktop::*;
-use super::*;
+use super::live_loop::{run_bench_url_until_done, run_live_loop_until_done};
+use crate::desktop::*;
 async fn spawn_http_router(
     handler: impl Fn(String, String) -> (String, String, String) + Send + Sync + 'static,
 ) -> (String, u16, tokio::task::JoinHandle<()>) {

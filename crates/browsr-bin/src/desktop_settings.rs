@@ -15,7 +15,7 @@ use browsr_proto::BrowserSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Authoritative zoom math and setting normalization policies live in [`browsr_app`].
+// Authoritative zoom math and setting normalization policies live in `browsr_app`.
 
 /// Extended desktop-shell settings hydrated from `browsr-host` `SETTINGS_TABLE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

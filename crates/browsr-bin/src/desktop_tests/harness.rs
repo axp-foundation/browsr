@@ -1,9 +1,14 @@
 #![cfg(test)]
 
-use super::super::desktop::*;
-use super::*;
-struct CountingAdapter {
-    inner: SocketPairAdapter,
+use super::core::DESKTOP_BUILD_ID;
+use crate::desktop::*;
+use browsr_engine_core::CoreRenderer;
+use browsr_host::{ActorContext, BrowserServerOptions, ExecOptions, SocketPairAdapter};
+use browsr_ipc::FramedTransport;
+use browsr_present::TcpSidebandClient;
+use std::sync::Arc;
+pub(super) struct CountingAdapter {
+    pub(super) inner: SocketPairAdapter,
     tick_count: Arc<std::sync::atomic::AtomicUsize>,
     capture_count: Arc<std::sync::atomic::AtomicUsize>,
     fail_next_capture: Arc<std::sync::atomic::AtomicBool>,
@@ -223,7 +228,7 @@ impl browsr_host::EngineAdapter for CountingAdapter {
 /// Test viewer wrapper that sends `AckFrame` after every received frame, matching `sideband_bridge.rs`.
 ///
 /// Another task reads the packets, so a test can stop to wait in the middle of a frame.
-struct AckingViewerClient {
+pub(super) struct AckingViewerClient {
     packets: tokio::sync::mpsc::UnboundedReceiver<
         Result<browsr_present::TcpSidebandPacket, browsr_present::PresentError>,
     >,
@@ -256,7 +261,7 @@ impl AckingViewerClient {
         })
     }
 
-    async fn recv_frame(
+    pub(super) async fn recv_frame(
         &mut self,
     ) -> Result<(browsr_present::SidebandFrameMeta, Vec<u8>), browsr_present::PresentError> {
         let (meta, rgba) = loop {
@@ -273,14 +278,18 @@ impl AckingViewerClient {
         Ok((meta, rgba))
     }
 
-    async fn send_input(
+    pub(super) async fn send_input(
         &mut self,
         event: &ViewerInputEvent,
     ) -> Result<(), browsr_present::PresentError> {
         self.writer.send_input(event).await
     }
 
-    async fn click_at(&mut self, x: u32, y: u32) -> Result<(), browsr_present::PresentError> {
+    pub(super) async fn click_at(
+        &mut self,
+        x: u32,
+        y: u32,
+    ) -> Result<(), browsr_present::PresentError> {
         self.send_input(&ViewerInputEvent::PointerDown { x, y, button: 0 })
             .await?;
         self.send_input(&ViewerInputEvent::PointerUp { x, y, button: 0 })
@@ -288,19 +297,19 @@ impl AckingViewerClient {
     }
 }
 
-struct LiveDesktopHarness {
-    client: AckingViewerClient,
-    ctrl_tx: tokio::sync::mpsc::Sender<ShellControlCommand>,
-    _state: Arc<BrowserServerState<CountingAdapter>>,
-    tick_count: Arc<std::sync::atomic::AtomicUsize>,
-    capture_count: Arc<std::sync::atomic::AtomicUsize>,
-    fail_next_capture: Arc<std::sync::atomic::AtomicBool>,
-    fail_next_ticks: Arc<std::sync::atomic::AtomicUsize>,
-    tick_handler_delay_ms: Arc<std::sync::atomic::AtomicU64>,
-    delayed_ticks: Arc<std::sync::atomic::AtomicUsize>,
-    nav_commit_delay_ms: Arc<std::sync::atomic::AtomicU64>,
-    shutdown_tx: tokio::sync::watch::Sender<bool>,
-    loop_task: tokio::task::JoinHandle<Result<(), String>>,
+pub(super) struct LiveDesktopHarness {
+    pub(super) client: AckingViewerClient,
+    pub(super) ctrl_tx: tokio::sync::mpsc::Sender<ShellControlCommand>,
+    pub(super) _state: Arc<BrowserServerState<CountingAdapter>>,
+    pub(super) tick_count: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) capture_count: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) fail_next_capture: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) fail_next_ticks: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) tick_handler_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) delayed_ticks: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) nav_commit_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) shutdown_tx: tokio::sync::watch::Sender<bool>,
+    pub(super) loop_task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
 fn spawn_harness_stream_loop(
@@ -347,7 +356,7 @@ async fn connect_harness_renderer() -> (SocketPairAdapter, tokio::task::JoinHand
     (adapter, renderer_task)
 }
 
-async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHarness {
+pub(super) async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHarness {
     let (inner, renderer_task) = connect_harness_renderer().await;
     let tick_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let capture_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -786,7 +795,7 @@ async fn the_window_asks_before_a_reload_sends_a_form_again() {
     let _ = h.loop_task.await;
 }
 
-async fn serve_delayed_routes(
+pub(super) async fn serve_delayed_routes(
     routes: Arc<Vec<(&'static str, u64, String)>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

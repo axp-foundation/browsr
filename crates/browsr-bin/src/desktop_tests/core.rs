@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::*;
+use crate::desktop::*;
 use browsr_engine_core::CoreRenderer;
 use browsr_host::{ActorContext, BrowserServerOptions, ExecOptions, SocketPairAdapter};
 use browsr_ipc::FramedTransport;
@@ -9,7 +9,7 @@ use browsr_proto::ShellControlRequest;
 use browsr_shell::send_control_request_endpoint;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-const DESKTOP_BUILD_ID: &str = concat!("browsr-", env!("CARGO_PKG_VERSION"));
+pub(super) const DESKTOP_BUILD_ID: &str = concat!("browsr-", env!("CARGO_PKG_VERSION"));
 
 async fn shutdown_renderer(task: &mut tokio::task::JoinHandle<()>) {
     task.abort();
