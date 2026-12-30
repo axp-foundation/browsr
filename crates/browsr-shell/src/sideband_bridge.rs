@@ -49,6 +49,8 @@ pub enum SidebandEndpoint {
 pub enum ShellUserEvent {
     /// A decoded RGBA8 frame ready for partial damage upload into `GpuCompositor`.
     Frame {
+        /// Owning tab identifier (`0` = default/active tab).
+        tab_id: u64,
         /// Frame width in physical pixels.
         width: u32,
         /// Frame height in physical pixels.
@@ -319,6 +321,7 @@ impl ConnectedReader {
                     Ok(ReceivedPacket::Frame {
                         frame_id: meta.frame_id,
                         event: ShellUserEvent::Frame {
+                            tab_id: meta.tab_id,
                             width: meta.width,
                             height: meta.height,
                             damage: meta.damage,
@@ -336,6 +339,7 @@ impl ConnectedReader {
                     Ok(ReceivedPacket::Frame {
                         frame_id: meta.frame_id,
                         event: ShellUserEvent::Frame {
+                            tab_id: meta.tab_id,
                             width: meta.width,
                             height: meta.height,
                             damage: meta.damage,

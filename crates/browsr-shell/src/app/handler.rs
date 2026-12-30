@@ -75,6 +75,7 @@ pub struct ShellApp {
     pub(super) modifiers: ModifiersState,
     transform: ViewportTransform,
     pub(super) latest_web_frame: Option<(u32, u32, DamageRect, Vec<u8>)>,
+    pub(super) pane_frames: HashMap<u64, (u32, u32, DamageRect, Vec<u8>)>,
     pub(super) web_pane_valid: bool,
     web_pane_generation: u64,
     last_uploaded_generation: Option<u64>,
@@ -154,6 +155,7 @@ impl ShellApp {
             modifiers: ModifiersState::empty(),
             transform,
             latest_web_frame: None,
+            pane_frames: HashMap::new(),
             web_pane_valid: false,
             web_pane_generation: 0,
             last_uploaded_generation: None,
@@ -256,6 +258,11 @@ impl ShellApp {
             .latest_web_frame
             .as_ref()
             .map(|(w, h, _, rgba)| (*w, *h, rgba.as_slice()));
+        let web_panes: Vec<(u64, u32, u32, &[u8])> = self
+            .pane_frames
+            .iter()
+            .map(|(&id, (w, h, _, rgba))| (id, *w, *h, rgba.as_slice()))
+            .collect();
         let mut frame_io = FrameCompositeIo {
             state: &mut self.state,
             interaction: &mut self.interaction,
@@ -263,6 +270,7 @@ impl ShellApp {
             layout_revision: 1,
             system_dark: self.system_dark,
             latest_web_frame: web_slice,
+            web_panes: &web_panes,
             last_layout: &mut self.last_layout,
             gpu: None,
             web_pane_only,
@@ -337,6 +345,35 @@ impl ShellApp {
                 self.sideband = Some(handle);
             }
             Err(err) => self.init_error = Some(err),
+        }
+    }
+
+    pub(super) fn record_pane_frame(&mut self, event: &ShellUserEvent) {
+        if let ShellUserEvent::Frame {
+            tab_id,
+            width,
+            height,
+            damage,
+            rgba,
+            ..
+        } = event
+            && !rgba.is_empty()
+        {
+            let key = if *tab_id == 0 {
+                self.state.active_tab().map_or(0, |t| t.tab_id)
+            } else {
+                *tab_id
+            };
+            self.pane_frames
+                .insert(key, (*width, *height, *damage, rgba.clone()));
+        }
+    }
+
+    pub(super) fn prune_pane_frames(&mut self) {
+        if let Some(ws) = self.state.active_workspace() {
+            let live: std::collections::HashSet<u64> = ws.tabs.iter().map(|t| t.tab_id).collect();
+            self.pane_frames
+                .retain(|id, _| *id == 0 || live.contains(id));
         }
     }
 
@@ -536,6 +573,7 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
             self.handle_file_dialog_result(request_id, path);
             return;
         }
+        self.record_pane_frame(&event);
         let mut chrome_dirty = false;
         let has_layout = self.windows.values().any(|c| c.last_layout.is_some());
         let outcome = apply_user_event(
@@ -550,6 +588,7 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
             &mut self.pending_commands,
             &mut self.host_revision,
         );
+        self.prune_pane_frames();
         self.flush_inputs_to_sideband();
         match outcome {
             UserEventOutcome::None => {}

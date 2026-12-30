@@ -158,6 +158,30 @@ pub fn render_browser_frame_scaled(
     )
 }
 
+/// Render browser chrome and multiple tab-keyed web panes into a physical RGBA8 buffer at
+/// `scale_factor`, returning [`ShellLayout`] in logical CSS pixels.
+pub fn render_browser_frame_with_panes_scaled(
+    state: &ShellState,
+    interaction: &UiInteractionState,
+    phys_width: u32,
+    phys_height: u32,
+    scale_factor: f32,
+    web_pane: Option<(u32, u32, &[u8])>,
+    web_panes: &[(u64, u32, u32, &[u8])],
+) -> Result<(ShellLayout, Vec<u8>), ShellError> {
+    render_browser_frame_inner(
+        state,
+        interaction,
+        phys_width,
+        phys_height,
+        scale_factor,
+        true,
+        web_pane,
+        web_panes,
+        None,
+    )
+}
+
 /// Render browser chrome only (omitting both webpage and internal `browsr://*` page bodies)
 /// into a physical `(phys_width, phys_height)` RGBA8 buffer at `scale_factor`.
 pub fn render_browser_chrome_only_scaled(
@@ -175,7 +199,37 @@ pub fn render_browser_chrome_only_scaled(
         scale_factor,
         false,
         None,
+        &[],
         None,
+    )
+}
+
+/// Borrowed single-pane fallback plus tab-keyed split-pane surfaces.
+pub(crate) type WebPanesArg<'a> = (
+    Option<(u32, u32, &'a [u8])>,
+    &'a [(u64, u32, u32, &'a [u8])],
+);
+
+/// Render browser chrome and multiple tab-keyed web panes while populating `hit_map`.
+pub(crate) fn render_browser_frame_with_panes_and_hit_map(
+    state: &ShellState,
+    interaction: &UiInteractionState,
+    phys_width: u32,
+    phys_height: u32,
+    scale_factor: f32,
+    web_panes: WebPanesArg<'_>,
+    hit_map: Option<&mut FrameHitMap>,
+) -> Result<(ShellLayout, Vec<u8>), ShellError> {
+    render_browser_frame_inner(
+        state,
+        interaction,
+        phys_width,
+        phys_height,
+        scale_factor,
+        true,
+        web_panes.0,
+        web_panes.1,
+        hit_map,
     )
 }
 
@@ -197,6 +251,7 @@ pub(crate) fn render_browser_frame_with_hit_map(
         scale_factor,
         true,
         web_pane,
+        &[],
         hit_map,
     )
 }
@@ -210,6 +265,7 @@ fn render_browser_frame_inner(
     scale_factor: f32,
     include_content: bool,
     web_pane: Option<(u32, u32, &[u8])>,
+    web_panes: &[(u64, u32, u32, &[u8])],
     hit_map: Option<&mut FrameHitMap>,
 ) -> Result<(ShellLayout, Vec<u8>), ShellError> {
     let s = clamp_scale_factor(scale_factor);
@@ -252,6 +308,7 @@ fn render_browser_frame_inner(
         &overlay_ctx,
         include_content,
         web_pane,
+        web_panes,
         hit_map,
     );
 
@@ -345,6 +402,7 @@ fn paint_content_and_overlays(
     ctx: &OverlayPaintCtx<'_>,
     include_content: bool,
     web_pane: Option<(u32, u32, &[u8])>,
+    web_panes: &[(u64, u32, u32, &[u8])],
     hit_map: Option<&mut FrameHitMap>,
 ) {
     let layout = ctx.layout;
@@ -361,6 +419,7 @@ fn paint_content_and_overlays(
             content_phys,
             include_content,
             web_pane,
+            web_panes,
             hit_map,
         );
     } else {
@@ -442,26 +501,22 @@ fn paint_split_content_panes(
     content_phys: PixelRect,
     include_content: bool,
     web_pane: Option<(u32, u32, &[u8])>,
+    web_panes: &[(u64, u32, u32, &[u8])],
     mut hit_map: Option<&mut FrameHitMap>,
 ) {
     let layout = ctx.layout;
     let palette = ctx.palette;
     let s = ctx.scale;
     fill_rect(buf, phys_w, phys_h, content_phys, palette.bg);
-    let active_is_internal = include_content
-        && ctx
-            .state
-            .active_tab()
-            .is_some_and(|t| is_internal_url(t.shown_url()));
-    if include_content
-        && !active_is_internal
-        && let Some((pw, ph, rgba)) = web_pane
-    {
-        blit_web_pane(buf, phys_w, phys_h, content_phys, pw, ph, rgba);
-    }
-    for (_, pane_rect) in &layout.panes {
+    for (pane_tab_id, pane_rect) in &layout.panes {
         let pane_phys = scale_rect(*pane_rect, s);
-        if active_is_internal {
+        let pane_is_internal = include_content
+            && ctx
+                .state
+                .active_workspace()
+                .and_then(|ws| ws.tabs.iter().find(|t| t.tab_id == *pane_tab_id))
+                .is_some_and(|t| is_internal_url(t.shown_url()));
+        if pane_is_internal {
             fill_rect(buf, phys_w, phys_h, pane_phys, palette.content_bg);
             render_internal_page_with_interaction(
                 buf,
@@ -475,7 +530,17 @@ fn paint_split_content_panes(
                 Some(ctx.interaction),
                 hit_map.as_deref_mut(),
             );
-        } else if !include_content || web_pane.is_none() {
+            continue;
+        }
+        let surface = web_panes
+            .iter()
+            .find(|(id, _, _, _)| *id == *pane_tab_id)
+            .or_else(|| web_panes.iter().find(|(id, _, _, _)| *id == 0))
+            .map(|&(_, pw, ph, rgba)| (pw, ph, rgba))
+            .or(web_pane);
+        if include_content && let Some((pw, ph, rgba)) = surface {
+            blit_web_pane(buf, phys_w, phys_h, pane_phys, pw, ph, rgba);
+        } else {
             fill_rect(buf, phys_w, phys_h, pane_phys, palette.content_bg);
         }
     }
@@ -740,5 +805,48 @@ mod tests {
         let cy = layout.content.y + layout.content.height / 2;
         let off = ((cy as usize) * 960 + (cx as usize)) * 4;
         assert_eq!(&chrome_rgba[off..off + 4], &palette.content_bg);
+    }
+
+    #[test]
+    fn split_content_panes_render_distinct_red_and_blue_surfaces() {
+        let mut state = ShellState::new("default", Some("https://red.example/"));
+        state.apply_host_tab_sync(
+            &[
+                (1, "Red".to_owned(), "https://red.example/".to_owned()),
+                (2, "Blue".to_owned(), "https://blue.example/".to_owned()),
+            ],
+            Some(1),
+        );
+        if let Some(ws) = state.active_workspace_mut() {
+            ws.split_layout = Some(crate::split_layout::SplitNode::Split {
+                axis: crate::split_layout::SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 1 }),
+                second: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 2 }),
+            });
+        }
+        let interaction = UiInteractionState::settled_for(&state);
+        let red = [255u8, 0, 0, 255].repeat(8 * 8);
+        let blue = [0u8, 0, 255, 255].repeat(8 * 8);
+        let panes = [(1, 8, 8, red.as_slice()), (2, 8, 8, blue.as_slice())];
+        let (layout, rgba) = render_browser_frame_with_panes_scaled(
+            &state,
+            &interaction,
+            960,
+            600,
+            1.0,
+            None,
+            &panes,
+        )
+        .expect("split frame");
+        assert_eq!(layout.panes.len(), 2);
+        let sample = |rect: PixelRect| {
+            let cx = rect.x + 4;
+            let cy = rect.y + 4;
+            let off = ((cy as usize) * 960 + (cx as usize)) * 4;
+            &rgba[off..off + 4]
+        };
+        assert_eq!(sample(layout.panes[0].1), &[255, 0, 0, 255]);
+        assert_eq!(sample(layout.panes[1].1), &[0, 0, 255, 255]);
     }
 }

@@ -82,9 +82,24 @@ async fn collect_surface_candidates<A: EngineAdapter + 'static>(
     candidates
 }
 
+fn collect_split_tab_ids(node: &browsr_ui::SplitNode, out: &mut Vec<u64>) {
+    match node {
+        browsr_ui::SplitNode::Leaf { tab_id } => {
+            if !out.contains(tab_id) {
+                out.push(*tab_id);
+            }
+        }
+        browsr_ui::SplitNode::Split { first, second, .. } => {
+            collect_split_tab_ids(first, out);
+            collect_split_tab_ids(second, out);
+        }
+    }
+}
+
 async fn capture_and_publish<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     bridge: &ViewerBridge,
+    tab_id: u64,
     frame_id: u64,
     viewport_rev: u64,
 ) -> Result<(), HostError> {
@@ -95,7 +110,8 @@ async fn capture_and_publish<A: EngineAdapter + 'static>(
         .capture_redacted(frame_id, width, height)
         .await?;
     let _ = bridge
-        .publish_frame(
+        .publish_frame_for_tab(
+            tab_id,
             frame_id,
             viewport_rev,
             capture.width,
@@ -103,6 +119,29 @@ async fn capture_and_publish<A: EngineAdapter + 'static>(
             &capture.rgba,
         )
         .await?;
+    Ok(())
+}
+
+async fn publish_visible_panes<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    bridge: &ViewerBridge,
+    window_id: u64,
+    fallback_tab_id: u64,
+) -> Result<(), HostError> {
+    let mut pane_ids = Vec::new();
+    if let Some(tree) = state.ui_split_tree_for_window(window_id) {
+        collect_split_tab_ids(&tree, &mut pane_ids);
+    }
+    if pane_ids.is_empty() {
+        pane_ids.push(fallback_tab_id);
+    }
+    for tid in pane_ids {
+        if let Ok(tab) = state.get_tab(tid).await
+            && tab.root_frame_id != 0
+        {
+            capture_and_publish(state, bridge, tid, tab.root_frame_id, tab.viewport_rev).await?;
+        }
+    }
     Ok(())
 }
 
@@ -116,7 +155,7 @@ async fn handle_sideband_connection<A: EngineAdapter + 'static>(
         return;
     }
     let candidates = collect_surface_candidates(&state).await;
-    let Ok((server, binding)) =
+    let Ok((server, mut binding)) =
         SidebandServer::authenticate_viewer_matching(stream, &candidates, expected_uid).await
     else {
         return;
@@ -125,14 +164,9 @@ async fn handle_sideband_connection<A: EngineAdapter + 'static>(
     let Ok(initial_tab) = state.get_tab(binding.tab_id).await else {
         return;
     };
-    if capture_and_publish(
-        &state,
-        &bridge,
-        initial_tab.root_frame_id,
-        initial_tab.viewport_rev,
-    )
-    .await
-    .is_err()
+    if publish_visible_panes(&state, &bridge, initial_tab.window_id, initial_tab.tab_id)
+        .await
+        .is_err()
     {
         return;
     }
@@ -154,6 +188,16 @@ async fn handle_sideband_connection<A: EngineAdapter + 'static>(
         if matches!(event, ViewerInputEvent::AckFrame { .. }) {
             continue;
         }
+        if let ViewerInputEvent::FocusPane { tab_id } = event {
+            if let Ok(target) = state.get_tab(tab_id).await {
+                let _ = state.set_active_tab_for_window(target.window_id, target.tab_id);
+                binding.tab_id = target.tab_id;
+                binding.bound_control_gen = target.arbiter.control_generation();
+                let _ =
+                    publish_visible_panes(&state, &bridge, target.window_id, target.tab_id).await;
+            }
+            continue;
+        }
         let Ok(tab) = state.get_tab(binding.tab_id).await else {
             return;
         };
@@ -170,13 +214,8 @@ async fn handle_sideband_connection<A: EngineAdapter + 'static>(
             let Ok(post_tab) = state.get_tab(binding.tab_id).await else {
                 return;
             };
-            let _ = capture_and_publish(
-                &state,
-                &bridge,
-                post_tab.root_frame_id,
-                post_tab.viewport_rev,
-            )
-            .await;
+            let _ =
+                publish_visible_panes(&state, &bridge, post_tab.window_id, post_tab.tab_id).await;
         }
     }
 }

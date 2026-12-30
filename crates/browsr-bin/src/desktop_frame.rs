@@ -9,7 +9,9 @@ use crate::desktop_settings::resolve_tab_title;
 
 pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputEvent> {
     match event {
-        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => None,
+        ViewerInputEvent::AckFrame { .. }
+        | ViewerInputEvent::PageResize { .. }
+        | ViewerInputEvent::FocusPane { .. } => None,
         ViewerInputEvent::PointerMove { x, y } => Some(WireInputEvent::PointerMove { x, y }),
         ViewerInputEvent::PointerDown { x, y, button } => {
             Some(WireInputEvent::PointerDown { x, y, button })
@@ -79,10 +81,11 @@ impl PageImage {
     }
 
     /// Return the message header for this image. Each image needs a higher `seq`.
-    pub(crate) fn meta(&mut self, seq: u64) -> SidebandFrameMeta {
+    pub(crate) fn meta(&mut self, seq: u64, tab_id: u64) -> SidebandFrameMeta {
         SidebandFrameMeta {
             frame_id: seq,
             viewport_revision: seq,
+            tab_id,
             width: self.width,
             height: self.height,
             damage: DamageRect {

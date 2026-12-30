@@ -357,6 +357,7 @@ async fn sideband_auth_memfd_frame_and_ack_round_trip() -> Result<(), PresentErr
     let expected_rgba = rgba.clone();
     let meta = SidebandFrameMeta {
         frame_id: 11,
+        tab_id: 0,
         viewport_revision: 3,
         width: 4,
         height: 2,
@@ -450,6 +451,7 @@ async fn sideband_coalesced_frames_uid_mismatch_and_write_seal() -> Result<(), P
     let rgba2: Vec<u8> = (0..2 * 2 * 4).map(|i| (i * 5 + 1) as u8).collect();
     let meta1 = SidebandFrameMeta {
         frame_id: 1,
+        tab_id: 0,
         viewport_revision: 1,
         width: 2,
         height: 2,
@@ -459,6 +461,7 @@ async fn sideband_coalesced_frames_uid_mismatch_and_write_seal() -> Result<(), P
     };
     let meta2 = SidebandFrameMeta {
         frame_id: 2,
+        tab_id: 0,
         viewport_revision: 1,
         width: 2,
         height: 2,
@@ -675,6 +678,7 @@ fn adaptive_pool_and_remote_pipeline_smoke() -> Result<(), PresentError> {
 
     let meta = SidebandFrameMeta {
         frame_id: 1,
+        tab_id: 0,
         viewport_revision: 1,
         width: 4,
         height: 4,
@@ -827,6 +831,7 @@ fn rtcr_webrtc_stream_sdp_srtp_and_datachannel_roundtrip() -> Result<(), Present
     // SRTP encrypted RedactedFramePacket roundtrip.
     let meta = SidebandFrameMeta {
         frame_id: 1,
+        tab_id: 0,
         viewport_revision: 1,
         width: 2,
         height: 2,

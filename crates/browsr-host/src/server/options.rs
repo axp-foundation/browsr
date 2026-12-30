@@ -143,6 +143,8 @@ pub struct ChromeFrameRenderRequest<'a> {
     /// Optional active webpage RGBA8 buffer (`(width, height, rgba)`) to blit into the
     /// real content pane rectangle (`None` for `--target chrome` or internal `browsr://*` pages).
     pub web_pane: Option<(u32, u32, &'a [u8])>,
+    /// All rendered webpage surfaces indexed by `tab_id` for multi-pane split captures.
+    pub web_panes: &'a [browsr_compositor::WebPaneSurface],
 }
 
 /// Host-side chrome frame renderer allowing `browsr-bin` (when built with `desktop`)

@@ -86,6 +86,7 @@ pub(crate) fn apply_user_event(
 ) -> UserEventOutcome {
     match event {
         ShellUserEvent::Frame {
+            tab_id: _,
             width,
             height,
             damage,

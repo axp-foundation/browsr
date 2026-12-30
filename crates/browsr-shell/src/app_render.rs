@@ -12,7 +12,7 @@ use crate::gpu::sdf::emit_gpu_scene_and_hit_map;
 use crate::interaction::{FrameHitMap, FrameHitTarget, UiInteractionState};
 use crate::model::ShellState;
 use crate::shell::layout::ShellLayout;
-use crate::shell::paint::render_browser_frame_with_hit_map;
+use crate::shell::paint::render_browser_frame_with_panes_and_hit_map;
 use crate::shell::vector::{clamp_scale_factor, scale_rect, scale_u32};
 use crate::tokens::{resolve_theme_mode, tokens_for_theme};
 
@@ -43,6 +43,7 @@ pub(crate) struct FrameCompositeIo<'a> {
     pub(crate) layout_revision: u64,
     pub(crate) system_dark: bool,
     pub(crate) latest_web_frame: Option<(u32, u32, &'a [u8])>,
+    pub(crate) web_panes: &'a [(u64, u32, u32, &'a [u8])],
     pub(crate) last_layout: &'a mut Option<ShellLayout>,
     pub(crate) gpu: Option<&'a mut WindowGpuSurface>,
     pub(crate) web_pane_only: bool,
@@ -72,13 +73,13 @@ pub(crate) fn composite_and_upload_frame(
 
     let saved_theme = io.state.theme_mode;
     io.state.theme_mode = effective_theme;
-    let (layout, rgba) = render_browser_frame_with_hit_map(
+    let (layout, rgba) = render_browser_frame_with_panes_and_hit_map(
         io.state,
         io.interaction,
         phys_w,
         phys_h,
         scale,
-        io.latest_web_frame,
+        (io.latest_web_frame, io.web_panes),
         Some(&mut internal_hit_map),
     )?;
     io.state.theme_mode = saved_theme;
@@ -251,6 +252,7 @@ fn render_window_frame_headless_fallback(
         layout_revision: ctx.layout_revision,
         system_dark,
         latest_web_frame: web_slice,
+        web_panes: &[],
         last_layout: &mut ctx.last_layout,
         gpu: None,
         web_pane_only,

@@ -530,6 +530,7 @@ mod tests {
 
         let meta = SidebandFrameMeta {
             frame_id: 9,
+            tab_id: 0,
             viewport_revision: 2,
             width: 2,
             height: 1,

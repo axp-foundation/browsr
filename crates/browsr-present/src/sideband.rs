@@ -728,6 +728,7 @@ mod tests {
         let rgba = [0xAAu8, 0xBB, 0xCC, 0xFF, 0x11, 0x22, 0x33, 0xFF];
         let meta = SidebandFrameMeta {
             frame_id: 7,
+            tab_id: 0,
             viewport_revision: 3,
             width: 2,
             height: 1,
@@ -916,6 +917,7 @@ mod tests {
         ];
         let meta = SidebandFrameMeta {
             frame_id: 7,
+            tab_id: 0,
             viewport_revision: 3,
             width: 2,
             height: 2,

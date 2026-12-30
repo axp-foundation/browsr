@@ -338,9 +338,15 @@ impl ShellApp {
             return DirtyFlags::OVERLAY.union(DirtyFlags::A11Y);
         }
         if let ShellHitTarget::ContentPane {
-            local_x, local_y, ..
+            tab_id,
+            local_x,
+            local_y,
         } = hit
         {
+            if Some(tab_id) != self.state.active_tab().map(|t| t.tab_id) {
+                self.pending_inputs
+                    .push(ViewerInputEvent::FocusPane { tab_id });
+            }
             if is_left
                 && self
                     .state
@@ -706,6 +712,14 @@ impl ShellApp {
                         ctx.bump_layout_revision();
                         ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
                     } else {
+                        if let Some(layout) = ctx.last_layout.as_ref()
+                            && let ShellHitTarget::ContentPane { tab_id, .. } =
+                                hit_test_shell(layout, cx, cy)
+                            && Some(tab_id) != self.state.active_tab().map(|t| t.tab_id)
+                        {
+                            self.pending_inputs
+                                .push(ViewerInputEvent::FocusPane { tab_id });
+                        }
                         let (dx, dy) = scroll_delta_to_pixels(delta, ctx.transform.scale);
                         self.pending_inputs.push(ViewerInputEvent::Wheel { dx, dy });
                         self.flush_inputs_to_sideband();

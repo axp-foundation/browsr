@@ -331,6 +331,7 @@ pub(crate) fn negotiate_loopback_stream(
     for idx in 0..total_frames {
         let meta = SidebandFrameMeta {
             frame_id: frame_id.saturating_add(u64::from(idx)),
+            tab_id: 0,
             viewport_revision: viewport_rev,
             width,
             height,

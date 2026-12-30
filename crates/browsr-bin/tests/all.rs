@@ -268,6 +268,7 @@ async fn viewer_receives_vello_cpu_memfd_frame_and_dumps_p6_ppm() -> TestResult 
             let meta = SidebandFrameMeta {
                 frame_id: 7,
                 viewport_revision: 3,
+                tab_id: 0,
                 width: frame.width,
                 height: frame.height,
                 damage: DamageRect {
@@ -364,6 +365,7 @@ async fn viewer_replays_input_events_after_frame_ack() -> TestResult {
             let meta = SidebandFrameMeta {
                 frame_id: 9,
                 viewport_revision: 1,
+                tab_id: 0,
                 width: 4,
                 height: 4,
                 damage: DamageRect {
@@ -717,6 +719,7 @@ async fn verify_sideband_memfd_transfer(surface_token: &str) -> TestResult {
     let meta = SidebandFrameMeta {
         frame_id: 1,
         viewport_revision: 0,
+        tab_id: 0,
         width: 2,
         height: 2,
         damage: DamageRect {
@@ -5094,6 +5097,7 @@ fn attach_cli_validates_session_and_attaches_to_live_sideband() -> TestResult {
             let meta = SidebandFrameMeta {
                 frame_id: 7,
                 viewport_revision: 1,
+                tab_id: 0,
                 width: 2,
                 height: 2,
                 damage: DamageRect {

@@ -165,10 +165,11 @@ fn decode_chunked_body(mut input: &str) -> String {
 }
 
 pub(super) async fn open_session(socket_path: &Path) -> TestResult<(String, String)> {
-    let caps: Vec<String> = BROWSER_CAPABILITIES
+    let mut caps: Vec<String> = BROWSER_CAPABILITIES
         .iter()
         .map(|cap| format!("tool:{cap}"))
         .collect();
+    caps.push("artifact.read(*)".to_owned());
     let open = unix_rpc(
         socket_path,
         "session.open",
@@ -271,6 +272,67 @@ pub(super) async fn read_resource(
         return Err(format!("state.read {uri} failed: {resp}").into());
     }
     Ok(resp["result"].clone())
+}
+
+pub(super) async fn fetch_artifact_bytes(
+    socket_path: &Path,
+    sid: &str,
+    token: &str,
+    artifact_id: &str,
+) -> TestResult<Vec<u8>> {
+    let req = format!(
+        "GET /artifacts/{artifact_id} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nX-AXP-Session-Id: {sid}\r\nConnection: close\r\n\r\n"
+    );
+    let mut stream = UnixStream::connect(socket_path).await?;
+    stream.write_all(req.as_bytes()).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("missing http header separator in artifact response")?;
+    let headers = String::from_utf8_lossy(&raw[..sep]);
+    let status_line = headers.lines().next().unwrap_or("");
+    let body = &raw[sep + 4..];
+    let is_chunked = headers.lines().any(|l| {
+        l.to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+    });
+    let decoded = if is_chunked {
+        let mut out = Vec::new();
+        let mut cursor = body;
+        while let Some(pos) = cursor.windows(2).position(|w| w == b"\r\n") {
+            let size_str = String::from_utf8_lossy(&cursor[..pos]);
+            let size_hex = size_str.split(';').next().unwrap_or("").trim();
+            let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+                break;
+            };
+            if size == 0 {
+                break;
+            }
+            let data = &cursor[pos + 2..];
+            if data.len() < size {
+                break;
+            }
+            out.extend_from_slice(&data[..size]);
+            cursor = data[size..].strip_prefix(b"\r\n").unwrap_or(&data[size..]);
+        }
+        out
+    } else {
+        body.to_vec()
+    };
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if status != 200 {
+        let preview = String::from_utf8_lossy(&decoded[..decoded.len().min(200)]);
+        return Err(
+            format!("GET /artifacts/{artifact_id} returned {status_line}: {preview}").into(),
+        );
+    }
+    Ok(decoded)
 }
 
 pub(super) async fn spawn_html_server(

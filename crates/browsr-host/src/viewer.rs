@@ -35,10 +35,24 @@ pub async fn publish_live_frame(
     height: u32,
     rgba: &[u8],
 ) -> Result<u64, HostError> {
+    publish_live_frame_for_tab(server, 0, frame_id, viewport_revision, width, height, rgba).await
+}
+
+/// Seal `rgba` in a Linux `memfd` tagged with `tab_id` and transmit it to the attached viewer.
+pub async fn publish_live_frame_for_tab(
+    server: &SidebandServer,
+    tab_id: u64,
+    frame_id: u64,
+    viewport_revision: u64,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<u64, HostError> {
     let byte_len = u64::try_from(rgba.len())
         .map_err(|_| HostError::InvalidParams("frame byte length overflows u64".to_string()))?;
     let meta = SidebandFrameMeta {
         frame_id,
+        tab_id,
         viewport_revision,
         width,
         height,
@@ -179,6 +193,29 @@ impl ViewerBridge {
         .await
     }
 
+    /// Publish a redacted RGBA8 frame tagged with its owning `tab_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_frame_for_tab(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        viewport_revision: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<u64, HostError> {
+        publish_live_frame_for_tab(
+            &self.server,
+            tab_id,
+            frame_id,
+            viewport_revision,
+            width,
+            height,
+            rgba,
+        )
+        .await
+    }
+
     /// Perform human takeover, capture the live frame without reloading, and
     /// publish the sealed `memfd` snapshot to the attached viewer.
     pub async fn attach_and_takeover<E: EngineAdapter>(
@@ -287,7 +324,9 @@ pub fn translate_viewer_input(
         ViewerInputEvent::Paste { text, is_last } => {
             Ok(Some(WireInputEvent::Paste { text, is_last }))
         }
-        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => Ok(None),
+        ViewerInputEvent::AckFrame { .. }
+        | ViewerInputEvent::PageResize { .. }
+        | ViewerInputEvent::FocusPane { .. } => Ok(None),
     }
 }
 

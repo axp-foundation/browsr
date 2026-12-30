@@ -23,8 +23,6 @@ use crate::server::provider::schemas::{invalid_params, map_host_err, optional_st
 use crate::server::state::BrowserServerState;
 use crate::server::ui_state::HostUiState;
 
-const DEFAULT_WINDOW_ID: u64 = 1;
-
 fn surface_matches(node: &ControlNode, surface_filter: Option<&str>) -> bool {
     match surface_filter {
         None => true,
@@ -102,7 +100,7 @@ async fn sync_host_side_effects<A: EngineAdapter + 'static>(
     _opts: &ExecOptions,
 ) -> Result<(), AxpError> {
     if matches!(command, UiCommand::ControlTakeoverHuman)
-        && let Some(tab_id) = state.active_tab_id(DEFAULT_WINDOW_ID)
+        && let Some(tab_id) = state.active_tab_id(state.ui_window_id())
     {
         let next_gen = state
             .mutate_tab(tab_id, |tab| {
@@ -129,10 +127,11 @@ async fn execute_app_dispatcher_ui<A: EngineAdapter + 'static>(
         dry_run: opts.dry_run,
         correlation_id: 0,
     };
+    let window_id = state.ui_window_id();
     let cmd = match command {
         UiCommand::UiZoomIn | UiCommand::UiZoomOut | UiCommand::UiZoomReset => {
             let tab_id = state
-                .active_tab_id(DEFAULT_WINDOW_ID)
+                .active_tab_id(window_id)
                 .ok_or_else(|| invalid_params("no active tab for zoom"))?;
             match command {
                 UiCommand::UiZoomIn => BrowserCommand::SetTabZoom {
@@ -157,9 +156,7 @@ async fn execute_app_dispatcher_ui<A: EngineAdapter + 'static>(
                 value: Value::Bool(!cur_dark),
             }
         }
-        UiCommand::UiSplitPaneToggle => BrowserCommand::ToggleSplitPane {
-            window_id: DEFAULT_WINDOW_ID,
-        },
+        UiCommand::UiSplitPaneToggle => BrowserCommand::ToggleSplitPane { window_id },
         _ => return Ok(None),
     };
     let receipt = HostAppDispatcher::new(Arc::clone(state))
@@ -196,7 +193,7 @@ async fn execute_command_service_ui<A: EngineAdapter + 'static>(
                 .map_err(map_host_err)?;
             let res = state
                 .commands()
-                .create_tab(actor, DEFAULT_WINDOW_ID, None, &home_url, opts)
+                .create_tab(actor, state.ui_window_id(), None, &home_url, opts)
                 .await
                 .map_err(map_host_err)?;
             encode(serde_json::to_value(res))
@@ -204,7 +201,7 @@ async fn execute_command_service_ui<A: EngineAdapter + 'static>(
         UiCommand::TabsActivate { tab_id } => {
             let res = state
                 .commands()
-                .activate_tab(actor, DEFAULT_WINDOW_ID, *tab_id, opts)
+                .activate_tab(actor, state.ui_window_id(), *tab_id, opts)
                 .await
                 .map_err(map_host_err)?;
             encode(serde_json::to_value(res))
@@ -238,7 +235,7 @@ async fn execute_command_service_ui<A: EngineAdapter + 'static>(
             encode(serde_json::to_value(res))
         }
         UiCommand::UiBookmarkToggle => {
-            let Some(active_id) = state.active_tab_id(DEFAULT_WINDOW_ID) else {
+            let Some(active_id) = state.active_tab_id(state.ui_window_id()) else {
                 return Ok(Some(json!({
                     "command": command.canonical_name(),
                     "applied": false,
@@ -283,7 +280,7 @@ async fn execute_nav_command_service_ui<A: EngineAdapter + 'static>(
     opts: &ExecOptions,
 ) -> Result<Option<Value>, AxpError> {
     let active_id = state
-        .active_tab_id(DEFAULT_WINDOW_ID)
+        .active_tab_id(state.ui_window_id())
         .ok_or_else(|| invalid_params("no active tab for navigation"))?;
     let val = match command {
         UiCommand::NavBack => {
@@ -350,7 +347,7 @@ pub(crate) async fn handle_chrome_controls_list<A: EngineAdapter + 'static>(
     validate_surface_filter(surface_filter)?;
     let role_filter = optional_str(params, "role")?;
     let live_tabs = state.list_snapshots();
-    let active = state.active_tab_view(state.active_tab_id(DEFAULT_WINDOW_ID));
+    let active = state.active_tab_view(state.active_tab_id(state.ui_window_id()));
     let (revision, view_epoch, controls) = state
         .with_ui_state(|ui| {
             let registry = ui.controls_with_tabs(&live_tabs, active);
@@ -394,7 +391,7 @@ pub(crate) async fn handle_chrome_control_invoke<A: EngineAdapter + 'static>(
     let value = optional_str(params, "value")?;
     let dry_run = optional_bool(params, "dry_run")?.unwrap_or(false);
     let live_tabs = state.list_snapshots();
-    let active_tab_id = state.active_tab_id(DEFAULT_WINDOW_ID);
+    let active_tab_id = state.active_tab_id(state.ui_window_id());
     let active = state.active_tab_view(active_tab_id);
     let command = state
         .with_ui_state(|ui| -> Result<UiCommand, AxpError> {

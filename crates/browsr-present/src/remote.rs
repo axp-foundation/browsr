@@ -274,6 +274,7 @@ mod tests {
     fn sample_meta(frame_id: u64, width: u32, height: u32) -> SidebandFrameMeta {
         SidebandFrameMeta {
             frame_id,
+            tab_id: 0,
             viewport_revision: 1,
             width,
             height,

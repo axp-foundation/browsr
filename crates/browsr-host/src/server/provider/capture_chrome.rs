@@ -42,6 +42,107 @@ fn enrich_layout_input_tabs<A: EngineAdapter + 'static>(
     }
 }
 
+struct PaneCaptureGeom {
+    chrome_scale: f32,
+    win_w: u32,
+    win_h: u32,
+    content_rect: (u32, u32, u32, u32),
+    page_size: (u32, u32),
+    canvas_bg: [u8; 4],
+}
+
+async fn capture_scene_web_panes<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    fallback_tab: &TabRecord,
+    panes: &[(u64, browsr_ui::PixelRect)],
+    geom: &PaneCaptureGeom,
+) -> Result<(Vec<WebPaneSurface>, usize, DamageRect), AxpError> {
+    let mut surfaces = Vec::with_capacity(panes.len());
+    let mut redacted = 0usize;
+    let mut primary_rect = DamageRect {
+        x: 0,
+        y: 0,
+        width: geom.win_w.max(1),
+        height: geom.win_h.max(1),
+    };
+    for &(pane_tab_id, pane_rect) in panes {
+        let (px, py, pw_target, ph_target) =
+            scale_content_rect(pane_rect, geom.chrome_scale, geom.win_w, geom.win_h);
+        let pane_tab = match state.get_tab(pane_tab_id).await {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if pane_tab.root_frame_id == 0 || is_internal_browsr_url(&pane_tab.url) {
+            continue;
+        }
+        let (cap_w, cap_h) = fit_capture_dims_to_pane(pw_target, ph_target, geom.page_size);
+        let (pw, ph, rgba, pane_redacted) =
+            capture_masked_tab_rgba(state, &pane_tab, cap_w, cap_h).await?;
+        let padded = pad_web_pane_to_rect(pw, ph, rgba, pw_target, ph_target, geom.canvas_bg);
+        if pane_tab_id == fallback_tab.tab_id || surfaces.is_empty() {
+            let x_off = pw_target.saturating_sub(pw) / 2;
+            primary_rect = DamageRect {
+                x: px.saturating_add(x_off),
+                y: py,
+                width: pw.min(pw_target),
+                height: ph.min(ph_target),
+            };
+        }
+        redacted += pane_redacted;
+        surfaces.push(WebPaneSurface {
+            tab_id: pane_tab_id,
+            width: pw_target,
+            height: ph_target,
+            rgba: padded,
+        });
+    }
+    Ok((surfaces, redacted, primary_rect))
+}
+
+async fn capture_panes_for_scene<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    tab: &TabRecord,
+    panes: &[(u64, browsr_ui::PixelRect)],
+    geom: &PaneCaptureGeom,
+    enabled: bool,
+) -> Result<(Vec<WebPaneSurface>, usize, DamageRect), AxpError> {
+    let (content_x, content_y, pane_w, pane_h) = geom.content_rect;
+    if !enabled {
+        return Ok((
+            Vec::new(),
+            0,
+            DamageRect {
+                x: content_x,
+                y: content_y,
+                width: pane_w,
+                height: pane_h,
+            },
+        ));
+    }
+    if !panes.is_empty() {
+        return capture_scene_web_panes(state, tab, panes, geom).await;
+    }
+    let (cap_w, cap_h) = fit_capture_dims_to_pane(pane_w, pane_h, geom.page_size);
+    let (pw, ph, rgba, pane_redacted) = capture_masked_tab_rgba(state, tab, cap_w, cap_h).await?;
+    let x_off = pane_w.saturating_sub(pw) / 2;
+    let padded = pad_web_pane_to_rect(pw, ph, rgba, pane_w, pane_h, geom.canvas_bg);
+    Ok((
+        vec![WebPaneSurface {
+            tab_id: tab.tab_id,
+            width: pane_w,
+            height: pane_h,
+            rgba: padded,
+        }],
+        pane_redacted,
+        DamageRect {
+            x: content_x.saturating_add(x_off),
+            y: content_y,
+            width: pw.min(pane_w),
+            height: ph.min(pane_h),
+        },
+    ))
+}
+
 /// Capture either the chrome-only surface (`include_web_pane = false`) or the full
 /// composited browser window (`include_web_pane = true`).
 #[allow(clippy::too_many_arguments)]
@@ -108,28 +209,22 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
         LIGHT_CANVAS_BG
     };
 
-    let (active_pane, mut redacted, web_pane_rect) = if include_web_pane && !skip_web_pane_capture {
-        let (cap_w, cap_h) = fit_capture_dims_to_pane(pane_w, pane_h, page_size);
-        let (pw, ph, rgba, pane_redacted) =
-            capture_masked_tab_rgba(state, tab, cap_w, cap_h).await?;
-        let x_off = pane_w.saturating_sub(pw) / 2;
-        let padded = pad_web_pane_to_rect(pw, ph, rgba, pane_w, pane_h, canvas_bg);
-        let placement = DamageRect {
-            x: content_x.saturating_add(x_off),
-            y: content_y,
-            width: pw.min(pane_w),
-            height: ph.min(pane_h),
-        };
-        (Some((pane_w, pane_h, padded)), pane_redacted, placement)
-    } else {
-        let placement = DamageRect {
-            x: content_x,
-            y: content_y,
-            width: pane_w,
-            height: pane_h,
-        };
-        (None, 0, placement)
+    let geom = PaneCaptureGeom {
+        chrome_scale,
+        win_w,
+        win_h,
+        content_rect: (content_x, content_y, pane_w, pane_h),
+        page_size,
+        canvas_bg,
     };
+    let (web_panes, mut redacted, web_pane_rect) = capture_panes_for_scene(
+        state,
+        tab,
+        &layout.panes,
+        &geom,
+        include_web_pane && !skip_web_pane_capture,
+    )
+    .await?;
     barrier.frame_ready(tab.viewport_rev).map_err(exec_failed)?;
 
     let mut rgba = render_chrome_pixels(
@@ -142,7 +237,7 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
         include_web_pane,
         expected_bytes,
         &layout_input,
-        active_pane,
+        &web_panes,
     )?;
 
     // Security invariant: always pass the FULL composited frame through
@@ -237,12 +332,14 @@ fn render_chrome_pixels<A: EngineAdapter + 'static>(
     include_web_pane: bool,
     expected_bytes: u64,
     layout_input: &browsr_ui::LayoutInput,
-    active_pane: Option<(u32, u32, Vec<u8>)>,
+    web_panes: &[WebPaneSurface],
 ) -> Result<Vec<u8>, AxpError> {
     if let Some(renderer) = state.chrome_frame_renderer() {
-        let web_pane_ref = active_pane
-            .as_ref()
-            .map(|(pw, ph, buf)| (*pw, *ph, buf.as_slice()));
+        let web_pane_ref = web_panes
+            .iter()
+            .find(|p| p.tab_id == tab.tab_id)
+            .or_else(|| web_panes.first())
+            .map(|p| (p.width, p.height, p.rgba.as_slice()));
         let rendered = renderer
             .render_chrome_frame(&ChromeFrameRenderRequest {
                 width: win_w,
@@ -251,6 +348,7 @@ fn render_chrome_pixels<A: EngineAdapter + 'static>(
                 include_web_pane,
                 layout_input,
                 web_pane: web_pane_ref,
+                web_panes,
             })
             .map_err(map_host_err)?;
         if rendered.len() as u64 != expected_bytes {
@@ -264,22 +362,12 @@ fn render_chrome_pixels<A: EngineAdapter + 'static>(
         return Ok(rendered);
     }
 
-    let web_panes = active_pane
-        .map(|(pw, ph, buf)| {
-            vec![WebPaneSurface {
-                tab_id: tab.tab_id,
-                width: pw,
-                height: ph,
-                rgba: buf,
-            }]
-        })
-        .unwrap_or_default();
     Ok(composite_frame_scaled(
         &CompositorFrameInput {
             width: win_w,
             height: win_h,
             layout_input,
-            web_panes: &web_panes,
+            web_panes,
             overlays: &[],
             frame_rev: tab.viewport_rev,
         },

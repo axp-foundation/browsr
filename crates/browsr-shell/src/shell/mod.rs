@@ -35,7 +35,7 @@ pub use icons::UiIcon;
 pub use layout::{PixelRect, ShellHitTarget, ShellLayout, compute_shell_layout, hit_test_shell};
 pub use paint::{
     render_browser_chrome_only_scaled, render_browser_frame, render_browser_frame_scaled,
-    render_browser_frame_with_interaction,
+    render_browser_frame_with_interaction, render_browser_frame_with_panes_scaled,
 };
 pub use permissions::{
     MAX_PENDING_PERMISSIONS_PER_TAB, PERMISSION_ALLOW_GUARD_MS, PendingPermissionPrompt,

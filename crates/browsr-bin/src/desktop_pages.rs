@@ -378,24 +378,29 @@ impl<A: EngineAdapter + 'static> Window<A> {
     }
 
     async fn has_page(&self, tab_id: u64) -> bool {
-        self.state
-            .get_tab(tab_id)
-            .await
-            .is_ok_and(|tab| tab.has_page())
+        self.state.get_tab(tab_id).await.is_ok_and(|t| t.has_page())
     }
 
     fn is_active(&self, tab_id: u64) -> bool {
-        self.state.active_tab_id(DESKTOP_WINDOW_ID) == Some(tab_id)
+        if self.state.active_tab_id(DESKTOP_WINDOW_ID) == Some(tab_id) {
+            return true;
+        }
+        let split = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID);
+        split.is_some_and(|t| {
+            t.layout_pixel_rects(browsr_ui::PixelRect::ZERO)
+                .iter()
+                .any(|(id, _)| *id == tab_id)
+        })
     }
 
     /// Send an image of the page to the window. Return an error when the window is gone.
     async fn show(&self, tab_id: u64) -> Result<(), String> {
-        if !self.is_active(tab_id) {
-            return Ok(());
-        }
         let Ok(tab) = self.state.get_tab(tab_id).await else {
             return Ok(());
         };
+        if !self.is_active(tab_id) {
+            return Ok(());
+        }
         let size = *self.image.lock().unwrap_or_else(PoisonError::into_inner);
         let image = if tab.has_page() {
             let devtools = self.devtools_open.load(Ordering::Relaxed);
@@ -413,7 +418,7 @@ impl<A: EngineAdapter + 'static> Window<A> {
             return Ok(());
         }
         writer.1 += 1;
-        let meta = image.meta(writer.1);
+        let meta = image.meta(writer.1, tab_id);
         writer.0.send_frame(&meta, &image.rgba).await
     }
 

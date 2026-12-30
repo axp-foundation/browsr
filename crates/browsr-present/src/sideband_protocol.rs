@@ -24,6 +24,9 @@ pub struct SidebandHello {
 pub struct SidebandFrameMeta {
     /// Monotonic frame sequence identifier.
     pub frame_id: u64,
+    /// Owning tab identifier (`0` = default/active tab for single-pane callers).
+    #[serde(default)]
+    pub tab_id: u64,
     /// Viewport geometry revision rendered by this frame.
     pub viewport_revision: u64,
     /// Frame width in physical pixels.
@@ -170,6 +173,11 @@ pub enum ViewerInputEvent {
         window_width: u32,
         /// Height of the whole window in CSS pixels.
         window_height: u32,
+    },
+    /// Focus a visible split pane by its owning tab identifier.
+    FocusPane {
+        /// Identifier of the tab whose pane should receive focus and input.
+        tab_id: u64,
     },
     /// Acknowledgement that the viewer consumed `frame_id`.
     AckFrame {

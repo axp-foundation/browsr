@@ -125,6 +125,7 @@ pub use model::{
     FindBarState, GlanceModal, HomeSearchState, OmniboxState, PaneRect, ProfileContainer,
     ProfileMeta, ShellState, SidebarMode, SplitAxis, SplitNode, TabItem, ThemeMode, Workspace,
 };
+pub use model_sync::ui_split_to_shell;
 pub use omnibox::{
     DEFAULT_SEARCH_ENGINES, OmniMode, OmniSuggestion, OmniSuggestionKind, SearchEngine,
     build_omni_suggestions, classify_omnibox_input,
@@ -152,7 +153,7 @@ pub use shell::{
     ShellHitTarget, ShellLayout, StoredPermissionRow, TextRenderAudit, UiIcon,
     apply_horizontal_fade_mask, compute_shell_layout, hit_test_shell, monotonic_now_ms,
     render_browser_chrome_only_scaled, render_browser_frame, render_browser_frame_scaled,
-    render_browser_frame_with_interaction,
+    render_browser_frame_with_interaction, render_browser_frame_with_panes_scaled,
 };
 pub use sideband_bridge::{ShellUserEvent, SidebandBridgeHandle, SidebandEndpoint};
 pub use svg_wgpu::{

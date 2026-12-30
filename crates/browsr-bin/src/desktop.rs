@@ -511,6 +511,11 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
             load_sleeping_tab(self.state, &mut self.scheduler, tab_id).await;
             self.pages.show(tab_id);
         }
+        if let Some(tree) = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID) {
+            for (id, _) in tree.layout_pixel_rects(browsr_ui::PixelRect::ZERO) {
+                self.pages.show(id);
+            }
+        }
     }
 
     /// Follow opened and closed tabs. The active page needs no second image.
@@ -526,6 +531,12 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
     }
 
     fn handle_input(&mut self, event: ViewerInputEvent) {
+        if let ViewerInputEvent::FocusPane { tab_id } = event {
+            let _ = self
+                .state
+                .set_active_tab_for_window(DESKTOP_WINDOW_ID, tab_id);
+            return;
+        }
         if let ViewerInputEvent::PageResize {
             width,
             height,

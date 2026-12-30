@@ -693,7 +693,7 @@ impl ShellState {
             } else if let Ok(host_tree) =
                 serde_json::from_value::<browsr_ui::SplitNode>(raw_tree.clone())
             {
-                ws.split_layout = Some(ui_split_to_shell(host_tree));
+                ws.split_layout = Some(ui_split_to_shell(&host_tree));
             }
         }
     }
@@ -754,9 +754,11 @@ impl ShellState {
     }
 }
 
-fn ui_split_to_shell(node: browsr_ui::SplitNode) -> SplitNode {
+/// Convert a canonical [`browsr_ui::SplitNode`] into a shell [`SplitNode`].
+#[must_use]
+pub fn ui_split_to_shell(node: &browsr_ui::SplitNode) -> SplitNode {
     match node {
-        browsr_ui::SplitNode::Leaf { tab_id } => SplitNode::Leaf { tab_id },
+        browsr_ui::SplitNode::Leaf { tab_id } => SplitNode::Leaf { tab_id: *tab_id },
         browsr_ui::SplitNode::Split {
             axis,
             ratio_milli,
@@ -767,9 +769,9 @@ fn ui_split_to_shell(node: browsr_ui::SplitNode) -> SplitNode {
                 browsr_ui::SplitAxis::Horizontal => SplitAxis::Horizontal,
                 browsr_ui::SplitAxis::Vertical => SplitAxis::Vertical,
             },
-            ratio: (f32::from(ratio_milli) / 1000.0).clamp(0.1, 0.9),
-            first: Box::new(ui_split_to_shell(*first)),
-            second: Box::new(ui_split_to_shell(*second)),
+            ratio: browsr_ui::SplitNode::ratio_f32(*ratio_milli),
+            first: Box::new(ui_split_to_shell(first)),
+            second: Box::new(ui_split_to_shell(second)),
         },
     }
 }

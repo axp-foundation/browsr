@@ -5,7 +5,8 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::helpers::{
-    ServeDaemon, TestResult, open_session, read_resource, run_cap_job, spawn_html_server,
+    ServeDaemon, TestResult, fetch_artifact_bytes, open_session, read_resource, run_cap_job,
+    spawn_html_server,
 };
 
 const ALL_INSPECT_STAGES: &[&str] = &[
@@ -718,5 +719,172 @@ async fn acceptance_unix_serve_session_parity() -> TestResult {
 
     let _ = shutdown_tx.send(());
     let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acceptance_split_view_renders_distinct_red_and_blue_panes_in_window_capture() -> TestResult
+{
+    let red_html =
+        r#"<!doctype html><html><body style="margin:0;background:#ff0000">red</body></html>"#;
+    let blue_html =
+        r#"<!doctype html><html><body style="margin:0;background:#0000ff">blue</body></html>"#;
+    let (red_url, red_stop, red_task) = spawn_html_server(red_html, "/red").await?;
+    let (blue_url, blue_stop, blue_task) = spawn_html_server(blue_html, "/blue").await?;
+    let daemon = ServeDaemon::start("split-px", None).await?;
+    let (sid, token) = open_session(&daemon.socket_path).await?;
+    let sock = &daemon.socket_path;
+
+    let tab_a = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.open",
+        json!({ "url": red_url }),
+    )
+    .await?["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_a")?;
+    let tab_b = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.open",
+        json!({ "url": blue_url }),
+    )
+    .await?["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_b")?;
+
+    let split_id = find_split_control_id(sock, &sid, &token).await?;
+    let toggled = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.ui.chrome_control_invoke",
+        json!({ "control_id": split_id }),
+    )
+    .await?;
+    assert_eq!(
+        toggled["status"], "exited",
+        "split toggle failed: {toggled}"
+    );
+
+    let ui = read_resource(sock, &sid, &token, "state://browser/ui").await?;
+    let panes = ui["value"]["layout"]["panes"]
+        .as_array()
+        .ok_or("missing layout.panes")?;
+    assert_eq!(panes.len(), 2, "expected 2 panes: {ui}");
+
+    let cap = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.capture",
+        json!({ "tab_id": tab_b, "target": "window" }),
+    )
+    .await?;
+    assert_eq!(cap["status"], "exited", "window capture failed: {cap}");
+    let art_id = cap["result"]["artifact"]["artifact_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing artifact_id in {cap}"))?;
+    let png_bytes = fetch_artifact_bytes(sock, &sid, &token, art_id).await?;
+    let img = image::load_from_memory(&png_bytes)
+        .map_err(|e| {
+            let head: Vec<u8> = png_bytes.iter().copied().take(16).collect();
+            format!(
+                "PNG decode failed ({e}); len={}, head={head:?}",
+                png_bytes.len()
+            )
+        })?
+        .to_rgba8();
+
+    assert_red_and_blue_panes(&img, panes, tab_a, tab_b)?;
+    assert_close_collapses_split(sock, &sid, &token, tab_a, tab_b).await?;
+
+    let _ = red_stop.send(());
+    let _ = blue_stop.send(());
+    let _ = red_task.await;
+    let _ = blue_task.await;
+    Ok(())
+}
+
+fn assert_red_and_blue_panes(
+    img: &image::RgbaImage,
+    panes: &[Value],
+    tab_a: u64,
+    tab_b: u64,
+) -> TestResult {
+    let sample = |tab_id: u64| -> TestResult<[u8; 4]> {
+        let entry = panes
+            .iter()
+            .find(|p| p[0].as_u64() == Some(tab_id))
+            .ok_or_else(|| format!("missing pane for tab {tab_id} in {panes:?}"))?;
+        let r = &entry[1];
+        let cx = r["x"].as_u64().ok_or("x")? + r["width"].as_u64().ok_or("w")? / 2;
+        let cy = r["y"].as_u64().ok_or("y")? + r["height"].as_u64().ok_or("h")? / 2;
+        let px = img.get_pixel(u32::try_from(cx)?, u32::try_from(cy)?).0;
+        Ok(px)
+    };
+    let px_a = sample(tab_a)?;
+    let px_b = sample(tab_b)?;
+    assert!(
+        px_a[0] > 200 && px_a[1] < 40 && px_a[2] < 40,
+        "expected RED in tab_a pane, got {px_a:?}"
+    );
+    assert!(
+        px_b[2] > 200 && px_b[0] < 40 && px_b[1] < 40,
+        "expected BLUE in tab_b pane, got {px_b:?}"
+    );
+    Ok(())
+}
+
+async fn assert_close_collapses_split(
+    sock: &std::path::Path,
+    sid: &str,
+    token: &str,
+    tab_a: u64,
+    tab_b: u64,
+) -> TestResult {
+    let zoomed = run_cap_job(
+        sock,
+        sid,
+        token,
+        "browser.ui.shortcut_invoke",
+        json!({ "shortcut": "ctrl++" }),
+    )
+    .await?;
+    assert_eq!(zoomed["status"], "exited", "zoom tab_b failed: {zoomed}");
+    let _ = run_cap_job(
+        sock,
+        sid,
+        token,
+        "browser.tabs",
+        json!({ "action": "switch", "tab_id": tab_a }),
+    )
+    .await?;
+    let ui_a = read_resource(sock, sid, token, "state://browser/ui").await?;
+    assert_eq!(
+        ui_a["value"]["state"]["zoom_milli"], 1000,
+        "tab_a must remain at 1000 zoom: {ui_a}"
+    );
+    let closed = run_cap_job(
+        sock,
+        sid,
+        token,
+        "browser.close",
+        json!({ "tab_id": tab_a }),
+    )
+    .await?;
+    assert_eq!(closed["status"], "exited", "close tab_a failed: {closed}");
+    let ui_after = read_resource(sock, sid, token, "state://browser/ui").await?;
+    assert!(
+        ui_after["value"]["split_tree"].is_null(),
+        "closing split tab must collapse split_tree: {ui_after}"
+    );
+    assert_eq!(
+        ui_after["value"]["active_tab_id"], tab_b,
+        "tab_b must remain active after closing tab_a: {ui_after}"
+    );
     Ok(())
 }

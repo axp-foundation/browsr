@@ -7,9 +7,9 @@ use std::sync::Arc;
 use browsr_host::{ChromeFrameRenderRequest, ChromeFrameRenderer, HostError};
 use browsr_proto::ThemePreference;
 use browsr_shell::{
-    ProfileContainer, ProfileMeta, ShellState, SplitAxis, SplitNode, TextInputState, ThemeMode,
-    UiInteractionState, Workspace, derive_initials, derive_tint_rgb,
-    render_browser_chrome_only_scaled, render_browser_frame_scaled, strip_url_credentials,
+    ProfileContainer, ProfileMeta, ShellState, TextInputState, ThemeMode, UiInteractionState,
+    Workspace, derive_initials, derive_tint_rgb, render_browser_chrome_only_scaled,
+    render_browser_frame_with_panes_scaled, strip_url_credentials, ui_split_to_shell,
 };
 
 const DEFAULT_PROFILE_ACCENT_RGB: [u8; 3] = [0x1C, 0x7C, 0x74];
@@ -32,13 +32,19 @@ impl ChromeFrameRenderer for ShellChromeFrameRenderer {
         let state = build_shell_state(req.layout_input);
         let interaction = UiInteractionState::settled_for(&state);
         let (_layout, rgba) = if req.include_web_pane {
-            render_browser_frame_scaled(
+            let panes: Vec<(u64, u32, u32, &[u8])> = req
+                .web_panes
+                .iter()
+                .map(|p| (p.tab_id, p.width, p.height, p.rgba.as_slice()))
+                .collect();
+            render_browser_frame_with_panes_scaled(
                 &state,
                 &interaction,
                 req.width,
                 req.height,
                 req.scale,
                 req.web_pane,
+                &panes,
             )
         } else {
             render_browser_chrome_only_scaled(
@@ -55,52 +61,42 @@ impl ChromeFrameRenderer for ShellChromeFrameRenderer {
 }
 
 fn build_shell_state(input: &browsr_ui::LayoutInput) -> ShellState {
-    let profile_id = if input.active_profile_name.trim().is_empty() {
+    let profile_id = input.active_profile_name.trim();
+    let profile_id = if profile_id.is_empty() {
         "default"
     } else {
-        input.active_profile_name.as_str()
+        profile_id
     };
-    let active_tab = input
-        .tabs
-        .iter()
-        .find(|t| t.active)
-        .or_else(|| input.tabs.first());
+    let active_tab = input.tabs.iter().find(|t| t.active).or(input.tabs.first());
     let initial_url = active_tab.map(|t| strip_url_credentials(&t.url));
     let mut state = ShellState::new(profile_id, initial_url.as_deref());
     state.sidebar_mode = input.sidebar_mode;
-    state.theme_mode = if input.theme_dark {
-        ThemeMode::Dark
+    let (mode, pref) = if input.theme_dark {
+        (ThemeMode::Dark, ThemePreference::Dark)
     } else {
-        ThemeMode::Light
+        (ThemeMode::Light, ThemePreference::Light)
     };
-    state.settings.theme = if input.theme_dark {
-        ThemePreference::Dark
-    } else {
-        ThemePreference::Light
-    };
+    (state.theme_mode, state.settings.theme) = (mode, pref);
     state.settings.show_home_button = input.show_home_button;
-    state.devtools.open = input.devtools_open;
-    state.devtools.active_tab = input.devtools_active_tab;
+    (state.devtools.open, state.devtools.active_tab) =
+        (input.devtools_open, input.devtools_active_tab);
     state.profile_switcher.open = input.profile_switcher_open;
     state.profile_switcher.scroll_offset = input.profile_scroll_offset;
     sync_profile_rows(&mut state, &input.profile_rows);
-
     let tab_tuples: Vec<(u64, String, String)> = input
         .tabs
         .iter()
         .map(|tab| {
-            let clean_url = strip_url_credentials(&tab.url);
-            let clean_title = strip_url_credentials(tab.title.trim());
-            let title = if clean_title.is_empty() {
-                clean_url.clone()
-            } else {
-                clean_title
-            };
-            (tab.tab_id, title, clean_url)
+            let url = strip_url_credentials(&tab.url);
+            let title = strip_url_credentials(tab.title.trim());
+            (
+                tab.tab_id,
+                if title.is_empty() { url.clone() } else { title },
+                url,
+            )
         })
         .collect();
-    let active_tab_id = active_tab.map(|tab| tab.tab_id);
-    state.apply_host_tab_sync(&tab_tuples, active_tab_id);
+    state.apply_host_tab_sync(&tab_tuples, active_tab.map(|tab| tab.tab_id));
 
     if let Some(ws) = state.active_workspace_mut() {
         for tab in &mut ws.tabs {
@@ -110,67 +106,51 @@ fn build_shell_state(input: &browsr_ui::LayoutInput) -> ShellState {
                 tab.can_go_forward = src.active && input.can_go_forward;
             }
         }
-        ws.split_layout = input.split_tree.as_ref().map(ui_split_to_shell_split);
+        ws.split_layout = input.split_tree.as_ref().map(ui_split_to_shell);
     }
 
-    let omnibox_text = strip_url_credentials(&input.omnibox_text);
-    if !omnibox_text.is_empty()
-        && !omnibox_text.eq_ignore_ascii_case("about:blank")
-        && !omnibox_text.eq_ignore_ascii_case("browsr://home")
+    let omnibox = strip_url_credentials(&input.omnibox_text);
+    if !omnibox.is_empty()
+        && !matches!(
+            omnibox.to_ascii_lowercase().as_str(),
+            "about:blank" | "browsr://home"
+        )
     {
-        state.omnibox.text = omnibox_text.clone();
-        state.omnibox.input = TextInputState::with_text(omnibox_text);
+        state.omnibox.text = omnibox.clone();
+        state.omnibox.input = TextInputState::with_text(omnibox);
     }
     state.omnibox.focused = input.omnibox_focused;
     state
 }
 
 fn sync_profile_rows(state: &mut ShellState, rows: &[browsr_ui::ProfileRowInput]) {
-    let tint_rgb = derive_tint_rgb(DEFAULT_PROFILE_ACCENT_RGB);
+    let tint = derive_tint_rgb(DEFAULT_PROFILE_ACCENT_RGB);
     for row in rows {
+        let initials = derive_initials(&row.name);
         if let Some(existing) = state.profiles.iter_mut().find(|p| p.meta.id == row.id) {
-            existing.meta.display_name = row.name.clone();
-            existing.meta.initials = derive_initials(&row.name);
-        } else {
-            state.profiles.push(ProfileContainer {
-                meta: ProfileMeta::preset(
-                    &row.id,
-                    &row.name,
-                    &derive_initials(&row.name),
-                    DEFAULT_PROFILE_ACCENT_RGB,
-                    tint_rgb,
-                    false,
-                ),
-                workspaces: vec![Workspace {
-                    id: "main".to_owned(),
-                    name: "Main".to_owned(),
-                    tabs: Vec::new(),
-                    active_tab_id: None,
-                    split_layout: None,
-                }],
-                active_workspace_id: "main".to_owned(),
-            });
+            (existing.meta.display_name, existing.meta.initials) = (row.name.clone(), initials);
+            continue;
         }
-    }
-}
-
-fn ui_split_to_shell_split(node: &browsr_ui::SplitNode) -> SplitNode {
-    match node {
-        browsr_ui::SplitNode::Leaf { tab_id } => SplitNode::Leaf { tab_id: *tab_id },
-        browsr_ui::SplitNode::Split {
-            axis,
-            ratio_milli,
-            first,
-            second,
-        } => SplitNode::Split {
-            axis: match axis {
-                browsr_ui::SplitAxis::Horizontal => SplitAxis::Horizontal,
-                browsr_ui::SplitAxis::Vertical => SplitAxis::Vertical,
-            },
-            ratio: browsr_ui::SplitNode::ratio_f32(*ratio_milli),
-            first: Box::new(ui_split_to_shell_split(first)),
-            second: Box::new(ui_split_to_shell_split(second)),
-        },
+        let ws = Workspace {
+            id: "main".into(),
+            name: "Main".into(),
+            tabs: Vec::new(),
+            active_tab_id: None,
+            split_layout: None,
+        };
+        let meta = ProfileMeta::preset(
+            &row.id,
+            &row.name,
+            &initials,
+            DEFAULT_PROFILE_ACCENT_RGB,
+            tint,
+            false,
+        );
+        state.profiles.push(ProfileContainer {
+            meta,
+            workspaces: vec![ws],
+            active_workspace_id: "main".into(),
+        });
     }
 }
 
@@ -232,6 +212,7 @@ mod tests {
                         include_web_pane,
                         layout_input: &cred_input,
                         web_pane: None,
+                        web_panes: &[],
                     })
                     .expect("render cred frame");
                 let clean_rgba = renderer
@@ -242,6 +223,7 @@ mod tests {
                         include_web_pane,
                         layout_input: &clean_input,
                         web_pane: None,
+                        web_panes: &[],
                     })
                     .expect("render clean frame");
                 assert_eq!(
@@ -304,6 +286,7 @@ mod tests {
                 include_web_pane: true,
                 layout_input: &input,
                 web_pane: None,
+                web_panes: &[],
             })
             .expect("window render");
         let chrome_rgba = renderer
@@ -314,6 +297,7 @@ mod tests {
                 include_web_pane: false,
                 layout_input: &input,
                 web_pane: None,
+                web_panes: &[],
             })
             .expect("chrome render");
         assert_ne!(window_rgba, chrome_rgba);
@@ -326,6 +310,7 @@ mod tests {
                 include_web_pane: false,
                 layout_input: &input,
                 web_pane: None,
+                web_panes: &[],
             })
             .expect("hidpi render");
         assert_eq!(hidpi_rgba.len(), 1280 * 800 * 4);
