@@ -587,3 +587,274 @@ async fn split_dry_run_rejects_single_tab_window() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+struct RecordingViewportAdapter {
+    inner: InProcessTestAdapter,
+    calls: std::sync::Mutex<Vec<(u64, u32, u32)>>,
+    fail_next: std::sync::atomic::AtomicBool,
+}
+
+impl RecordingViewportAdapter {
+    fn new() -> Self {
+        Self {
+            inner: InProcessTestAdapter::new(),
+            calls: std::sync::Mutex::new(Vec::new()),
+            fail_next: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn take_calls(&self) -> Vec<(u64, u32, u32)> {
+        self.calls
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
+}
+
+impl browsr_host::EngineAdapter for RecordingViewportAdapter {
+    async fn open_url(
+        &self,
+        tab_id: u64,
+        url: &str,
+    ) -> Result<browsr_host::NavigatedState, browsr_host::HostError> {
+        self.inner.open_url(tab_id, url).await
+    }
+    async fn navigate(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        url: &str,
+    ) -> Result<browsr_host::NavigatedState, browsr_host::HostError> {
+        self.inner.navigate(tab_id, frame_id, url).await
+    }
+    async fn watermark(
+        &self,
+        frame_id: u64,
+    ) -> Result<browsr_host::WatermarkState, browsr_host::HostError> {
+        self.inner.watermark(frame_id).await
+    }
+    async fn wait_settled(
+        &self,
+        frame_id: u64,
+        quiet_window_ms: u64,
+        max_wait_ms: u64,
+    ) -> Result<browsr_host::SettledState, browsr_host::HostError> {
+        self.inner
+            .wait_settled(frame_id, quiet_window_ms, max_wait_ms)
+            .await
+    }
+    async fn observe(
+        &self,
+        frame_id: u64,
+        since_cursor: Option<u64>,
+        max_nodes: u32,
+    ) -> Result<browsr_ipc::WireObservation, browsr_host::HostError> {
+        self.inner.observe(frame_id, since_cursor, max_nodes).await
+    }
+    async fn find(
+        &self,
+        frame_id: u64,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<browsr_ipc::WireNodeRef>, browsr_host::HostError> {
+        self.inner.find(frame_id, query, limit).await
+    }
+    async fn act(
+        &self,
+        req: browsr_host::ActRequest,
+    ) -> Result<browsr_host::ActionResult, browsr_host::HostError> {
+        self.inner.act(req).await
+    }
+    async fn push_control_generation(&self, g: u64) -> Result<u64, browsr_host::HostError> {
+        self.inner.push_control_generation(g).await
+    }
+    async fn set_page_size(&self, w: u32, h: u32) -> Result<(), browsr_host::HostError> {
+        self.inner.set_page_size(w, h).await
+    }
+    async fn set_frame_viewport(
+        &self,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(), browsr_host::HostError> {
+        if self
+            .fail_next
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(browsr_host::HostError::Ipc(
+                "injected set_frame_viewport failure".to_owned(),
+            ));
+        }
+        if let Ok(mut g) = self.calls.lock() {
+            g.push((frame_id, width, height));
+        }
+        Ok(())
+    }
+    async fn capture(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<browsr_host::CaptureResult, browsr_host::HostError> {
+        self.inner.capture(frame_id, max_width, max_height).await
+    }
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<browsr_host::CaptureResult, browsr_host::HostError> {
+        self.inner
+            .capture_redacted(frame_id, max_width, max_height)
+            .await
+    }
+    async fn send_input(
+        &self,
+        frame_id: u64,
+        event: browsr_ipc::WireInputEvent,
+    ) -> Result<browsr_host::InputResult, browsr_host::HostError> {
+        self.inner.send_input(frame_id, event).await
+    }
+    async fn query_devtools(
+        &self,
+        frame_id: u64,
+    ) -> Result<browsr_proto::DevToolsSnapshot, browsr_host::HostError> {
+        self.inner.query_devtools(frame_id).await
+    }
+    async fn close(&self, tab_id: u64) -> Result<(), browsr_host::HostError> {
+        self.inner.close(tab_id).await
+    }
+}
+
+fn make_recording_dispatcher(
+    label: &str,
+) -> Result<
+    (
+        HostAppDispatcher<RecordingViewportAdapter>,
+        std::path::PathBuf,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let dir = std::env::temp_dir().join(format!(
+        "browsr-app-dispatch-rec-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let store = Arc::new(browsr_host::BrowserStore::open(dir.join("session.redb"))?);
+    let mut opts = BrowserServerOptions::insecure_for_tests();
+    opts.durable_store = Some(store);
+    opts.state_dir = Some(dir.clone());
+    let adapter = Arc::new(RecordingViewportAdapter::new());
+    let state = Arc::new(BrowserServerState::with_options(adapter, opts)?);
+    Ok((HostAppDispatcher::new(state), dir))
+}
+
+#[tokio::test]
+async fn split_viewport_lifecycle_propagates_errors_and_capture_is_read_only() -> TestResult {
+    let (disp, dir) = make_recording_dispatcher("split-vp-lifecycle")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+    let t1 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://one.example/", &opts)
+        .await?
+        .tab_id;
+    let t2 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://two.example/", &opts)
+        .await?
+        .tab_id;
+    let (page_w, page_h) = state.commands().page_area()?;
+    let f1 = state.get_tab(t1).await?.root_frame_id;
+    let f2 = state.get_tab(t2).await?.root_frame_id;
+    state.adapter().take_calls();
+
+    // Toggle split ON -> narrow proportional logical viewports.
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let on_calls = state.adapter().take_calls();
+    assert_eq!(on_calls.len(), 2);
+    assert!(on_calls.contains(&(f1, page_w - page_w / 2, page_h)));
+    assert!(on_calls.contains(&(f2, page_w / 2, page_h)));
+
+    // SetSplitRatio(700) -> 70/30 proportional logical viewports.
+    disp.execute(
+        BrowserCommand::SetSplitRatio {
+            window_id: 1,
+            ratio_milli: 700,
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    let ratio_calls = state.adapter().take_calls();
+    let w_a = ratio_calls
+        .iter()
+        .find(|c| c.0 == f2)
+        .map(|c| c.1)
+        .ok_or("missing f2 ratio call")?;
+    let w_b = ratio_calls
+        .iter()
+        .find(|c| c.0 == f1)
+        .map(|c| c.1)
+        .ok_or("missing f1 ratio call")?;
+    assert!(w_a > w_b);
+
+    // resize_page_area while split is active re-applies proportional viewports.
+    state.commands().resize_page_area(1000, 600).await?;
+    let resize_calls = state.adapter().take_calls();
+    assert!(resize_calls.contains(&(f2, 700, 600)));
+    assert!(resize_calls.contains(&(f1, 300, 600)));
+
+    // Repeated window capture makes ZERO set_frame_viewport calls.
+    if let Ok(grants) = state.subsystems().agent_grants().lock() {
+        grants.grant_session(
+            state.active_session_id(),
+            browsr_proto::AgentGrantScope {
+                allowed_profiles: ["default".to_owned()].into(),
+                allowed_workspaces: ["*".to_owned()].into(),
+                origin_patterns: vec!["*".to_owned()],
+                capabilities: [browsr_proto::BROWSER_CAPTURE.to_owned()].into(),
+                modalities: [browsr_proto::ModalityKind::Image].into(),
+                max_actions: None,
+                transfer_root: None,
+            },
+        );
+    }
+    for _ in 0..2 {
+        let _ = browsr_host::dispatch_browser_capability(
+            &state,
+            browsr_proto::BROWSER_CAPTURE,
+            &json!({ "tab_id": t2, "target": "window" }),
+        )
+        .await?;
+    }
+    assert!(
+        state.adapter().take_calls().is_empty(),
+        "window capture must never call set_frame_viewport"
+    );
+
+    // Error propagation: adapter failure surfaces out of sync_window_pane_viewports and ToggleSplitPane.
+    state
+        .adapter()
+        .fail_next
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(state.sync_window_pane_viewports(1).await.is_err());
+
+    // Toggle split OFF -> restores full logical (1000, 600) without window resize.
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let off_calls = state.adapter().take_calls();
+    assert!(off_calls.contains(&(f1, 1000, 600)));
+    assert!(off_calls.contains(&(f2, 1000, 600)));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

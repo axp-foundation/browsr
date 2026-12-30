@@ -971,3 +971,102 @@ async fn acceptance_mixed_internal_and_external_split_captures_external_pane() -
     let _ = blue_task.await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acceptance_repeated_split_window_capture_is_read_only() -> TestResult {
+    let html = r#"<!doctype html><html><body style="margin:0;background:#112233">
+<pre id="out">resizes=0</pre>
+<script>
+let n = 0;
+window.addEventListener('resize', () => {
+  n += 1;
+  document.getElementById('out').textContent = 'resizes=' + n;
+});
+</script></body></html>"#;
+    let (url, stop, task) = spawn_html_server(html, "/ro-cap").await?;
+    let daemon = ServeDaemon::start("split-ro", None).await?;
+    let (sid, token) = open_session(&daemon.socket_path).await?;
+    let sock = &daemon.socket_path;
+
+    let tab_a = run_cap_job(sock, &sid, &token, "browser.open", json!({ "url": url }))
+        .await?["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_a")?;
+    let _tab_b = run_cap_job(sock, &sid, &token, "browser.open", json!({ "url": url }))
+        .await?["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_b")?;
+
+    let split_id = find_split_control_id(sock, &sid, &token).await?;
+    let _ = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.ui.chrome_control_invoke",
+        json!({ "control_id": split_id }),
+    )
+    .await?;
+
+    let obs_before = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.observe",
+        json!({ "tab_id": tab_a, "max_nodes": 32 }),
+    )
+    .await?;
+    let seq_before = obs_before["result"]["mutation_seq"].as_u64();
+    let label_before = obs_before["result"]["nodes"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|n| n["label"].as_str())
+                .find(|s| s.starts_with("resizes="))
+        })
+        .ok_or_else(|| format!("missing initial resizes= readout in {obs_before}"))?
+        .to_owned();
+
+    for _ in 0..3 {
+        let cap = run_cap_job(
+            sock,
+            &sid,
+            &token,
+            "browser.capture",
+            json!({ "tab_id": tab_a, "target": "window" }),
+        )
+        .await?;
+        assert_eq!(cap["status"], "exited", "window capture failed: {cap}");
+    }
+
+    let obs_after = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.observe",
+        json!({ "tab_id": tab_a, "max_nodes": 32 }),
+    )
+    .await?;
+    assert_eq!(
+        obs_after["result"]["mutation_seq"].as_u64(),
+        seq_before,
+        "repeated window capture must not mutate mutation_seq"
+    );
+    let label_after = obs_after["result"]["nodes"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|n| n["label"].as_str())
+                .find(|s| s.starts_with("resizes="))
+        })
+        .ok_or_else(|| format!("missing resizes= readout in {obs_after}"))?;
+    assert_eq!(
+        label_after, label_before,
+        "repeated window capture must fire zero additional JS resize events"
+    );
+
+    let _ = stop.send(());
+    let _ = task.await;
+    Ok(())
+}

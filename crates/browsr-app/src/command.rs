@@ -246,6 +246,13 @@ pub enum BrowserCommand {
         /// Target window identifier.
         window_id: u64,
     },
+    /// Update the root split-pane divider ratio on `window_id`.
+    SetSplitRatio {
+        /// Target window identifier.
+        window_id: u64,
+        /// Divider ratio in milli-units (`100..=900`).
+        ratio_milli: u16,
+    },
     /// Execute a bookmark mutation.
     BookmarkMutate(BookmarkCommand),
     /// Execute a download mutation.
@@ -297,6 +304,7 @@ impl BrowserCommand {
             Self::HistoryNav { .. } => "nav.history",
             Self::SwitchWorkspace { .. } => "workspaces.switch",
             Self::ToggleSplitPane { .. } => "ui.toggle_split_pane",
+            Self::SetSplitRatio { .. } => "ui.set_split_ratio",
             Self::BookmarkMutate(_) => "bookmarks.mutate",
             Self::DownloadMutate(_) => "downloads.mutate",
             Self::HistoryClear { .. } => "history.clear",

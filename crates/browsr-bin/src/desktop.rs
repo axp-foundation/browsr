@@ -482,9 +482,7 @@ struct WindowSession<'a, A: EngineAdapter + 'static> {
     control_state: DesktopControlState,
     profile_id: &'a str,
     apply_update_on_restart: bool,
-    /// Tab whose page the window shows.
     shown_tab: Option<u64>,
-    /// Questions about a form, by tab. Each waits until its tab is in front.
     form_questions: HashMap<u64, HostEvent>,
 }
 
@@ -529,8 +527,15 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
     async fn show_first_page(&mut self) {
         self.shown_tab = self.active_tab();
         self.sync_tabs().await;
-        if let Some(tab_id) = self.active_tab() {
-            load_sleeping_tab(self.state, &mut self.scheduler, tab_id).await;
+        if let Some(id) = self.active_tab() {
+            load_sleeping_tab(self.state, &mut self.scheduler, id).await;
+        }
+        let res = self
+            .state
+            .sync_window_pane_viewports(DESKTOP_WINDOW_ID)
+            .await;
+        if let Err(e) = res {
+            eprintln!("browsr desktop: sync_window_pane_viewports: {e}");
         }
         self.show_visible_tabs();
     }

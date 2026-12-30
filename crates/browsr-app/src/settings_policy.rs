@@ -70,7 +70,8 @@ pub fn is_allowed_desktop_control_command(command: &ShellControlCommand) -> bool
         | C::ExtensionSetEnabled { .. }
         | C::SetZoom { .. }
         | C::ResetZoom { .. }
-        | C::ToggleSplitPane { .. } => true,
+        | C::ToggleSplitPane { .. }
+        | C::SetSplitRatio { .. } => true,
         C::GrantAgent { .. } | C::FillCredential { .. } | C::KillRendererSlot { .. } => false,
     }
 }

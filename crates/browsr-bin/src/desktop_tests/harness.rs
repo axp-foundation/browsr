@@ -127,6 +127,21 @@ impl browsr_host::EngineAdapter for CountingAdapter {
     async fn set_page_size(&self, width: u32, height: u32) -> Result<(), browsr_host::HostError> {
         self.inner.set_page_size(width, height).await
     }
+    async fn set_frame_viewport(
+        &self,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(), browsr_host::HostError> {
+        self.inner.set_frame_viewport(frame_id, width, height).await
+    }
+    async fn set_page_zoom(
+        &self,
+        frame_id: u64,
+        zoom_milli: u32,
+    ) -> Result<(), browsr_host::HostError> {
+        self.inner.set_page_zoom(frame_id, zoom_milli).await
+    }
     async fn capture(
         &self,
         frame_id: u64,

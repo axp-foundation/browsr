@@ -238,6 +238,7 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
                 .set_page_zoom(tab.root_frame_id, next)
                 .await
                 .map_err(|e| Self::map_host_error(UI_URI, tab_id, e))?;
+            self.state.touch_tab(tab_id);
         }
         let is_active = self.state.active_tab_id(tab.window_id) == Some(tab_id);
         let zoom_map = self
@@ -390,6 +391,7 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
                 self.exec_library_or_perm(&cmd, &ctx, &actor, &opts)
             }
             BrowserCommand::ToggleSplitPane { .. }
+            | BrowserCommand::SetSplitRatio { .. }
             | BrowserCommand::AgentControl { .. }
             | BrowserCommand::SetDevToolsOpen { .. } => self.exec_agent_or_ui(&cmd, &ctx).await,
             BrowserCommand::HistoryNav { .. }

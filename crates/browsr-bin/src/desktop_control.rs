@@ -86,7 +86,10 @@ pub(crate) async fn handle_desktop_control<A: EngineAdapter + 'static>(
         });
         return;
     }
-    if matches!(command, ShellControlCommand::ToggleSplitPane { .. }) {
+    if matches!(
+        command,
+        ShellControlCommand::ToggleSplitPane { .. } | ShellControlCommand::SetSplitRatio { .. }
+    ) {
         let tx = ctx.downloads.event_tx.clone();
         apply_control_command(ctx.state, ctx.control_state, Some(&tx), command).await;
         if let Some(tree) = ctx.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID) {
@@ -558,76 +561,72 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
     event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
     command: ShellControlCommand,
 ) {
-    match command {
-        ShellControlCommand::TakeOver { tab_id } => {
-            apply_agent_action(state, tab_id, "takeover").await
-        }
-        ShellControlCommand::ResumeAgent { tab_id } => {
-            apply_agent_action(state, tab_id, "resume").await
-        }
-        ShellControlCommand::AgentControl { action } => {
-            match state.active_tab_id(DESKTOP_WINDOW_ID) {
-                Some(id) => apply_agent_action(state, id, &action).await,
-                None => eprintln!("browsr desktop: AgentControl({action}) with no active tab"),
-            }
-        }
-        ShellControlCommand::SettingsUpdate { key, value } => {
-            apply_settings_update(state, control_state, event_tx, &key, &value).await;
-        }
+    let app_cmd = match command {
         ShellControlCommand::SetZoom {
             tab_id,
             delta_milli,
-        } => {
-            run_app_cmd(
-                state,
-                event_tx,
-                BrowserCommand::SetTabZoom {
-                    tab_id,
-                    delta_milli,
-                },
-            )
-            .await;
-        }
-        ShellControlCommand::ResetZoom { tab_id } => {
-            run_app_cmd(state, event_tx, BrowserCommand::ResetTabZoom { tab_id }).await;
-        }
+        } => Some(BrowserCommand::SetTabZoom {
+            tab_id,
+            delta_milli,
+        }),
+        ShellControlCommand::ResetZoom { tab_id } => Some(BrowserCommand::ResetTabZoom { tab_id }),
         ShellControlCommand::ToggleSplitPane { window_id } => {
-            run_app_cmd(
-                state,
-                event_tx,
-                BrowserCommand::ToggleSplitPane { window_id },
-            )
-            .await;
+            Some(BrowserCommand::ToggleSplitPane { window_id })
         }
-        ShellControlCommand::SyncConfigure {
-            enabled,
-            backend,
-            endpoint,
-            token_ref,
-            allow_loopback_http,
-        } => {
-            apply_sync_configure(
-                state,
-                enabled,
-                &backend,
-                endpoint.as_deref(),
-                token_ref.as_deref(),
-                allow_loopback_http,
-            );
-        }
-        ShellControlCommand::SyncTrigger => apply_sync_trigger(state),
+        ShellControlCommand::SetSplitRatio {
+            window_id,
+            ratio_milli,
+        } => Some(BrowserCommand::SetSplitRatio {
+            window_id,
+            ratio_milli,
+        }),
         ShellControlCommand::ExtensionSetEnabled { id, enabled } => {
-            run_app_cmd(
-                state,
-                event_tx,
-                BrowserCommand::ExtensionSetEnabled { id, enabled },
-            )
-            .await;
+            Some(BrowserCommand::ExtensionSetEnabled { id, enabled })
         }
-        other => eprintln!(
-            "browsr desktop: unhandled control command {}",
-            other.kind_name()
-        ),
+        other => {
+            match other {
+                ShellControlCommand::TakeOver { tab_id } => {
+                    apply_agent_action(state, tab_id, "takeover").await
+                }
+                ShellControlCommand::ResumeAgent { tab_id } => {
+                    apply_agent_action(state, tab_id, "resume").await
+                }
+                ShellControlCommand::AgentControl { action } => {
+                    match state.active_tab_id(DESKTOP_WINDOW_ID) {
+                        Some(id) => apply_agent_action(state, id, &action).await,
+                        None => {
+                            eprintln!("browsr desktop: AgentControl({action}) with no active tab")
+                        }
+                    }
+                }
+                ShellControlCommand::SettingsUpdate { key, value } => {
+                    apply_settings_update(state, control_state, event_tx, &key, &value).await
+                }
+                ShellControlCommand::SyncConfigure {
+                    enabled,
+                    backend,
+                    endpoint,
+                    token_ref,
+                    allow_loopback_http,
+                } => apply_sync_configure(
+                    state,
+                    enabled,
+                    &backend,
+                    endpoint.as_deref(),
+                    token_ref.as_deref(),
+                    allow_loopback_http,
+                ),
+                ShellControlCommand::SyncTrigger => apply_sync_trigger(state),
+                rest => eprintln!(
+                    "browsr desktop: unhandled control command {}",
+                    rest.kind_name()
+                ),
+            }
+            None
+        }
+    };
+    if let Some(cmd) = app_cmd {
+        run_app_cmd(state, event_tx, cmd).await;
     }
 }
 

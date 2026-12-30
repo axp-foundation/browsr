@@ -29,6 +29,9 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             return Ok(false);
         }
         self.state.adapter().set_page_size(width, height).await?;
+        for win_id in self.state.active_split_window_ids() {
+            self.state.sync_window_pane_viewports(win_id).await?;
+        }
         for tab in self.state.list_snapshots() {
             self.state.touch_tab(tab.tab_id);
         }

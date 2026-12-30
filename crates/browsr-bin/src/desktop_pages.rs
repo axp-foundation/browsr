@@ -420,11 +420,6 @@ impl<A: EngineAdapter + 'static> Window<A> {
                 self.devtools_open.load(Ordering::Relaxed),
                 self.state.adapter(),
             );
-            if size != base {
-                let _ = adapter
-                    .set_frame_viewport(tab.root_frame_id, size.0, size.1)
-                    .await;
-            }
             capture_page_image(adapter, tab.root_frame_id, &tab.url, size, devtools).await
         } else {
             Some(PageImage::blank(size))

@@ -7,6 +7,7 @@ use std::task::{Context, Poll, Waker};
 use serde_json::{Value, json};
 
 use crate::adapter::EngineAdapter;
+use crate::error::HostError;
 use crate::server::state::BrowserServerState;
 use crate::server::tab_snapshot::TabSnapshot;
 
@@ -235,6 +236,53 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.with_ui_state(|ui| ui.split_tree_for_window(window_id).cloned())
             .ok()
             .flatten()
+    }
+
+    /// Return all window identifiers that currently have an active split tree.
+    #[must_use]
+    pub fn active_split_window_ids(&self) -> Vec<u64> {
+        self.with_ui_state(|ui| ui.split_trees.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Synchronize logical CSS viewports for every live tab in `window_id` to match
+    /// the active split tree (or full logical `page_size` when split is closed).
+    pub async fn sync_window_pane_viewports(&self, window_id: u64) -> Result<(), HostError> {
+        let (page_w, page_h) = self.with_ui_state(|ui| ui.page_size())?;
+        if page_w == 0 || page_h == 0 {
+            return Ok(());
+        }
+        let split_tree = self.ui_split_tree_for_window(window_id);
+        let live_tabs: Vec<(u64, u64)> = self
+            .tabs
+            .lock()
+            .await
+            .values()
+            .filter(|t| t.window_id == window_id && t.has_page())
+            .map(|t| (t.tab_id, t.root_frame_id))
+            .collect();
+        let pane_rects = split_tree.map(|tree| {
+            tree.layout_pixel_rects(browsr_ui::PixelRect {
+                x: 0,
+                y: 0,
+                width: page_w,
+                height: page_h,
+            })
+        });
+        for (tab_id, frame_id) in live_tabs {
+            let (tw, th) = pane_rects
+                .as_ref()
+                .and_then(|rects| {
+                    rects
+                        .iter()
+                        .find(|&&(id, _)| id == tab_id)
+                        .map(|&(_, r)| (r.width.max(1), r.height.max(1)))
+                })
+                .unwrap_or((page_w, page_h));
+            self.adapter().set_frame_viewport(frame_id, tw, th).await?;
+            self.touch_tab(tab_id);
+        }
+        Ok(())
     }
 
     /// Update the canonical split-pane layout tree for `window_id`.

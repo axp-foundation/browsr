@@ -429,6 +429,10 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
         self.state
             .with_ui_state(|ui| ui.set_split_tree_for_window(window_id, next_tree))
             .map_err(|e| AppError::Engine(e.to_string()))?;
+        self.state
+            .sync_window_pane_viewports(window_id)
+            .await
+            .map_err(|e| Self::map_host_error(UI_URI, 0, e))?;
         let rev = self.state.next_rev();
         self.state.notify_state_changed(UI_URI, rev);
         let snapshot_json = self
@@ -436,6 +440,79 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             .build_state_snapshot(UI_URI)
             .await
             .unwrap_or_else(|| json!({ "split_pane_open": split_open }).to_string());
+        let ev = DomainEvent::StateChanged {
+            uri: UI_URI,
+            revision: rev,
+            snapshot_json,
+        };
+        Ok(Self::make_receipt(
+            cmd,
+            ctx,
+            prev,
+            rev,
+            vec![UI_URI],
+            vec![ev],
+        ))
+    }
+
+    async fn exec_set_split_ratio(
+        &self,
+        cmd: &BrowserCommand,
+        ctx: &CommandContext,
+        window_id: u64,
+        ratio_milli: u16,
+    ) -> Result<ExecutionReceipt, AppError> {
+        if window_id == 0 {
+            return Err(AppError::InvalidInput(
+                "non-zero window_id required".to_owned(),
+            ));
+        }
+        let prev = self.check_uri_rev(UI_URI, ctx)?;
+        let Some(browsr_ui::SplitNode::Split {
+            axis,
+            first,
+            second,
+            ..
+        }) = self.state.ui_split_tree_for_window(window_id)
+        else {
+            return Err(AppError::InvalidInput(format!(
+                "no active split pane for window {window_id}"
+            )));
+        };
+        let clamped = ratio_milli.clamp(
+            browsr_ui::SplitNode::MIN_RATIO_MILLI,
+            browsr_ui::SplitNode::MAX_RATIO_MILLI,
+        );
+        if ctx.dry_run {
+            return Ok(Self::make_receipt(
+                cmd,
+                ctx,
+                prev,
+                prev,
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+        let updated = browsr_ui::SplitNode::Split {
+            axis,
+            ratio_milli: clamped,
+            first,
+            second,
+        };
+        self.state
+            .with_ui_state(|ui| ui.set_split_tree_for_window(window_id, Some(updated)))
+            .map_err(|e| AppError::Engine(e.to_string()))?;
+        self.state
+            .sync_window_pane_viewports(window_id)
+            .await
+            .map_err(|e| Self::map_host_error(UI_URI, 0, e))?;
+        let rev = self.state.next_rev();
+        self.state.notify_state_changed(UI_URI, rev);
+        let snapshot_json = self
+            .state
+            .build_state_snapshot(UI_URI)
+            .await
+            .unwrap_or_else(|| json!({ "split_pane_open": true }).to_string());
         let ev = DomainEvent::StateChanged {
             uri: UI_URI,
             revision: rev,
@@ -459,6 +536,13 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
         match cmd {
             BrowserCommand::ToggleSplitPane { window_id } => {
                 self.exec_toggle_split_pane(cmd, ctx, *window_id).await
+            }
+            BrowserCommand::SetSplitRatio {
+                window_id,
+                ratio_milli,
+            } => {
+                self.exec_set_split_ratio(cmd, ctx, *window_id, *ratio_milli)
+                    .await
             }
             BrowserCommand::AgentControl { tab_id, action } => {
                 self.exec_agent_action(cmd, ctx, *tab_id, *action).await

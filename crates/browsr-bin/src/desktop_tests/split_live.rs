@@ -253,3 +253,276 @@ async fn desktop_split_reflows_css_media_queries_independently_per_pane() {
 
     srv.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_split_hidpi_close_restore_and_zoom_preserve_pane_width() {
+    let html_a = r#"<!doctype html><html style="height:100%"><head><style>html,body{margin:0;height:2000px;background:#0044ff}@media(max-width:650px){html,body{background:#00cc44}}</style></head><body><pre id="m">init</pre><script>let r=0;function u(){document.getElementById('m').textContent='w='+innerWidth+';r='+r+';s='+Math.round(scrollY);}addEventListener('resize',()=>{r++;u();});addEventListener('scroll',u);u();</script></body></html>"#;
+    let html_b = r#"<!doctype html><html style="height:100%"><head><style>html,body{margin:0;height:2000px;background:#ff0000}@media(max-width:650px){html,body{background:#ffff00}}</style></head><body><pre id="m">init</pre><script>let r=0;function u(){document.getElementById('m').textContent='w='+innerWidth+';r='+r+';s='+Math.round(scrollY);}addEventListener('resize',()=>{r++;u();});addEventListener('scroll',u);u();</script></body></html>"#;
+    let routes = Arc::new(vec![
+        ("/h-a", 0, html_a.to_owned()),
+        ("/h-b", 0, html_b.to_owned()),
+    ]);
+    let (base, srv) = serve_delayed_routes(routes).await;
+    let mut h = spawn_live_desktop_harness(&format!("{base}/h-a")).await;
+    let _ = h.client.recv_frame().await.expect("initial tab A frame");
+
+    let tab_a = h._state.active_tab_id(DESKTOP_WINDOW_ID).expect("tab A");
+    let tab_b = h
+        ._state
+        .commands()
+        .create_tab(
+            &ActorContext::Human,
+            DESKTOP_WINDOW_ID,
+            None,
+            &format!("{base}/h-b"),
+            &ExecOptions::default(),
+        )
+        .await
+        .expect("create tab B")
+        .tab_id;
+    let _ = h._state.set_active_tab_for_window(DESKTOP_WINDOW_ID, tab_a);
+
+    h._state.set_ui_split_tree_for_window(
+        DESKTOP_WINDOW_ID,
+        Some(SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_milli: 500,
+            first: Box::new(SplitNode::Leaf { tab_id: tab_a }),
+            second: Box::new(SplitNode::Leaf { tab_id: tab_b }),
+        }),
+    );
+
+    // 1. HiDPI scaling: 1200x800 logical 50/50 split -> CSS innerWidth == 600 at every DPR.
+    for (scale, expected_phys_w) in [(1.0_f32, 600_u32), (1.25, 750), (1.5, 900), (2.0, 1200)] {
+        let _ = h
+            .client
+            .send_input(&ViewerInputEvent::PageResize {
+                width: 1200,
+                height: 800,
+                scale,
+                window_width: 1200,
+                window_height: 800,
+            })
+            .await;
+        let ((wa, px_a), (wb, px_b)) =
+            wait_for_both_panes(&mut h.client, tab_a, tab_b, |wa, wb| {
+                (wa as i32 - expected_phys_w as i32).abs() <= 4
+                    && (wb as i32 - expected_phys_w as i32).abs() <= 4
+            })
+            .await;
+        assert!(
+            (wa as i32 - expected_phys_w as i32).abs() <= 4
+                && (wb as i32 - expected_phys_w as i32).abs() <= 4,
+            "scale {scale}: expected phys ~{expected_phys_w}, got ({wa}, {wb})"
+        );
+        assert!(
+            px_a[1] > 150 && px_a[2] < 80,
+            "scale {scale}: expected green @media(max-width:650px) on pane A, got {px_a:?}"
+        );
+        assert!(
+            px_b[0] > 200 && px_b[1] > 200 && px_b[2] < 40,
+            "scale {scale}: expected yellow @media(max-width:650px) on pane B, got {px_b:?}"
+        );
+        let (css_wa, _, _) =
+            wait_for_pane_metrics(&h._state, tab_a, |w, _, _| w == 600, "scale pane A w=600").await;
+        let (css_wb, _, _) =
+            wait_for_pane_metrics(&h._state, tab_b, |w, _, _| w == 600, "scale pane B w=600").await;
+        assert_eq!(css_wa, 600, "scale {scale}: pane A CSS innerWidth");
+        assert_eq!(css_wb, 600, "scale {scale}: pane B CSS innerWidth");
+    }
+
+    // 2. Zoom inside split pane preserves pane width (600 / 1.5 == 400, companion stays 600).
+    let disp = browsr_host::HostAppDispatcher::new(Arc::clone(&h._state));
+    browsr_app::AppDispatcher::execute(
+        &disp,
+        browsr_app::BrowserCommand::SetTabZoom {
+            tab_id: tab_b,
+            delta_milli: 500,
+        },
+        browsr_app::CommandContext::human(),
+    )
+    .await
+    .expect("zoom pane B to 150%");
+    let (z_wa, _, _) =
+        wait_for_pane_metrics(&h._state, tab_a, |w, _, _| w == 600, "zoom pane A w=600").await;
+    let (z_wb, _, _) =
+        wait_for_pane_metrics(&h._state, tab_b, |w, _, _| w == 400, "zoom pane B w=400").await;
+    assert_eq!(z_wa, 600, "pane A must remain 600 when pane B zooms");
+    assert_eq!(z_wb, 400, "pane B at 150% inside 600px pane must be 400");
+    browsr_app::AppDispatcher::execute(
+        &disp,
+        browsr_app::BrowserCommand::ResetTabZoom { tab_id: tab_b },
+        browsr_app::CommandContext::human(),
+    )
+    .await
+    .expect("reset pane B zoom");
+
+    assert_split_ratio_scroll_and_focus(&mut h, tab_a, tab_b).await;
+    srv.abort();
+}
+
+async fn assert_split_ratio_scroll_and_focus(
+    h: &mut super::harness::LiveDesktopHarness,
+    tab_a: u64,
+    tab_b: u64,
+) {
+    // 3. Divider ratio command, JS resize events, independent scroll, and FocusPane.
+    let (_, resizes_a0, _) = read_pane_metrics(&h._state, tab_a).await;
+    let (_, resizes_b0, _) = read_pane_metrics(&h._state, tab_b).await;
+    let disp = browsr_host::HostAppDispatcher::new(Arc::clone(&h._state));
+    browsr_app::AppDispatcher::execute(
+        &disp,
+        browsr_app::BrowserCommand::SetSplitRatio {
+            window_id: DESKTOP_WINDOW_ID,
+            ratio_milli: 700,
+        },
+        browsr_app::CommandContext::human(),
+    )
+    .await
+    .expect("SetSplitRatio(700)");
+    let (r_wa, r_ra, _) = wait_for_pane_metrics(
+        &h._state,
+        tab_a,
+        |w, r, _| w > 800 && r > resizes_a0,
+        "SetSplitRatio(700) pane A",
+    )
+    .await;
+    let (r_wb, r_rb, _) = wait_for_pane_metrics(
+        &h._state,
+        tab_b,
+        |w, r, _| w < 400 && r > resizes_b0,
+        "SetSplitRatio(700) pane B",
+    )
+    .await;
+    assert!(
+        r_wa > 800 && r_wb < 400,
+        "expected ~840/~360 after SetSplitRatio(700), got ({r_wa}, {r_wb})"
+    );
+    assert!(
+        r_ra > resizes_a0 && r_rb > resizes_b0,
+        "both panes must fire JS resize on SetSplitRatio"
+    );
+    let _ = h
+        .client
+        .send_input(&ViewerInputEvent::Wheel { dx: 0.0, dy: 200.0 })
+        .await;
+    let (_, _, scroll_a) =
+        wait_for_pane_metrics(&h._state, tab_a, |_, _, s| s > 0, "pane A scroll > 0").await;
+    let (_, _, scroll_b) = read_pane_metrics(&h._state, tab_b).await;
+    assert!(scroll_a > 0, "pane A must scroll independently");
+    assert_eq!(scroll_b, 0, "pane B scrollY must remain 0");
+    let _ = h
+        .client
+        .send_input(&ViewerInputEvent::FocusPane { tab_id: tab_b })
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if h._state.active_tab_id(DESKTOP_WINDOW_ID) == Some(tab_b) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h._state.active_tab_id(DESKTOP_WINDOW_ID), Some(tab_b));
+
+    // 4. Close split without window resize -> restores full 1200px viewport and desktop blue.
+    browsr_app::AppDispatcher::execute(
+        &disp,
+        browsr_app::BrowserCommand::ToggleSplitPane {
+            window_id: DESKTOP_WINDOW_ID,
+        },
+        browsr_app::CommandContext::human(),
+    )
+    .await
+    .expect("ToggleSplitPane OFF");
+    let (restored_w, _, _) = wait_for_pane_metrics(
+        &h._state,
+        tab_a,
+        |w, _, _| w == 1200,
+        "split close restore w=1200",
+    )
+    .await;
+    assert_eq!(
+        restored_w, 1200,
+        "split close must restore 1200px without window resize"
+    );
+    wait_for_blue_a_frame(&mut h.client, tab_a).await;
+}
+
+async fn wait_for_blue_a_frame(client: &mut super::harness::AckingViewerClient, tab_a: u64) {
+    let mut last_px = None;
+    let mut frames = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(Ok((meta, rgba))) =
+            tokio::time::timeout(Duration::from_millis(250), client.recv_frame()).await
+        else {
+            continue;
+        };
+        if meta.tab_id == tab_a
+            && let Some(px) = sample_center_px(meta.width, meta.height, &rgba)
+        {
+            frames += 1;
+            last_px = Some(px);
+            if px[2] > 200 && px[0] < 40 {
+                return;
+            }
+        }
+    }
+    panic!(
+        "split close must render desktop blue for tab A without window resize (frames={frames}, last_px={last_px:?})"
+    );
+}
+
+async fn wait_for_pane_metrics<A: browsr_host::EngineAdapter + 'static>(
+    state: &Arc<browsr_host::BrowserServerState<A>>,
+    tab_id: u64,
+    pred: impl Fn(u32, u32, u32) -> bool,
+    label: &str,
+) -> (u32, u32, u32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut last = (0, 0, 0);
+    while tokio::time::Instant::now() < deadline {
+        last = read_pane_metrics(state, tab_id).await;
+        if pred(last.0, last.1, last.2) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for pane metrics ({label}) on tab {tab_id}, last={last:?}");
+}
+
+async fn read_pane_metrics<A: browsr_host::EngineAdapter + 'static>(
+    state: &Arc<browsr_host::BrowserServerState<A>>,
+    tab_id: u64,
+) -> (u32, u32, u32) {
+    let tab = state.get_tab(tab_id).await.expect("tab");
+    let obs = state
+        .adapter()
+        .observe(tab.root_frame_id, None, 64)
+        .await
+        .expect("observe");
+    let browsr_ipc::WireObservation::Patch(patch) = obs else {
+        panic!("expected WireObservation::Patch for tab {tab_id}, got {obs:?}");
+    };
+    let text = patch
+        .nodes
+        .iter()
+        .find_map(|n| {
+            let s = n.label.as_str();
+            s.starts_with("w=").then_some(s)
+        })
+        .unwrap_or_else(|| panic!("missing w= metrics node in tab {tab_id}: {:?}", patch.nodes));
+    let mut w = 0u32;
+    let mut r = 0u32;
+    let mut s = 0u32;
+    for part in text.split(';') {
+        if let Some(v) = part.strip_prefix("w=") {
+            w = v.parse().unwrap_or(0);
+        } else if let Some(v) = part.strip_prefix("r=") {
+            r = v.parse().unwrap_or(0);
+        } else if let Some(v) = part.strip_prefix("s=") {
+            s = v.parse().unwrap_or(0);
+        }
+    }
+    (w, r, s)
+}

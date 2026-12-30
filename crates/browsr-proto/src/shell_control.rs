@@ -267,6 +267,13 @@ pub enum ShellControlCommand {
         /// Target window identifier.
         window_id: u64,
     },
+    /// Set the root split-pane divider ratio for a browser window (privileged shell only).
+    SetSplitRatio {
+        /// Target window identifier.
+        window_id: u64,
+        /// Divider ratio in milli-units (`100..=900`).
+        ratio_milli: u16,
+    },
 }
 
 impl ShellControlCommand {
@@ -320,6 +327,7 @@ impl ShellControlCommand {
             Self::SetZoom { .. } => "SetZoom",
             Self::ResetZoom { .. } => "ResetZoom",
             Self::ToggleSplitPane { .. } => "ToggleSplitPane",
+            Self::SetSplitRatio { .. } => "SetSplitRatio",
         }
     }
 }
@@ -632,6 +640,10 @@ mod tests {
             },
             ShellControlCommand::ResetZoom { tab_id: 4 },
             ShellControlCommand::ToggleSplitPane { window_id: 2 },
+            ShellControlCommand::SetSplitRatio {
+                window_id: 2,
+                ratio_milli: 650,
+            },
         ];
         for cmd in &cmds {
             assert!(cmd.requires_privileged_shell());

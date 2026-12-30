@@ -278,7 +278,11 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
                 dry_run: true,
             });
         }
+        let had_split = self.state.ui_split_tree_for_window(tab.window_id).is_some();
         self.state.remove_tab(tab_id).await;
+        if had_split && self.state.ui_split_tree_for_window(tab.window_id).is_none() {
+            self.state.sync_window_pane_viewports(tab.window_id).await?;
+        }
         let next_active_tab_id = self.state.active_tab_id(tab.window_id);
         let result = CloseTabResult {
             tab_id,

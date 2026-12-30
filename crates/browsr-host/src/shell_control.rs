@@ -62,6 +62,20 @@ pub fn validate_shell_control_command(command: &ShellControlCommand) -> Result<(
             }
             Ok(())
         }
+        ShellControlCommand::SetSplitRatio {
+            window_id,
+            ratio_milli,
+        } => {
+            if *window_id == 0 {
+                return Err("SetSplitRatio requires non-zero window_id".to_owned());
+            }
+            if !(100..=900).contains(ratio_milli) {
+                return Err(format!(
+                    "SetSplitRatio ratio_milli {ratio_milli} out of range 100..=900"
+                ));
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
