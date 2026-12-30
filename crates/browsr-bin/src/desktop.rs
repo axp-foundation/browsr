@@ -349,33 +349,20 @@ async fn accept_viewer(
     }
 }
 
-fn first_page_area<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
-    width: u32,
-    height: u32,
-) -> Result<(u32, u32), String> {
-    state.set_measured_viewport(width, height, true);
-    state.commands().page_area().map_err(|e| e.to_string())
-}
-
 async fn prepare_window_ui<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     width: u32,
     height: u32,
 ) -> Result<(u32, u32), String> {
-    let page = first_page_area(state, width, height)?;
+    state.set_measured_viewport(width, height, true);
+    let page = state.commands().page_area().map_err(|e| e.to_string())?;
     state.set_ui_window_id(DESKTOP_WINDOW_ID);
-    let profile_rows = state
-        .commands()
-        .list_profiles()
-        .await
-        .into_iter()
-        .map(|p| browsr_ui::ProfileRowInput {
-            id: p.profile_id.clone(),
-            name: p.profile_id,
-        })
-        .collect();
-    state.set_ui_profile_rows(profile_rows);
+    let profiles = state.commands().list_profiles().await;
+    let rows = profiles.into_iter().map(|p| browsr_ui::ProfileRowInput {
+        id: p.profile_id.clone(),
+        name: p.profile_id,
+    });
+    state.set_ui_profile_rows(rows.collect());
     Ok(page)
 }
 
