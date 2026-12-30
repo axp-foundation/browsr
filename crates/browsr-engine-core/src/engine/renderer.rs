@@ -391,6 +391,7 @@ impl CoreRenderer {
             &mut session_storage,
             HashMap::new(),
             None,
+            self.page_size,
         )?;
         self.next_frame_id = self.next_frame_id.saturating_add(1);
         self.next_origin_id = self.next_origin_id.saturating_add(1);
@@ -399,15 +400,16 @@ impl CoreRenderer {
         let idb_ops = std::mem::take(&mut prep.built.pending_idb_ops);
         let subresources = std::mem::take(&mut prep.subresources);
         let mut local_storage_writes = std::mem::take(&mut prep.local_storage_writes);
+        let focus_change = std::mem::take(&mut prep.built.focus_change);
         let mut frame = build_initial_frame_state(
-            tab_id,
-            frame_id,
-            origin_id,
+            (tab_id, frame_id, origin_id),
             url,
             prep,
             session_storage,
+            self.page_size,
             self.allow_jit,
         );
+        super::renderer_init::finish_initial_frame_state(&mut frame, &focus_change);
         let max_hints = self.max_subresource_hints();
         super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
         super::subresource_fonts::register_inline_style_font_faces(&mut frame);
@@ -483,6 +485,9 @@ impl CoreRenderer {
         };
         let before_session_storage = session_storage.clone();
         let preserved_name = same_site.then_some(old_root_name.as_str());
+        let nav_viewport = self.frames.get(&frame_id).map_or(self.page_size, |f| {
+            FrameState::css_size_for_zoom(f.assigned_viewport, f.page_zoom_milli)
+        });
         let mut prep = self.prepare_navigation(
             url,
             html,
@@ -492,6 +497,7 @@ impl CoreRenderer {
             &mut session_storage,
             before_session_storage,
             preserved_name,
+            nav_viewport,
         )?;
         self.next_origin_id = self.next_origin_id.saturating_add(1);
         let origin_id = self.next_origin_id;
@@ -610,6 +616,7 @@ impl CoreRenderer {
         session_storage: &mut HashMap<String, String>,
         before_session_storage: HashMap<String, String>,
         preserved_root_name: Option<&str>,
+        nav_viewport: (u32, u32),
     ) -> Result<PreparedNavigation, CoreEngineError> {
         let raw_html = html.ok_or_else(|| CoreEngineError::InvalidUrl {
             url: url.to_owned(),
@@ -644,7 +651,7 @@ impl CoreRenderer {
             session_storage,
             preserved_root_name,
             idb_seed,
-            self.page_size,
+            nav_viewport,
             source,
         );
         for missing_url in &built.missing_module_urls {
@@ -2790,72 +2797,5 @@ mod tests {
             .expect("#val")
             .slot_index;
         assert_eq!(dom_b2.text_content(val_slot), "site-b-secret");
-    }
-
-    #[test]
-    fn window_name_persists_same_site_and_clears_cross_site() {
-        let mut renderer = CoreRenderer::new();
-        let page1 = r#"<!doctype html><html><body>
-            <div id="out"></div>
-            <script>
-                window.name = 'kept-name';
-                document.getElementById('out').textContent = window.name;
-            </script>
-        </body></html>"#;
-        let read_page = r#"<!doctype html><html><body>
-            <div id="out"></div>
-            <script>
-                document.getElementById('out').textContent = window.name;
-            </script>
-        </body></html>"#;
-
-        let RendererToHost::Navigated { frame_id, .. } = renderer
-            .open_url(1, "https://app.example.test/one", Some(page1), Vec::new())
-            .expect("open page1")
-        else {
-            panic!("expected Navigated");
-        };
-        assert_eq!(
-            renderer
-                .frames
-                .get(&frame_id)
-                .and_then(|f| f.frame_tree.node(f.frame_tree.root_frame_id()))
-                .map(|n| n.name.as_str()),
-            Some("kept-name")
-        );
-
-        let _ = renderer
-            .navigate(
-                1,
-                frame_id,
-                "https://sub.example.test/two",
-                Some(read_page),
-                Vec::new(),
-            )
-            .expect("same-site navigate");
-        let dom2 = renderer.dom(frame_id).expect("dom2");
-        let out2 = dom2
-            .iter_slots()
-            .find(|s| s.attr("id") == Some("out"))
-            .expect("#out")
-            .slot_index;
-        assert_eq!(dom2.text_content(out2), "kept-name");
-
-        let _ = renderer
-            .navigate(
-                1,
-                frame_id,
-                "https://other.example/three",
-                Some(read_page),
-                Vec::new(),
-            )
-            .expect("cross-site navigate");
-        let dom3 = renderer.dom(frame_id).expect("dom3");
-        let out3 = dom3
-            .iter_slots()
-            .find(|s| s.attr("id") == Some("out"))
-            .expect("#out")
-            .slot_index;
-        assert_eq!(dom3.text_content(out3), "");
     }
 }

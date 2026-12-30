@@ -44,6 +44,14 @@ pub(super) fn first_page_styles(dom: &SlabDom, viewport: Viewport) -> StyleMap {
     compute_styles_with_state(dom, &media_env_for(viewport), &[], &dom.interaction_state())
 }
 
+/// Return rounded positive integer dimensions `(width, height)` for `v`.
+pub(super) fn viewport_dims(v: Viewport) -> (u32, u32) {
+    (
+        v.width.max(1.0).round() as u32,
+        v.height.max(1.0).round() as u32,
+    )
+}
+
 /// Return an unscrolled viewport of `size` CSS pixels.
 pub(super) fn viewport_of_size((width, height): (u32, u32)) -> Viewport {
     Viewport {
@@ -138,6 +146,7 @@ impl CoreRenderer {
             // An iframe of another process gets its size from the page that shows it.
             let tree = &frame.frame_tree;
             if tree.current_doc_frame_id() == tree.root_frame_id() {
+                frame.assigned_viewport = size;
                 frame.apply_physical_size(size);
             }
         }
@@ -158,6 +167,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(crate::error::CoreEngineError::UnknownFrame(frame_id))?;
+        frame.assigned_viewport = size;
         frame.apply_physical_size(size);
         Ok(RendererToHost::ControlGenAck {
             control_generation: self.live_control_generation,
@@ -170,12 +180,12 @@ impl CoreRenderer {
         frame_id: u64,
         zoom_milli: u32,
     ) -> Result<RendererToHost, crate::error::CoreEngineError> {
-        let page_size = self.page_size;
         let frame = self
             .frames
             .get_mut(&frame_id)
             .ok_or(crate::error::CoreEngineError::UnknownFrame(frame_id))?;
-        frame.set_page_zoom(zoom_milli, page_size);
+        let assigned = frame.assigned_viewport;
+        frame.set_page_zoom(zoom_milli, assigned);
         Ok(RendererToHost::ControlGenAck {
             control_generation: self.live_control_generation,
         })

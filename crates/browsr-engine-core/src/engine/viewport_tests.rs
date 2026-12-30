@@ -442,3 +442,148 @@ fn set_frame_viewport_reflows_css_media_queries_independently_per_frame() {
         "expected yellow on frame 2, got ({p2r}, {p2g}, {p2b})"
     );
 }
+
+#[test]
+fn assigned_viewport_preserved_across_zoom_restore_and_navigation() {
+    let mut renderer = CoreRenderer::new();
+    let html = r#"<!doctype html><body style="margin:0"><p id="out"></p></body>"#;
+    set_size(&mut renderer, 1200, 800);
+    let frame_a = open(&mut renderer, html);
+    let frame_b = match renderer
+        .open_url(2, "https://b.example/start", Some(html), Vec::new())
+        .expect("open frame_b")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected reply: {other:?}"),
+    };
+
+    let r_vp = renderer.handle_command_sync(HostToRenderer::SetFrameViewport {
+        frame_id: frame_b,
+        width: 600,
+        height: 800,
+    });
+    assert!(matches!(r_vp, RendererToHost::ControlGenAck { .. }));
+
+    let r_zoom = renderer.handle_command_sync(HostToRenderer::SetPageZoom {
+        frame_id: frame_b,
+        zoom_milli: 1500,
+    });
+    assert!(matches!(r_zoom, RendererToHost::ControlGenAck { .. }));
+    assert_eq!(
+        eval_str(&mut renderer, frame_b, "String(window.innerWidth)"),
+        "400"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, frame_b, "String(window.devicePixelRatio)"),
+        "1.5"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, frame_a, "String(window.innerWidth)"),
+        "1200"
+    );
+
+    let r_restore = renderer.handle_command_sync(HostToRenderer::SetFrameViewport {
+        frame_id: frame_b,
+        width: 1200,
+        height: 800,
+    });
+    assert!(matches!(r_restore, RendererToHost::ControlGenAck { .. }));
+    assert_eq!(
+        eval_str(&mut renderer, frame_b, "String(window.innerWidth)"),
+        "800"
+    );
+
+    let r_reset = renderer.handle_command_sync(HostToRenderer::SetPageZoom {
+        frame_id: frame_b,
+        zoom_milli: 1000,
+    });
+    assert!(matches!(r_reset, RendererToHost::ControlGenAck { .. }));
+    assert_eq!(
+        eval_str(&mut renderer, frame_b, "String(window.innerWidth)"),
+        "1200"
+    );
+
+    let r_narrow = renderer.handle_command_sync(HostToRenderer::SetFrameViewport {
+        frame_id: frame_b,
+        width: 600,
+        height: 800,
+    });
+    assert!(matches!(r_narrow, RendererToHost::ControlGenAck { .. }));
+    renderer
+        .navigate_with_idb(
+            2,
+            frame_b,
+            "https://b.example/next",
+            Some(html),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("navigate inside narrow pane");
+    assert_eq!(
+        renderer
+            .frames
+            .get(&frame_b)
+            .expect("frame_b")
+            .assigned_viewport,
+        (600, 800)
+    );
+    assert_eq!(
+        eval_str(&mut renderer, frame_b, "String(window.innerWidth)"),
+        "600"
+    );
+}
+
+#[test]
+fn window_name_persists_same_site_and_clears_cross_site() {
+    let mut renderer = CoreRenderer::new();
+    let page1 = r#"<!doctype html><html><body>
+        <div id="out"></div>
+        <script>
+            window.name = 'kept-name';
+            document.getElementById('out').textContent = window.name;
+        </script>
+    </body></html>"#;
+    let read_page = r#"<!doctype html><html><body>
+        <div id="out"></div>
+        <script>
+            document.getElementById('out').textContent = window.name;
+        </script>
+    </body></html>"#;
+
+    let RendererToHost::Navigated { frame_id, .. } = renderer
+        .open_url(1, "https://app.example.test/one", Some(page1), Vec::new())
+        .expect("open page1")
+    else {
+        panic!("expected Navigated");
+    };
+    assert_eq!(
+        renderer
+            .frames
+            .get(&frame_id)
+            .and_then(|f| f.frame_tree.node(f.frame_tree.root_frame_id()))
+            .map(|n| n.name.as_str()),
+        Some("kept-name")
+    );
+
+    let _ = renderer
+        .navigate(
+            1,
+            frame_id,
+            "https://sub.example.test/two",
+            Some(read_page),
+            Vec::new(),
+        )
+        .expect("same-site navigate");
+    assert_eq!(page_text(&renderer, frame_id, "out"), "kept-name");
+
+    let _ = renderer
+        .navigate(
+            1,
+            frame_id,
+            "https://other.example/three",
+            Some(read_page),
+            Vec::new(),
+        )
+        .expect("cross-site navigate");
+    assert_eq!(page_text(&renderer, frame_id, "out"), "");
+}

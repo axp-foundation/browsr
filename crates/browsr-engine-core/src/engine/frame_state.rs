@@ -89,6 +89,8 @@ pub(super) struct FrameState {
     /// Mutation sequence of the page when its iframes last got their sizes.
     pub(super) iframe_sizes_seq: Option<u64>,
     pub(super) viewport: Viewport,
+    /// Host-assigned logical viewport dimensions (before `page_zoom_milli` scaling).
+    pub(super) assigned_viewport: (u32, u32),
     /// Per-frame page zoom factor in thousandths (`1000` = 100%, clamped to `250..=5000`).
     pub(super) page_zoom_milli: u32,
     pub(crate) pipeline: super::pipeline_state::PipelineState,

@@ -8,9 +8,7 @@ use browsr_ipc::{RendererToHost, WireCrossProcessMessage, WireOopifRect};
 use crate::css::{MediaEnv, compute_styles_with_state};
 use crate::dom::parse_html_chunked;
 use crate::error::CoreEngineError;
-use crate::js::{
-    JsLimits, JsRealmActor, RafMode, SerializedValue, TurnState, collect_script_items,
-};
+use crate::js::{JsLimits, JsRealmActor, SerializedValue, TurnState, collect_script_items};
 use crate::layout::{Viewport, compute_layout};
 
 use super::agent_pool::CrossAgentMessage;
@@ -161,10 +159,8 @@ impl CoreRenderer {
         let (styles, layout) = compute_child_styles_and_layout(&dom, viewport, vp_w, vp_h);
         self.next_origin_id = self.next_origin_id.saturating_add(1);
         let origin_id = self.next_origin_id;
-        let mut frame = build_child_frame_state(
-            tab_id,
-            child_frame_id,
-            origin_id,
+        let mut frame = super::renderer_init::build_child_frame_state(
+            (tab_id, child_frame_id, origin_id),
             url.clone(),
             dom,
             styles,
@@ -467,18 +463,18 @@ impl CoreRenderer {
     }
 }
 
-struct ChildInitialScriptsResult {
-    js_actor: Option<JsRealmActor>,
-    last_script_error: Option<String>,
-    console_logs: Vec<String>,
-    console_errors: Vec<(Option<u32>, String)>,
-    unhandled_rejections: Vec<(Option<u32>, String)>,
-    pending_cookie_writes: Vec<(String, String)>,
-    pending_navigation: Option<browsr_ipc::WireNavigation>,
-    pending_cross_process_messages: Vec<WireCrossProcessMessage>,
-    realtime_commands: Vec<browsr_ipc::WireRealtimeCommand>,
-    canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
-    child_frames: HashMap<u32, crate::js::ChildFrameDoc>,
+pub(super) struct ChildInitialScriptsResult {
+    pub(super) js_actor: Option<JsRealmActor>,
+    pub(super) last_script_error: Option<String>,
+    pub(super) console_logs: Vec<String>,
+    pub(super) console_errors: Vec<(Option<u32>, String)>,
+    pub(super) unhandled_rejections: Vec<(Option<u32>, String)>,
+    pub(super) pending_cookie_writes: Vec<(String, String)>,
+    pub(super) pending_navigation: Option<browsr_ipc::WireNavigation>,
+    pub(super) pending_cross_process_messages: Vec<WireCrossProcessMessage>,
+    pub(super) realtime_commands: Vec<browsr_ipc::WireRealtimeCommand>,
+    pub(super) canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
+    pub(super) child_frames: HashMap<u32, crate::js::ChildFrameDoc>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -676,126 +672,6 @@ fn compute_child_styles_and_layout(
         compute_styles_with_state(dom, &env, &[], &crate::css::InteractionState::default());
     let layout = compute_layout(dom, &styles, viewport);
     (styles, layout)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_child_frame_state(
-    tab_id: u64,
-    frame_id: u64,
-    origin_id: u64,
-    url: String,
-    dom: crate::dom::SlabDom,
-    styles: crate::css::StyleMap,
-    layout: crate::layout::LayoutTree,
-    viewport: Viewport,
-    manifest: super::bench::ScriptManifest,
-    pending_fetch_urls: std::collections::HashSet<(String, String, String, String)>,
-    seen_subresource_urls: std::collections::HashSet<String>,
-    pending_tick_subresources: Vec<browsr_ipc::WireSubresourceHint>,
-    frame_tree: EngineFrameTree,
-    session_storage: HashMap<String, String>,
-    init: ChildInitialScriptsResult,
-    allow_jit: bool,
-) -> FrameState {
-    FrameState {
-        tab_id,
-        frame_id,
-        origin_id,
-        document_epoch: 1,
-        url,
-        mutation_seq: 1,
-        cursor: 1,
-        dom,
-        styles,
-        layout,
-        styles_dirty: false,
-        layout_dirty: false,
-        layout_partial: false,
-        iframe_sizes_seq: None,
-        viewport,
-        page_zoom_milli: browsr_proto::DEFAULT_PAGE_ZOOM_MILLI,
-        pipeline: super::pipeline_state::PipelineState::default(),
-        ime_events: Vec::new(),
-        ime_seq: 0,
-        ime_cancelled: false,
-        focused_slot: None,
-        child_input: super::child_frames::ChildInput::default(),
-        keys: super::input_edit::KeyState::default(),
-        selecting: super::page_select::Selecting::default(),
-        last_pointer_xy: None,
-        hovered_slot: None,
-        styled_for: crate::css::InteractionState::default(),
-        pointer_down_slot: None,
-        buttons: Default::default(),
-        media: super::media_frames::FrameMedia::default(),
-        canvas_frames: init.canvas_frames,
-        first_script_error: init.last_script_error.clone(),
-        last_script_error: init.last_script_error,
-        console_logs: init.console_logs,
-        console_errors: init.console_errors,
-        unhandled_rejections: init.unhandled_rejections,
-        layout_us: 0,
-        paint_us: 0,
-        script_us: 0,
-        last_frame_bytes: 0,
-        pending_fetch_urls,
-        module_sources: Arc::new(HashMap::new()),
-        module_script_urls: manifest.module_urls,
-        pending_script_urls: manifest.external_urls,
-        failed_script_urls: std::collections::HashSet::new(),
-        pending_script_order: manifest.entries,
-        script_sources: HashMap::new(),
-        stylesheet_sources: HashMap::new(),
-        import_map: Arc::new(manifest.import_map),
-        lifecycle_dispatched: !manifest.has_external,
-        seen_subresource_urls,
-        completed_script_slots: std::collections::HashSet::new(),
-        executed_script_slots: std::collections::HashSet::new(),
-        pending_dynamic_scripts: Vec::new(),
-        pending_tick_subresources,
-        pending_cancelled_fetch_ids: Vec::new(),
-        pending_cookie_writes: init.pending_cookie_writes,
-        pending_child_storage_writes: Vec::new(),
-        remote_page: None,
-        pending_cross_process_messages: init.pending_cross_process_messages,
-        pending_idb_ops: Vec::new(),
-        pending_realtime_commands: init.realtime_commands,
-        pending_realtime_events: Vec::new(),
-        pending_cookie_sync: None,
-        child_frames: init.child_frames,
-        frame_tree,
-        agent_pool: super::agent_pool::AgentPool::new(),
-        port_table: super::port_table::MessagePortTable::new(),
-        pending_iframes: HashMap::new(),
-        initial_html: None,
-        replay_local_storage: None,
-        replay_session_storage: None,
-        session_storage,
-        js_raf_mode: RafMode::default(),
-        js_farbling_seed: None,
-        js_epoch: 1,
-        js_actor: init.js_actor,
-        allow_jit,
-        pending_dialogs: Vec::new(),
-        pending_navigation: init.pending_navigation,
-        queued_agent_messages: Vec::new(),
-        queued_fetches: Vec::new(),
-        renavigated_iframes: std::collections::HashMap::new(),
-        query_texts: HashMap::new(),
-        subresource_scan: None,
-        cosmetic_selectors: Vec::new(),
-        font_faces: crate::font_face::FontFaceRegistry::new(),
-        font_faces_epoch: 0,
-        resource_epoch: 0,
-        shared_images: None,
-        shared_layout: None,
-        pending_font_urls: std::collections::HashSet::new(),
-        pending_stylesheet_urls: std::collections::HashSet::new(),
-        pending_image_urls: std::collections::HashSet::new(),
-        style_waits: super::frame_state::StyleWaits::default(),
-        autofocus_done: false,
-        history_scroll: super::history_steps::HistoryScroll::default(),
-    }
 }
 
 #[cfg(test)]
