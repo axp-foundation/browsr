@@ -375,6 +375,21 @@ fn build_display_list(
     });
     for &(tab_id, rect) in &layout.panes {
         commands.push(DisplayCommand::WebPaneSlot { tab_id, rect });
+        if layout.panes.len() > 1 {
+            commands.push(DisplayCommand::BorderRect {
+                rect,
+                color: tokens.border,
+                width: 1,
+                radius: 0,
+            });
+        }
+    }
+    if let Some(divider) = crate::layout::split_handle_rect(&layout.panes) {
+        commands.push(DisplayCommand::FillRect {
+            rect: divider,
+            color: tokens.border,
+            radius: 0,
+        });
     }
     push_devtools_and_overlays(&mut commands, layout, input, tokens);
     ChromeDisplayList {
