@@ -52,29 +52,20 @@ impl DesktopExtraSettings {
         let Ok(snap) = state.commands().get_settings() else {
             return e;
         };
-        let b = |k| snap.extra.get(k).and_then(Value::as_bool);
-        let s = |k| snap.extra.get(k).and_then(Value::as_str).map(str::to_owned);
-        if let Some(v) = b("bookmarks_bar") {
-            e.bookmarks_bar = v;
-        }
-        if let Some(v) = s("sidebar_mode") {
-            e.sidebar_mode = v;
-        }
-        if let Some(v) = s("open_on_startup") {
-            e.open_on_startup = v;
-        }
-        if let Some(v) = b("confirm_before_closing") {
-            e.confirm_before_closing = v;
-        }
-        if let Some(v) = s("toolbar_density") {
-            e.toolbar_density = v;
-        }
-        if let Some(v) = b("show_tab_previews") {
-            e.show_tab_previews = v;
-        }
-        if let Some(v) = b("restore_pinned_tabs") {
-            e.restore_pinned_tabs = v;
-        }
+        let b = |k, d| snap.extra.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let s = |k, d| {
+            snap.extra
+                .get(k)
+                .and_then(Value::as_str)
+                .map_or(d, str::to_owned)
+        };
+        e.bookmarks_bar = b("bookmarks_bar", e.bookmarks_bar);
+        e.sidebar_mode = s("sidebar_mode", e.sidebar_mode);
+        e.open_on_startup = s("open_on_startup", e.open_on_startup);
+        e.confirm_before_closing = b("confirm_before_closing", e.confirm_before_closing);
+        e.toolbar_density = s("toolbar_density", e.toolbar_density);
+        e.show_tab_previews = b("show_tab_previews", e.show_tab_previews);
+        e.restore_pinned_tabs = b("restore_pinned_tabs", e.restore_pinned_tabs);
         e
     }
 }
@@ -124,10 +115,8 @@ pub(crate) async fn apply_tab_mute<A: EngineAdapter + 'static>(
         Some(b) => b,
         None => !state.get_tab(tab_id).await.is_ok_and(|t| t.muted),
     };
-    let _ = state
-        .commands()
-        .set_tab_muted(&ActorContext::Human, tab_id, next, &ExecOptions::default())
-        .await;
+    let (h, o) = (ActorContext::Human, ExecOptions::default());
+    let _ = state.commands().set_tab_muted(&h, tab_id, next, &o).await;
 }
 
 /// Apply an authoritative bookmark addition or removal to `BrowserStore`.
@@ -136,36 +125,41 @@ pub(crate) fn apply_bookmark_setting<A: EngineAdapter + 'static>(
     add: bool,
     raw: &str,
 ) {
-    let (cmds, opts) = (state.commands(), ExecOptions::default());
+    let (cmds, h, opts) = (
+        state.commands(),
+        ActorContext::Human,
+        ExecOptions::default(),
+    );
     let obj = serde_json::from_str::<Value>(raw).ok();
-    let field = |k: &str| {
-        obj.as_ref()
-            .and_then(|v| v.get(k))
-            .and_then(Value::as_str)
+    let f = |k| {
+        obj.as_ref()?
+            .get(k)?
+            .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
     if add {
-        let url = field("url").unwrap_or(raw);
-        let folder = field("folder").or_else(|| field("folder_id"));
-        if let Err(err) =
-            cmds.add_bookmark(&ActorContext::Human, url, field("title"), folder, &opts)
-        {
+        let url = f("url").unwrap_or(raw);
+        let folder = f("folder").or_else(|| f("folder_id"));
+        if let Err(err) = cmds.add_bookmark(&h, url, f("title"), folder, &opts) {
             eprintln!("browsr desktop: add_bookmark({url}) failed: {err}");
         }
         return;
     }
-    let key = field("id").or_else(|| field("url")).unwrap_or(raw);
+    let key = f("id").or_else(|| f("url")).unwrap_or(raw);
     if cmds
-        .remove_bookmark(&ActorContext::Human, key, &opts)
+        .remove_bookmark(&h, key, &opts)
         .is_ok_and(|r| r.removed)
     {
         return;
     }
-    if let Ok(list) = cmds.list_bookmarks(None) {
-        for bm in list.into_iter().filter(|b| b.url == key) {
-            let _ = cmds.remove_bookmark(&ActorContext::Human, &bm.id, &opts);
-        }
+    for bm in cmds
+        .list_bookmarks(None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| b.url == key)
+    {
+        let _ = cmds.remove_bookmark(&h, &bm.id, &opts);
     }
 }
 
