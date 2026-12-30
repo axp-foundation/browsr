@@ -17,17 +17,31 @@ pub(super) struct PaneTextureSlot {
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) width: u32,
     pub(super) height: u32,
+    pub(super) uploaded_generation: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PaneUpload<'a> {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) rgba: &'a [u8],
+    pub(super) damage: DamageRect,
+    pub(super) generation: u64,
 }
 
 pub(super) fn upload_pane_slot(
     shared: &GpuSharedContext,
     slots: &mut HashMap<u64, PaneTextureSlot>,
     tab_id: u64,
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-    damage: DamageRect,
+    upload: PaneUpload<'_>,
 ) -> Result<(), ShellError> {
+    let PaneUpload {
+        width,
+        height,
+        rgba,
+        damage,
+        generation,
+    } = upload;
     let expected_len = usize::try_from(
         validate_canvas_budget(width, height)
             .map_err(|err| ShellError::Present(err.to_string()))?,
@@ -69,10 +83,11 @@ pub(super) fn upload_pane_slot(
                 bind_group,
                 width,
                 height,
+                uploaded_generation: 0,
             },
         );
     }
-    if let Some(slot) = slots.get(&tab_id) {
+    if let Some(slot) = slots.get_mut(&tab_id) {
         shared.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &slot.texture,
@@ -96,6 +111,7 @@ pub(super) fn upload_pane_slot(
                 depth_or_array_layers: 1,
             },
         );
+        slot.uploaded_generation = generation;
     }
     Ok(())
 }

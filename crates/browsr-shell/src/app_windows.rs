@@ -162,6 +162,10 @@ pub struct WindowCtx {
     pub home_search_dragging: bool,
     /// Whether the user is actively dragging the split-pane divider handle.
     pub split_dragging: bool,
+    /// Coalesced split-divider drag ratio awaiting flush on the next display frame.
+    pub split_drag: crate::shell::pane_presentation::DividerDragCoalescer,
+    /// Tab ID that captured the current pressed mouse button inside a content pane.
+    pub captured_pane_tab_id: Option<u64>,
     /// Accumulated pinch gesture scale delta while a pinch is active.
     pub pinch_delta_accum: f64,
     /// Retained GPU [`SceneDrawList`] reused across web-pane-only frames.
@@ -537,10 +541,11 @@ pub(super) fn apply_ime_preedit(
     false
 }
 
-/// Dispatch a pressed/released mouse button inside the content pane.
+/// Dispatch a pressed/released mouse button inside the content pane owned by `tab_id`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_content_pane_button(
     state: &mut ShellState,
+    tab_id: u64,
     transform: &ViewportTransform,
     last_pointer_phys: (f64, f64),
     last_layout: Option<&ShellLayout>,
@@ -561,9 +566,9 @@ pub(super) fn dispatch_content_pane_button(
     page_x: f32,
     page_y: f32,
 ) -> (bool, Vec<browsr_proto::ShellControlCommand>) {
-    let on_internal = state
-        .active_tab()
-        .is_some_and(|t| crate::internal_pages::is_internal_url(t.shown_url()));
+    let on_internal = crate::shell::pane_presentation::tab_is_internal_url(state, tab_id);
+    let pane_rect =
+        last_layout.and_then(|l| crate::shell::pane_presentation::pane_rect_for_tab(l, tab_id));
     let (mut redraw, mut commands) = (false, Vec::new());
     if button_state == winit::event::ElementState::Pressed
         && button == winit::event::MouseButton::Left
@@ -573,7 +578,7 @@ pub(super) fn dispatch_content_pane_button(
         let outcome = crate::app_events::apply_content_left_press(
             state,
             on_internal,
-            last_layout.map(|l| l.content),
+            pane_rect,
             hit_map,
             cx,
             cy,

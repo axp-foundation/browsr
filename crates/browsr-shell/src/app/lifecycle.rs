@@ -103,6 +103,8 @@ impl ShellApp {
                     if !focused {
                         ctx.omnibox_dragging = false;
                         ctx.split_dragging = false;
+                        ctx.split_drag.reset();
+                        ctx.captured_pane_tab_id = None;
                         ctx.home_search_dragging = false;
                         let _ = ctx.interaction.clear_hover();
                         let _ = ctx.interaction.clear_press();
@@ -202,6 +204,12 @@ impl ShellApp {
             return;
         };
         ctx.redraw_scheduled = false;
+        if let Some((wid, ratio_milli)) = ctx.split_drag.flush() {
+            self.send_control_command(ShellControlCommand::SetSplitRatio {
+                window_id: wid,
+                ratio_milli,
+            });
+        }
         if async_dirty {
             ctx.dirty
                 .insert(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
@@ -212,6 +220,7 @@ impl ShellApp {
             self.system_dark,
             self.latest_web_frame.as_ref(),
             &mut self.pane_frames,
+            &mut self.next_pane_frame_gen,
             &mut self.web_pane_valid,
             self.sideband.as_ref(),
             &mut self.last_a11y_tree,

@@ -117,10 +117,18 @@ impl ShellApp {
         if self.page_buttons.release(code) {
             let page_size = self.page_area.as_ref().map(|area| area.size());
             if let Some(layout) = ctx.last_layout.as_ref() {
-                let (x, y) = page_place(layout.content, page_size, at);
+                let (x, y) = match ctx.captured_pane_tab_id {
+                    Some(cap_id) => crate::shell::pane_presentation::pane_local_page_place(
+                        layout, cap_id, page_size, at,
+                    ),
+                    None => page_place(layout.content, page_size, at),
+                };
                 let button = code;
                 self.pending_inputs
                     .push(ViewerInputEvent::PointerUp { x, y, button });
+            }
+            if !self.page_buttons.any_down() {
+                ctx.captured_pane_tab_id = None;
             }
             if ctx.interaction.update_press_from_hit_map(at, false) {
                 ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));

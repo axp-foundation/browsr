@@ -239,23 +239,31 @@ impl WindowGpuSurface {
             .write_buffer(&self.clip_uniform_buffer, 0, &clip.to_le_bytes());
     }
 
+    /// Return the last frame generation uploaded to `tab_id`'s GPU pane texture.
+    #[must_use]
+    pub fn pane_uploaded_generation(&self, tab_id: u64) -> Option<u64> {
+        self.pane_textures
+            .get(&tab_id)
+            .map(|s| s.uploaded_generation)
+    }
+
     /// Upload a partial damage rectangle into the GPU texture owned by `tab_id`.
     pub fn upload_pane_damage(
         &mut self,
         tab_id: u64,
-        width: u32,
-        height: u32,
-        rgba: &[u8],
-        damage: DamageRect,
+        entry: &crate::shell::pane_presentation::PaneFrameEntry,
     ) -> Result<(), ShellError> {
         upload_pane_slot(
             &self.shared,
             &mut self.pane_textures,
             tab_id,
-            width,
-            height,
-            rgba,
-            damage,
+            pane_slots::PaneUpload {
+                width: entry.width,
+                height: entry.height,
+                rgba: &entry.rgba,
+                damage: entry.damage,
+                generation: entry.generation,
+            },
         )
     }
 

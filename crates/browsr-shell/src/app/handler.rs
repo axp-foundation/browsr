@@ -75,7 +75,8 @@ pub struct ShellApp {
     pub(super) modifiers: ModifiersState,
     transform: ViewportTransform,
     pub(super) latest_web_frame: Option<(u32, u32, DamageRect, Vec<u8>)>,
-    pub(super) pane_frames: HashMap<u64, (u32, u32, DamageRect, Vec<u8>)>,
+    pub(super) pane_frames: HashMap<u64, crate::shell::pane_presentation::PaneFrameEntry>,
+    pub(super) next_pane_frame_gen: u64,
     pub(super) web_pane_valid: bool,
     web_pane_generation: u64,
     last_uploaded_generation: Option<u64>,
@@ -156,6 +157,7 @@ impl ShellApp {
             transform,
             latest_web_frame: None,
             pane_frames: HashMap::new(),
+            next_pane_frame_gen: 0,
             web_pane_valid: false,
             web_pane_generation: 0,
             last_uploaded_generation: None,
@@ -261,7 +263,7 @@ impl ShellApp {
         let web_panes: Vec<(u64, u32, u32, &[u8])> = self
             .pane_frames
             .iter()
-            .map(|(&id, (w, h, _, rgba))| (id, *w, *h, rgba.as_slice()))
+            .map(|(&id, e)| (id, e.width, e.height, e.rgba.as_slice()))
             .collect();
         let mut frame_io = FrameCompositeIo {
             state: &mut self.state,
@@ -364,8 +366,17 @@ impl ShellApp {
             } else {
                 *tab_id
             };
-            self.pane_frames
-                .insert(key, (*width, *height, *damage, rgba.clone()));
+            self.next_pane_frame_gen = self.next_pane_frame_gen.wrapping_add(1);
+            self.pane_frames.insert(
+                key,
+                crate::shell::pane_presentation::PaneFrameEntry {
+                    width: *width,
+                    height: *height,
+                    damage: *damage,
+                    rgba: rgba.clone(),
+                    generation: self.next_pane_frame_gen,
+                },
+            );
         }
     }
 
@@ -507,6 +518,8 @@ impl ShellApp {
             last_home_search_click: None,
             home_search_dragging: false,
             split_dragging: false,
+            split_drag: crate::shell::pane_presentation::DividerDragCoalescer::default(),
+            captured_pane_tab_id: None,
             pinch_delta_accum: 0.0,
             cached_scene: SceneDrawList::new(phys.width.max(1), phys.height.max(1)),
             window,
@@ -517,6 +530,7 @@ impl ShellApp {
             self.system_dark,
             self.latest_web_frame.as_ref(),
             &mut self.pane_frames,
+            &mut self.next_pane_frame_gen,
             &mut self.web_pane_valid,
             self.sideband.as_ref(),
             &mut self.last_a11y_tree,

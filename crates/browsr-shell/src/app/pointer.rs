@@ -6,10 +6,8 @@ use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, WindowId};
 
-use super::page_mouse::page_place;
 use crate::app_events::{
-    OverlayClickOutcome, is_profile_dismiss_hit, page_point, scroll_delta_to_pixels,
-    take_overlay_bar_click,
+    OverlayClickOutcome, is_profile_dismiss_hit, scroll_delta_to_pixels, take_overlay_bar_click,
 };
 use crate::app_input::{
     ContextMenuPointerOutcome, PrimaryShortcutOutcome, apply_chrome_left_click_with_layout,
@@ -24,6 +22,9 @@ use crate::app_windows::{DirtyFlags, WindowCtx, dispatch_content_pane_button};
 use crate::interaction::FrameHitTarget;
 use crate::omnibox::{OmniboxKeyOutcome, handle_home_search_key, handle_omnibox_key};
 use crate::shell::layout::{ChromeControlOutcome, ShellHitTarget, hit_test_shell};
+use crate::shell::pane_presentation::{
+    pane_local_page_place, pane_local_page_point, pane_rect_for_tab, tab_is_home_url,
+};
 use crate::text_input::ClipboardBackend;
 
 use super::handler::ShellApp;
@@ -193,7 +194,16 @@ impl ShellApp {
         if button_state == ElementState::Released && button == MouseButton::Left {
             ctx.omnibox_dragging = false;
             ctx.home_search_dragging = false;
-            ctx.split_dragging = false;
+            if ctx.split_dragging {
+                ctx.split_dragging = false;
+                if let Some((wid, ratio_milli)) = ctx.split_drag.flush() {
+                    self.send_control_command(ShellControlCommand::SetSplitRatio {
+                        window_id: wid,
+                        ratio_milli,
+                    });
+                }
+                ctx.split_drag.reset();
+            }
         }
         let (cx, cy) = ctx.transform.physical_to_css(
             ctx.last_pointer_phys.0 as f32,
@@ -206,6 +216,7 @@ impl ShellApp {
             && let Some(layout) = ctx.last_layout.as_ref()
             && crate::shell::pane_presentation::hit_test_split_handle(layout, cx, cy)
         {
+            ctx.split_drag.reset();
             ctx.split_dragging = true;
             self.windows.insert(window_id, ctx);
             return;
@@ -352,67 +363,97 @@ impl ShellApp {
             local_y,
         } = hit
         {
-            if Some(tab_id) != self.state.active_tab().map(|t| t.tab_id) {
-                self.pending_inputs
-                    .push(ViewerInputEvent::FocusPane { tab_id });
-            }
-            if is_left
-                && self
-                    .state
-                    .active_tab()
-                    .is_some_and(|t| t.url.trim().eq_ignore_ascii_case("browsr://home"))
-                && let Some(content) = ctx.last_layout.as_ref().map(|l| l.content)
-                && crate::internal_pages::home_search_pill_rect(content)
-                    .is_some_and(|r| r.contains(cx, cy))
-            {
-                let click_count = next_omnibox_click_count(&mut ctx.last_home_search_click, cx, cy);
-                ctx.home_search_dragging = apply_home_search_pointer_click(
-                    &mut self.state,
-                    content,
-                    cx,
-                    click_count,
-                    self.modifiers.shift_key(),
-                );
-                return DirtyFlags::CHROME.union(DirtyFlags::A11Y);
-            }
-            let page_size = self.page_area.as_ref().map(|area| area.size());
-            let (page_x, page_y) = ctx.last_layout.as_ref().map_or((local_x, local_y), |l| {
-                page_point(l.content, page_size, (cx, cy))
-            });
-            let (redraw, cmds) = dispatch_content_pane_button(
-                &mut self.state,
-                &ctx.transform,
-                ctx.last_pointer_phys,
-                ctx.last_layout.as_ref(),
-                &ctx.interaction.hit_map,
-                &mut ctx.interaction.active_dialog_request,
-                &mut ctx.interaction.active_dialog_kind,
-                &mut self.next_dialog_request_id,
-                self.event_loop_proxy.as_ref(),
-                Some(&ctx.window),
-                &self.dialog_cancellation,
-                &mut self.pending_commands,
-                self.host_revision,
-                &mut self.pending_inputs,
+            return self.dispatch_content_pane_click(
+                ctx,
+                tab_id,
+                (local_x, local_y),
+                (cx, cy),
                 button_state,
                 button,
-                page_x,
-                page_y,
             );
-            self.note_page_press(button_state, button);
-            for cmd in cmds {
-                self.send_control_command(cmd);
-            }
-            return if redraw {
-                DirtyFlags::CHROME.union(DirtyFlags::A11Y)
-            } else {
-                DirtyFlags::NONE
-            };
         }
         if is_left {
             return self.dispatch_left_chrome_click(event_loop, window_id, ctx, hit, cx, cy);
         }
         DirtyFlags::NONE
+    }
+
+    fn dispatch_content_pane_click(
+        &mut self,
+        ctx: &mut WindowCtx,
+        tab_id: u64,
+        local: (f32, f32),
+        css: (f32, f32),
+        button_state: ElementState,
+        button: MouseButton,
+    ) -> DirtyFlags {
+        let (cx, cy) = css;
+        let is_left = button_state == ElementState::Pressed && button == MouseButton::Left;
+        if Some(tab_id) != self.state.active_tab().map(|t| t.tab_id) {
+            self.pending_inputs
+                .push(ViewerInputEvent::FocusPane { tab_id });
+        }
+        if is_left
+            && tab_is_home_url(&self.state, tab_id)
+            && let Some(content) = ctx
+                .last_layout
+                .as_ref()
+                .and_then(|l| pane_rect_for_tab(l, tab_id))
+            && crate::internal_pages::home_search_pill_rect(content)
+                .is_some_and(|r| r.contains(cx, cy))
+        {
+            let click_count = next_omnibox_click_count(&mut ctx.last_home_search_click, cx, cy);
+            ctx.home_search_dragging = apply_home_search_pointer_click(
+                &mut self.state,
+                content,
+                cx,
+                click_count,
+                self.modifiers.shift_key(),
+            );
+            return DirtyFlags::CHROME.union(DirtyFlags::A11Y);
+        }
+        let page_size = self.page_area.as_ref().map(|area| area.size());
+        let (page_x, page_y) = ctx.last_layout.as_ref().map_or(local, |l| {
+            pane_local_page_point(l, tab_id, page_size, (cx, cy))
+        });
+        let (redraw, cmds) = dispatch_content_pane_button(
+            &mut self.state,
+            tab_id,
+            &ctx.transform,
+            ctx.last_pointer_phys,
+            ctx.last_layout.as_ref(),
+            &ctx.interaction.hit_map,
+            &mut ctx.interaction.active_dialog_request,
+            &mut ctx.interaction.active_dialog_kind,
+            &mut self.next_dialog_request_id,
+            self.event_loop_proxy.as_ref(),
+            Some(&ctx.window),
+            &self.dialog_cancellation,
+            &mut self.pending_commands,
+            self.host_revision,
+            &mut self.pending_inputs,
+            button_state,
+            button,
+            page_x,
+            page_y,
+        );
+        self.note_page_press(button_state, button);
+        if button_state == ElementState::Pressed
+            && matches!(
+                self.pending_inputs.last(),
+                Some(ViewerInputEvent::PointerDown { .. })
+            )
+        {
+            ctx.captured_pane_tab_id = Some(tab_id);
+        }
+        for cmd in cmds {
+            self.send_control_command(cmd);
+        }
+        if redraw {
+            DirtyFlags::CHROME.union(DirtyFlags::A11Y)
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     fn dispatch_context_menu_click(
@@ -629,10 +670,8 @@ impl ShellApp {
                 crate::shell::pane_presentation::split_ratio_milli_at_x(layout, cx)
         {
             let wid = ctx.shell_window_id.0.max(1);
-            self.send_control_command(browsr_proto::ShellControlCommand::SetSplitRatio {
-                window_id: wid,
-                ratio_milli,
-            });
+            ctx.split_drag.record(wid, ratio_milli);
+            ctx.schedule_redraw();
             return;
         }
         if ctx.omnibox_dragging
@@ -658,21 +697,21 @@ impl ShellApp {
         if hover_changed {
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
         }
-        let content = ctx.last_layout.as_ref().filter(|layout| {
-            matches!(
-                hit_test_shell(layout, cx, cy),
-                ShellHitTarget::ContentPane { .. }
-            )
-        });
-        // The page keeps the pointer while a button that went down there is down.
-        let captured = ctx
-            .last_layout
-            .as_ref()
-            .filter(|_| self.page_buttons.any_down());
         let page_size = self.page_area.as_ref().map(|area| area.size());
-        let at = content
-            .or(captured)
-            .map(|layout| page_place(layout.content, page_size, (cx, cy)));
+        // The page keeps the pointer while a button that went down there is down.
+        let at = if self.page_buttons.any_down()
+            && let Some(cap_id) = ctx.captured_pane_tab_id
+        {
+            ctx.last_layout
+                .as_ref()
+                .map(|layout| pane_local_page_place(layout, cap_id, page_size, (cx, cy)))
+        } else if let Some(layout) = ctx.last_layout.as_ref()
+            && let ShellHitTarget::ContentPane { tab_id, .. } = hit_test_shell(layout, cx, cy)
+        {
+            Some(pane_local_page_place(layout, tab_id, page_size, (cx, cy)))
+        } else {
+            None
+        };
         self.page_input.pointer(at, &mut self.pending_inputs);
         self.flush_inputs_to_sideband();
     }
