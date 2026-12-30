@@ -658,7 +658,20 @@ pub(crate) fn apply_internal_page_click(
     (outcome.redraw, cmds)
 }
 
-/// Coalesce consecutive `PointerMove` events and flush queued viewer inputs to `sideband`.
+/// Return the target pane ID when `ev` is a `PointerMove` (plain or pane-targeted).
+fn pointer_move_target(ev: &ViewerInputEvent) -> Option<Option<u64>> {
+    match ev {
+        ViewerInputEvent::PointerMove { .. } => Some(None),
+        ViewerInputEvent::TargetPane { tab_id, event }
+            if matches!(event.as_ref(), ViewerInputEvent::PointerMove { .. }) =>
+        {
+            Some(Some(*tab_id))
+        }
+        _ => None,
+    }
+}
+
+/// Coalesce consecutive `PointerMove` events (per target pane) and flush queued viewer inputs.
 pub(crate) fn flush_sideband_inputs(
     sideband: Option<&SidebandBridgeHandle>,
     pending_inputs: &mut Vec<ViewerInputEvent>,
@@ -669,15 +682,15 @@ pub(crate) fn flush_sideband_inputs(
     let drained: Vec<ViewerInputEvent> = std::mem::take(pending_inputs);
     let mut idx = 0;
     while idx < drained.len() {
-        if matches!(drained[idx], ViewerInputEvent::PointerMove { .. }) {
-            while idx + 1 < drained.len()
-                && matches!(drained[idx + 1], ViewerInputEvent::PointerMove { .. })
+        let move_target = pointer_move_target(&drained[idx]);
+        if let Some(target) = move_target {
+            while idx + 1 < drained.len() && pointer_move_target(&drained[idx + 1]) == Some(target)
             {
                 idx += 1;
             }
         }
         let ev = drained[idx].clone();
-        if !bridge.send_input(ev) && !matches!(drained[idx], ViewerInputEvent::PointerMove { .. }) {
+        if !bridge.send_input(ev) && move_target.is_none() {
             pending_inputs.push(drained[idx].clone());
         }
         idx += 1;

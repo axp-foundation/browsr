@@ -326,7 +326,8 @@ pub fn translate_viewer_input(
         }
         ViewerInputEvent::AckFrame { .. }
         | ViewerInputEvent::PageResize { .. }
-        | ViewerInputEvent::FocusPane { .. } => Ok(None),
+        | ViewerInputEvent::FocusPane { .. }
+        | ViewerInputEvent::TargetPane { .. } => Ok(None),
     }
 }
 

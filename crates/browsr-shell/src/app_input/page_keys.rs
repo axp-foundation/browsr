@@ -16,7 +16,6 @@ const MAX_TEXT_CHUNK_BYTES: usize = 4096;
 pub(crate) struct PageInputState {
     /// Keys that went down in the page. Only their releases go to the page.
     held: Vec<PhysicalKey>,
-    pointer_inside: bool,
 }
 
 impl PageInputState {
@@ -61,16 +60,6 @@ impl PageInputState {
         if let Some(key) = page_key_name(&event.logical_key) {
             out.push(modifiers_event(modifiers));
             out.push(ViewerInputEvent::KeyUp { key });
-        }
-    }
-
-    /// Send the pointer position. `None` means that the pointer is not over the page.
-    pub(crate) fn pointer(&mut self, at: Option<(u32, u32)>, out: &mut Vec<ViewerInputEvent>) {
-        let was_inside = std::mem::replace(&mut self.pointer_inside, at.is_some());
-        match at {
-            Some((x, y)) => out.push(ViewerInputEvent::PointerMove { x, y }),
-            None if was_inside => out.push(ViewerInputEvent::PointerLeave),
-            None => {}
         }
     }
 }
@@ -231,22 +220,5 @@ mod tests {
             .map(|e| matches!(e, ViewerInputEvent::Paste { is_last: true, .. }))
             .collect();
         assert_eq!(ends, [false, true]);
-    }
-
-    #[test]
-    fn the_page_learns_once_that_the_pointer_left() {
-        let mut state = PageInputState::default();
-        let mut out = Vec::new();
-        state.pointer(None, &mut out);
-        state.pointer(Some((3, 4)), &mut out);
-        state.pointer(None, &mut out);
-        state.pointer(None, &mut out);
-        assert_eq!(
-            out,
-            [
-                ViewerInputEvent::PointerMove { x: 3, y: 4 },
-                ViewerInputEvent::PointerLeave
-            ]
-        );
     }
 }

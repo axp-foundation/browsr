@@ -519,7 +519,7 @@ impl ShellApp {
             home_search_dragging: false,
             split_dragging: false,
             split_drag: crate::shell::pane_presentation::DividerDragCoalescer::default(),
-            captured_pane_tab_id: None,
+            pane_input: crate::shell::pane_presentation::PaneInputState::default(),
             pinch_delta_accum: 0.0,
             cached_scene: SceneDrawList::new(phys.width.max(1), phys.height.max(1)),
             window,

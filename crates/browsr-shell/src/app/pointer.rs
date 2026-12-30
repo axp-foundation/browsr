@@ -23,7 +23,8 @@ use crate::interaction::FrameHitTarget;
 use crate::omnibox::{OmniboxKeyOutcome, handle_home_search_key, handle_omnibox_key};
 use crate::shell::layout::{ChromeControlOutcome, ShellHitTarget, hit_test_shell};
 use crate::shell::pane_presentation::{
-    pane_local_page_place, pane_local_page_point, pane_rect_for_tab, tab_is_home_url,
+    dispatch_pane_hover_at, pane_local_page_point, pane_rect_for_tab, route_pane_hover,
+    tab_is_home_url,
 };
 use crate::text_input::ClipboardBackend;
 
@@ -437,14 +438,9 @@ impl ShellApp {
             page_x,
             page_y,
         );
-        self.note_page_press(button_state, button);
-        if button_state == ElementState::Pressed
-            && matches!(
-                self.pending_inputs.last(),
-                Some(ViewerInputEvent::PointerDown { .. })
-            )
-        {
-            ctx.captured_pane_tab_id = Some(tab_id);
+        if self.note_page_press(button_state, button) {
+            ctx.pane_input.captured_tab = Some(tab_id);
+            ctx.pane_input.focused_tab = Some(tab_id);
         }
         for cmd in cmds {
             self.send_control_command(cmd);
@@ -698,21 +694,14 @@ impl ShellApp {
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
         }
         let page_size = self.page_area.as_ref().map(|area| area.size());
-        // The page keeps the pointer while a button that went down there is down.
-        let at = if self.page_buttons.any_down()
-            && let Some(cap_id) = ctx.captured_pane_tab_id
-        {
-            ctx.last_layout
-                .as_ref()
-                .map(|layout| pane_local_page_place(layout, cap_id, page_size, (cx, cy)))
-        } else if let Some(layout) = ctx.last_layout.as_ref()
-            && let ShellHitTarget::ContentPane { tab_id, .. } = hit_test_shell(layout, cx, cy)
-        {
-            Some(pane_local_page_place(layout, tab_id, page_size, (cx, cy)))
-        } else {
-            None
-        };
-        self.page_input.pointer(at, &mut self.pending_inputs);
+        dispatch_pane_hover_at(
+            &mut ctx.pane_input,
+            ctx.last_layout.as_ref(),
+            page_size,
+            self.page_buttons.any_down(),
+            (cx, cy),
+            &mut self.pending_inputs,
+        );
         self.flush_inputs_to_sideband();
     }
 
@@ -732,8 +721,10 @@ impl ShellApp {
                 self.handle_pointer_moved(window_id, position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => {
-                if !self.page_buttons.any_down() {
-                    self.page_input.pointer(None, &mut self.pending_inputs);
+                if !self.page_buttons.any_down()
+                    && let Some(ctx) = self.windows.get_mut(&window_id)
+                {
+                    route_pane_hover(&mut ctx.pane_input, None, None, &mut self.pending_inputs);
                 }
                 self.flush_inputs_to_sideband();
                 if let Some(ctx) = self.windows.get_mut(&window_id) {
@@ -772,16 +763,18 @@ impl ShellApp {
                         ctx.bump_layout_revision();
                         ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
                     } else {
+                        let (dx, dy) = scroll_delta_to_pixels(delta, ctx.transform.scale);
                         if let Some(layout) = ctx.last_layout.as_ref()
                             && let ShellHitTarget::ContentPane { tab_id, .. } =
                                 hit_test_shell(layout, cx, cy)
-                            && Some(tab_id) != self.state.active_tab().map(|t| t.tab_id)
                         {
-                            self.pending_inputs
-                                .push(ViewerInputEvent::FocusPane { tab_id });
+                            self.pending_inputs.push(ViewerInputEvent::TargetPane {
+                                tab_id,
+                                event: Box::new(ViewerInputEvent::Wheel { dx, dy }),
+                            });
+                        } else {
+                            self.pending_inputs.push(ViewerInputEvent::Wheel { dx, dy });
                         }
-                        let (dx, dy) = scroll_delta_to_pixels(delta, ctx.transform.scale);
-                        self.pending_inputs.push(ViewerInputEvent::Wheel { dx, dy });
                         self.flush_inputs_to_sideband();
                     }
                 }

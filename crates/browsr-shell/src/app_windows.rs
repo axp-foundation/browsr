@@ -164,8 +164,8 @@ pub struct WindowCtx {
     pub split_dragging: bool,
     /// Coalesced split-divider drag ratio awaiting flush on the next display frame.
     pub split_drag: crate::shell::pane_presentation::DividerDragCoalescer,
-    /// Tab ID that captured the current pressed mouse button inside a content pane.
-    pub captured_pane_tab_id: Option<u64>,
+    /// Explicit pane-targeted hover, keyboard focus, and pointer capture state.
+    pub pane_input: crate::shell::pane_presentation::PaneInputState,
     /// Accumulated pinch gesture scale delta while a pinch is active.
     pub pinch_delta_accum: f64,
     /// Retained GPU [`SceneDrawList`] reused across web-pane-only frames.
@@ -608,7 +608,10 @@ pub(super) fn dispatch_content_pane_button(
                 browsr_present::ViewerInputEvent::PointerUp { x, y, button: code }
             }
         };
-        pending_inputs.push(ev);
+        pending_inputs.push(browsr_present::ViewerInputEvent::TargetPane {
+            tab_id,
+            event: Box::new(ev),
+        });
     }
     (redraw, commands)
 }

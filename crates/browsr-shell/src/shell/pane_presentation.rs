@@ -2,11 +2,104 @@
 
 use std::collections::HashMap;
 
-use browsr_present::DamageRect;
+use browsr_present::{DamageRect, ViewerInputEvent};
 
 use crate::internal_pages::is_internal_url;
 use crate::model::{ShellState, TabItem};
 use crate::shell::layout::{PixelRect, ShellLayout};
+
+/// Explicit pane-targeted input routing state separating hover, keyboard focus, and pointer capture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneInputState {
+    /// Tab ID currently under the pointer (receives hover moves without stealing focus).
+    pub hovered_tab: Option<u64>,
+    /// Tab ID currently holding keyboard focus.
+    pub focused_tab: Option<u64>,
+    /// Tab ID that captured the currently pressed pointer button.
+    pub captured_tab: Option<u64>,
+}
+
+/// Map window CSS coordinate `point` into signed page-local coordinates for `tab_id`
+/// without clamping negative or out-of-bounds values (used for drag auto-scroll).
+#[must_use]
+pub fn pane_signed_page_point(
+    layout: &ShellLayout,
+    tab_id: u64,
+    fallback_page_size: Option<(u32, u32)>,
+    point: (f32, f32),
+) -> (i32, i32) {
+    if layout.panes.len() > 1
+        && let Some(rect) = pane_rect_for_tab(layout, tab_id)
+    {
+        let (x, y) = crate::app_events::page_point(rect, Some((rect.width, rect.height)), point);
+        return (x.round() as i32, y.round() as i32);
+    }
+    let (x, y) = crate::app_events::page_point(layout.content, fallback_page_size, point);
+    (x.round() as i32, y.round() as i32)
+}
+
+/// Route a pointer hover transition across split panes using `TargetPane` events.
+///
+/// While `input.captured_tab` is `Some(cap_id)`, moves stay pinned to `cap_id` without altering
+/// `hovered_tab` or `focused_tab`. When uncaptured and crossing panes, emits `PointerLeave` to
+/// the previous hovered pane before emitting `PointerMove` to the new hovered pane.
+pub fn route_pane_hover(
+    input: &mut PaneInputState,
+    next_tab: Option<u64>,
+    point: Option<(u32, u32)>,
+    out: &mut Vec<ViewerInputEvent>,
+) {
+    if let Some(cap_id) = input.captured_tab {
+        if let Some((x, y)) = point {
+            out.push(ViewerInputEvent::TargetPane {
+                tab_id: cap_id,
+                event: Box::new(ViewerInputEvent::PointerMove { x, y }),
+            });
+        }
+        return;
+    }
+    if input.hovered_tab != next_tab {
+        if let Some(prev_id) = input.hovered_tab.take() {
+            out.push(ViewerInputEvent::TargetPane {
+                tab_id: prev_id,
+                event: Box::new(ViewerInputEvent::PointerLeave),
+            });
+        }
+        input.hovered_tab = next_tab;
+    }
+    if let (Some(tab_id), Some((x, y))) = (next_tab, point) {
+        out.push(ViewerInputEvent::TargetPane {
+            tab_id,
+            event: Box::new(ViewerInputEvent::PointerMove { x, y }),
+        });
+    }
+}
+
+/// Resolve the hovered/captured pane for CSS coordinate `(cx, cy)` and queue `TargetPane` events.
+pub fn dispatch_pane_hover_at(
+    input: &mut PaneInputState,
+    layout: Option<&ShellLayout>,
+    page_size: Option<(u32, u32)>,
+    any_button_down: bool,
+    at_css: (f32, f32),
+    out: &mut Vec<ViewerInputEvent>,
+) {
+    let next_tab =
+        layout.and_then(
+            |l| match crate::shell::layout::hit_test_shell(l, at_css.0, at_css.1) {
+                crate::shell::layout::ShellHitTarget::ContentPane { tab_id, .. } => Some(tab_id),
+                _ => None,
+            },
+        );
+    let target_tab = if any_button_down {
+        input.captured_tab.or(next_tab)
+    } else {
+        next_tab
+    };
+    let at =
+        target_tab.and_then(|tid| layout.map(|l| pane_local_page_place(l, tid, page_size, at_css)));
+    route_pane_hover(input, next_tab, at, out);
+}
 
 /// Cached RGBA frame for one tab paired with a monotonic upload generation.
 #[derive(Debug, Clone)]
@@ -554,5 +647,87 @@ mod tests {
         assert_eq!(c.flush(), None);
         c.record(1, 650);
         assert_eq!(c.flush(), Some((1, 650)));
+    }
+
+    #[test]
+    fn route_pane_hover_cross_pane_emits_leave_and_move_without_focus_change() {
+        let mut input = PaneInputState {
+            hovered_tab: Some(1),
+            focused_tab: Some(1),
+            captured_tab: None,
+        };
+        let mut out = Vec::new();
+        route_pane_hover(&mut input, Some(2), Some((12, 34)), &mut out);
+        assert_eq!(input.hovered_tab, Some(2));
+        assert_eq!(input.focused_tab, Some(1));
+        assert_eq!(
+            out,
+            vec![
+                ViewerInputEvent::TargetPane {
+                    tab_id: 1,
+                    event: Box::new(ViewerInputEvent::PointerLeave),
+                },
+                ViewerInputEvent::TargetPane {
+                    tab_id: 2,
+                    event: Box::new(ViewerInputEvent::PointerMove { x: 12, y: 34 }),
+                },
+            ]
+        );
+        // Captured pane pins moves without changing hovered_tab or focused_tab.
+        input.captured_tab = Some(1);
+        out.clear();
+        route_pane_hover(&mut input, Some(2), Some((5, 6)), &mut out);
+        assert_eq!(input.hovered_tab, Some(2));
+        assert_eq!(input.focused_tab, Some(1));
+        assert_eq!(
+            out,
+            vec![ViewerInputEvent::TargetPane {
+                tab_id: 1,
+                event: Box::new(ViewerInputEvent::PointerMove { x: 5, y: 6 }),
+            }]
+        );
+    }
+
+    #[test]
+    fn pane_signed_page_point_preserves_negative_and_overflow_coords() {
+        let mut state = ShellState::new("default", Some("https://a.example/"));
+        state.apply_host_tab_sync(
+            &[
+                (1, "A".to_owned(), "https://a.example/".to_owned()),
+                (2, "B".to_owned(), "https://b.example/".to_owned()),
+            ],
+            Some(2),
+        );
+        let mut layout = compute_shell_layout(&state, 1200, 600);
+        layout.content = PixelRect {
+            x: 0,
+            y: 0,
+            width: 1200,
+            height: 600,
+        };
+        layout.panes = vec![
+            (
+                1,
+                PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 840,
+                    height: 600,
+                },
+            ),
+            (
+                2,
+                PixelRect {
+                    x: 840,
+                    y: 0,
+                    width: 360,
+                    height: 600,
+                },
+            ),
+        ];
+        assert_eq!(
+            pane_signed_page_point(&layout, 2, Some((1200, 600)), (800.0, 650.0)),
+            (-40, 650)
+        );
     }
 }

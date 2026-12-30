@@ -11,7 +11,8 @@ pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputE
     match event {
         ViewerInputEvent::AckFrame { .. }
         | ViewerInputEvent::PageResize { .. }
-        | ViewerInputEvent::FocusPane { .. } => None,
+        | ViewerInputEvent::FocusPane { .. }
+        | ViewerInputEvent::TargetPane { .. } => None,
         ViewerInputEvent::PointerMove { x, y } => Some(WireInputEvent::PointerMove { x, y }),
         ViewerInputEvent::PointerDown { x, y, button } => {
             Some(WireInputEvent::PointerDown { x, y, button })

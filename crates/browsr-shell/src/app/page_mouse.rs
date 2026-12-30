@@ -92,15 +92,21 @@ fn window_place(
 }
 
 impl ShellApp {
-    /// Remember a button when the last input is its press in the page.
-    pub(super) fn note_page_press(&mut self, state: ElementState, button: MouseButton) {
+    /// Remember a button when the last input is its press in the page. Returns `true` if recorded.
+    pub(super) fn note_page_press(&mut self, state: ElementState, button: MouseButton) -> bool {
         let is_press = matches!(
             self.pending_inputs.last(),
             Some(ViewerInputEvent::PointerDown { .. })
+        ) || matches!(
+            self.pending_inputs.last(),
+            Some(ViewerInputEvent::TargetPane { event, .. })
+                if matches!(event.as_ref(), ViewerInputEvent::PointerDown { .. })
         );
         if state == ElementState::Pressed && is_press {
             self.page_buttons.press(mouse_button_code(button));
+            return true;
         }
+        false
     }
 
     /// Send the release of a button that went down in the page, wherever the pointer is now.
@@ -117,18 +123,25 @@ impl ShellApp {
         if self.page_buttons.release(code) {
             let page_size = self.page_area.as_ref().map(|area| area.size());
             if let Some(layout) = ctx.last_layout.as_ref() {
-                let (x, y) = match ctx.captured_pane_tab_id {
-                    Some(cap_id) => crate::shell::pane_presentation::pane_local_page_place(
-                        layout, cap_id, page_size, at,
-                    ),
-                    None => page_place(layout.content, page_size, at),
+                let ev = match ctx.pane_input.captured_tab {
+                    Some(cap_id) => {
+                        let (x, y) = crate::shell::pane_presentation::pane_local_page_place(
+                            layout, cap_id, page_size, at,
+                        );
+                        ViewerInputEvent::TargetPane {
+                            tab_id: cap_id,
+                            event: Box::new(ViewerInputEvent::PointerUp { x, y, button: code }),
+                        }
+                    }
+                    None => {
+                        let (x, y) = page_place(layout.content, page_size, at);
+                        ViewerInputEvent::PointerUp { x, y, button: code }
+                    }
                 };
-                let button = code;
-                self.pending_inputs
-                    .push(ViewerInputEvent::PointerUp { x, y, button });
+                self.pending_inputs.push(ev);
             }
             if !self.page_buttons.any_down() {
-                ctx.captured_pane_tab_id = None;
+                ctx.pane_input.captured_tab = None;
             }
             if ctx.interaction.update_press_from_hit_map(at, false) {
                 ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
@@ -172,6 +185,15 @@ impl ShellApp {
         let (x, y) = ctx.last_pointer_phys;
         let at = ctx.transform.physical_to_css(x as f32, y as f32);
         let page_size = self.page_area.as_ref().map(|area| area.size());
+        if let Some(cap_id) = ctx.pane_input.captured_tab {
+            let (px, py) = crate::shell::pane_presentation::pane_signed_page_point(
+                layout, cap_id, page_size, at,
+            );
+            return Some(ViewerInputEvent::TargetPane {
+                tab_id: cap_id,
+                event: Box::new(ViewerInputEvent::DragStep { x: px, y: py }),
+            });
+        }
         let (x, y) = page_point(layout.content, page_size, at);
         Some(ViewerInputEvent::DragStep {
             x: x as i32,

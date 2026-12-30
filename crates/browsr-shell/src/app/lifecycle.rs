@@ -104,7 +104,8 @@ impl ShellApp {
                         ctx.omnibox_dragging = false;
                         ctx.split_dragging = false;
                         ctx.split_drag.reset();
-                        ctx.captured_pane_tab_id = None;
+                        ctx.pane_input.captured_tab = None;
+                        ctx.pane_input.hovered_tab = None;
                         ctx.home_search_dragging = false;
                         let _ = ctx.interaction.clear_hover();
                         let _ = ctx.interaction.clear_press();

@@ -129,6 +129,20 @@ async fn publish_visible_panes<A: EngineAdapter + 'static>(
     Ok(())
 }
 
+fn unwrap_sideband_target(
+    event: ViewerInputEvent,
+    bound_tab_id: u64,
+    bound_control_gen: u64,
+) -> (u64, Option<u64>, ViewerInputEvent, bool) {
+    match event {
+        ViewerInputEvent::TargetPane { tab_id, event } => {
+            let expected_gen = (tab_id == bound_tab_id).then_some(bound_control_gen);
+            (tab_id, expected_gen, *event, true)
+        }
+        other => (bound_tab_id, Some(bound_control_gen), other, false),
+    }
+}
+
 async fn handle_sideband_connection<A: EngineAdapter + 'static>(
     stream: UnixStream,
     state: Arc<BrowserServerState<A>>,
@@ -182,24 +196,61 @@ async fn handle_sideband_connection<A: EngineAdapter + 'static>(
             }
             continue;
         }
-        let Ok(tab) = state.get_tab(binding.tab_id).await else {
+        let (target_tab_id, expected_gen, inner_event, is_targeted) =
+            unwrap_sideband_target(event, binding.tab_id, binding.bound_control_gen);
+        let Ok(target) = state.get_tab(target_tab_id).await else {
+            if is_targeted {
+                continue;
+            }
             return;
         };
+        let control_gen = expected_gen.unwrap_or_else(|| target.arbiter.control_generation());
         if let Ok(Some(_)) = bridge
             .dispatch_input(
                 state.adapter(),
-                &tab.arbiter,
-                tab.root_frame_id,
-                binding.bound_control_gen,
-                event,
+                &target.arbiter,
+                target.root_frame_id,
+                control_gen,
+                inner_event,
             )
             .await
         {
-            let Ok(post_tab) = state.get_tab(binding.tab_id).await else {
-                return;
-            };
-            let _ =
-                publish_visible_panes(&state, &bridge, post_tab.window_id, post_tab.tab_id).await;
+            let _ = publish_visible_panes(&state, &bridge, target.window_id, binding.tab_id).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_pane_routes_to_target_tab_without_mutating_binding() {
+        let bound_tab_id = 1;
+        let bound_control_gen = 7;
+        let ev = ViewerInputEvent::TargetPane {
+            tab_id: 2,
+            event: Box::new(ViewerInputEvent::Wheel { dx: 0.0, dy: 120.0 }),
+        };
+        let (target_tab, expected_gen, inner, is_targeted) =
+            unwrap_sideband_target(ev, bound_tab_id, bound_control_gen);
+        assert!(is_targeted);
+        assert_eq!(target_tab, 2);
+        assert_eq!(expected_gen, None);
+        assert!(matches!(
+            inner,
+            ViewerInputEvent::Wheel { dx, dy } if dx.abs() < 1e-6 && (dy - 120.0).abs() < 1e-6
+        ));
+
+        let same = ViewerInputEvent::TargetPane {
+            tab_id: 1,
+            event: Box::new(ViewerInputEvent::PointerLeave),
+        };
+        let (target_tab, expected_gen, inner, is_targeted) =
+            unwrap_sideband_target(same, bound_tab_id, bound_control_gen);
+        assert!(is_targeted);
+        assert_eq!(target_tab, 1);
+        assert_eq!(expected_gen, Some(bound_control_gen));
+        assert!(matches!(inner, ViewerInputEvent::PointerLeave));
     }
 }

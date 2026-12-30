@@ -411,6 +411,30 @@ async fn assert_split_ratio_scroll_and_focus(
     let (_, _, scroll_b) = read_pane_metrics(&h._state, tab_b).await;
     assert!(scroll_a > 0, "pane A must scroll independently");
     assert_eq!(scroll_b, 0, "pane B scrollY must remain 0");
+    // Targeted wheel on inactive pane B scrolls B without stealing keyboard focus from A.
+    let _ = h
+        .client
+        .send_input(&ViewerInputEvent::TargetPane {
+            tab_id: tab_b,
+            event: Box::new(ViewerInputEvent::Wheel { dx: 0.0, dy: 200.0 }),
+        })
+        .await;
+    let (_, _, scroll_b_targeted) = wait_for_pane_metrics(
+        &h._state,
+        tab_b,
+        |_, _, s| s > 0,
+        "targeted wheel scrolls pane B",
+    )
+    .await;
+    assert!(
+        scroll_b_targeted > 0,
+        "pane B must scroll on targeted wheel"
+    );
+    assert_eq!(
+        h._state.active_tab_id(DESKTOP_WINDOW_ID),
+        Some(tab_a),
+        "targeted wheel on pane B must preserve keyboard focus on pane A"
+    );
     let _ = h
         .client
         .send_input(&ViewerInputEvent::FocusPane { tab_id: tab_b })

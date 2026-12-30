@@ -179,6 +179,13 @@ pub enum ViewerInputEvent {
         /// Identifier of the tab whose pane should receive focus and input.
         tab_id: u64,
     },
+    /// Route a viewer input event to a specific pane tab without changing keyboard focus.
+    TargetPane {
+        /// Identifier of the tab whose pane should receive `event`.
+        tab_id: u64,
+        /// Inner viewer input event addressed to `tab_id`.
+        event: Box<ViewerInputEvent>,
+    },
     /// Acknowledgement that the viewer consumed `frame_id`.
     AckFrame {
         /// Identifier of the acknowledged frame.

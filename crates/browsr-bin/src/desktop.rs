@@ -425,7 +425,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
                 }
             }
             (show, held) = session.area.finished() => session.finish_resize(show, held).await,
-            () = sleep_until_or_pending(resize_at) => {
+            () = async { match resize_at { Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await, None => std::future::pending().await } } => {
                 let held = session.area.run_due(state);
                 session.send_input(held);
             }
@@ -503,25 +503,16 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
     }
 
     fn is_visible_tab(&self, tab_id: u64) -> bool {
-        self.active_tab() == Some(tab_id)
-            || self
-                .state
-                .ui_split_tree_for_window(DESKTOP_WINDOW_ID)
-                .is_some_and(|t| t.contains_tab(tab_id))
+        self.visible_tab_ids().contains(&tab_id)
     }
 
     fn visible_tab_ids(&self) -> Vec<u64> {
-        let tree = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID);
-        tree.map_or_else(
-            || self.active_tab().into_iter().collect(),
-            |t| t.leaf_tab_ids(),
-        )
-    }
-
-    fn show_visible_tabs(&mut self) {
-        self.visible_tab_ids()
-            .into_iter()
-            .for_each(|id| self.pages.show(id));
+        self.state
+            .ui_split_tree_for_window(DESKTOP_WINDOW_ID)
+            .map_or_else(
+                || self.active_tab().into_iter().collect(),
+                |t| t.leaf_tab_ids(),
+            )
     }
 
     async fn show_first_page(&mut self) {
@@ -537,7 +528,9 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         if let Err(e) = res {
             eprintln!("browsr desktop: sync_window_pane_viewports: {e}");
         }
-        self.show_visible_tabs();
+        for id in self.visible_tab_ids() {
+            self.pages.show(id);
+        }
     }
 
     async fn sync_tabs(&mut self) {
@@ -585,11 +578,13 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
     }
 
     fn send_input(&mut self, events: impl IntoIterator<Item = ViewerInputEvent>) {
-        let Some(tab_id) = self.active_tab() else {
-            return;
-        };
+        let active = self.active_tab();
         for event in events {
-            self.pages.input(tab_id, event);
+            if let ViewerInputEvent::TargetPane { tab_id, event } = event {
+                self.pages.input(tab_id, *event);
+            } else if let Some(tab_id) = active {
+                self.pages.input(tab_id, event);
+            }
         }
     }
 
@@ -597,7 +592,9 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         if show {
             self.pages.set_image_size(self.area.image());
             self.scheduler.sync_tabs().await;
-            self.show_visible_tabs();
+            for id in self.visible_tab_ids() {
+                self.pages.show(id);
+            }
         }
         self.send_input(held);
     }
@@ -683,12 +680,14 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
             form,
         } = *event
         {
-            let question = HostEvent::FormResendNeeded {
+            self.form_questions.insert(
                 tab_id,
-                delta,
-                form,
-            };
-            self.form_questions.insert(tab_id, question);
+                HostEvent::FormResendNeeded {
+                    tab_id,
+                    delta,
+                    form,
+                },
+            );
         }
     }
 
@@ -780,21 +779,22 @@ async fn next_turn(
     wake: Option<&tokio::sync::Notify>,
 ) -> bool {
     let woken = async {
-        match wake {
-            Some(wake) => wake.notified().await,
-            None => std::future::pending().await,
+        if let Some(w) = wake {
+            w.notified().await
+        } else {
+            std::future::pending().await
+        }
+    };
+    let sleep = async {
+        if let Some(at) = deadline {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await
+        } else {
+            std::future::pending().await
         }
     };
     tokio::select! {
         () = woken => true,
-        () = sleep_until_or_pending(deadline) => false,
-    }
-}
-
-async fn sleep_until_or_pending(deadline: Option<std::time::Instant>) {
-    match deadline {
-        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
-        None => std::future::pending().await,
+        () = sleep => false,
     }
 }
 
