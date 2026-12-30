@@ -131,7 +131,18 @@ async fn acceptance_settings_counterfactual_and_cold_restart() -> TestResult {
 async fn acceptance_zoom_scales_rendered_geometry_and_resets() -> TestResult {
     let html = r#"<!doctype html>
 <html>
-<body style="margin:0"><div id="box" style="width:200px;height:100px">zoom-box</div></body>
+<body style="margin:0">
+<div id="box" style="width:200px;height:100px;background:#ff0000">zoom-box</div>
+<button id="probe">probe</button>
+<pre id="out">pending</pre>
+<script>
+function report() {
+  document.getElementById('out').textContent = 'dpr=' + window.devicePixelRatio + ';w=' + window.innerWidth;
+}
+document.getElementById('probe').addEventListener('click', report);
+report();
+</script>
+</body>
 </html>"#;
     let (url, shutdown_tx, server_task) = spawn_html_server(html, "/zoom").await?;
     let daemon = ServeDaemon::start("zoom", None).await?;
@@ -146,55 +157,139 @@ async fn acceptance_zoom_scales_rendered_geometry_and_resets() -> TestResult {
     )
     .await?;
     assert_eq!(opened["status"], "exited", "browser.open failed: {opened}");
+    let tab_id = opened["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_id")?;
 
-    let zoom_150 = run_cap_job(
+    let (base_dpr, base_w) =
+        probe_viewport_metrics(&daemon.socket_path, &sid, &token, tab_id).await?;
+    assert!(
+        (base_dpr - 1.0).abs() < 0.01,
+        "expected base dpr 1.0, got {base_dpr}"
+    );
+    assert!(base_w > 0.0, "expected positive base width, got {base_w}");
+
+    for _ in 0..2 {
+        let zoomed = run_cap_job(
+            &daemon.socket_path,
+            &sid,
+            &token,
+            "browser.ui.shortcut_invoke",
+            json!({ "shortcut": "ctrl++" }),
+        )
+        .await?;
+        assert_eq!(zoomed["status"], "exited", "ui.zoom.in failed: {zoomed}");
+    }
+    let ui_zoomed = read_resource(&daemon.socket_path, &sid, &token, "state://browser/ui").await?;
+    let zoomed_milli = ui_zoomed["value"]["state"]["zoom_milli"]
+        .as_u64()
+        .ok_or("missing zoom_milli in zoomed state://browser/ui")?;
+    assert!(
+        zoomed_milli > 1000,
+        "expected zoomed zoom_milli > 1000, got {zoomed_milli}"
+    );
+    let (zoom_dpr, zoom_w) =
+        probe_viewport_metrics(&daemon.socket_path, &sid, &token, tab_id).await?;
+    assert!(zoom_dpr > 1.0, "expected zoomed dpr > 1.0, got {zoom_dpr}");
+    assert!(
+        zoom_w < base_w,
+        "expected zoomed innerWidth ({zoom_w}) < baseline ({base_w})"
+    );
+
+    let reset = run_cap_job(
         &daemon.socket_path,
         &sid,
         &token,
-        "browser.settings",
-        json!({ "action": "set", "key": "default_zoom_milli", "value": 1500 }),
+        "browser.ui.shortcut_invoke",
+        json!({ "shortcut": "ctrl+0" }),
     )
     .await?;
-    assert_eq!(zoom_150["status"], "exited", "zoom 150 failed: {zoom_150}");
-
-    let got_150 = run_cap_job(
-        &daemon.socket_path,
-        &sid,
-        &token,
-        "browser.settings",
-        json!({ "action": "get" }),
-    )
-    .await?;
-    assert_eq!(got_150["result"]["settings"]["default_zoom_percent"], 150);
-
-    let zoom_100 = run_cap_job(
-        &daemon.socket_path,
-        &sid,
-        &token,
-        "browser.settings",
-        json!({ "action": "set", "key": "default_zoom_milli", "value": 1000 }),
-    )
-    .await?;
-    assert_eq!(zoom_100["status"], "exited", "zoom 100 failed: {zoom_100}");
-
-    let got_100 = run_cap_job(
-        &daemon.socket_path,
-        &sid,
-        &token,
-        "browser.settings",
-        json!({ "action": "get" }),
-    )
-    .await?;
-    assert_eq!(got_100["result"]["settings"]["default_zoom_percent"], 100);
+    assert_eq!(reset["status"], "exited", "ui.zoom.reset failed: {reset}");
+    let ui_reset = read_resource(&daemon.socket_path, &sid, &token, "state://browser/ui").await?;
+    let reset_milli = ui_reset["value"]["state"]["zoom_milli"]
+        .as_u64()
+        .ok_or("missing zoom_milli in reset state://browser/ui")?;
+    assert_eq!(reset_milli, 1000, "expected reset zoom_milli == 1000");
+    let (reset_dpr, reset_w) =
+        probe_viewport_metrics(&daemon.socket_path, &sid, &token, tab_id).await?;
+    assert!(
+        (reset_dpr - 1.0).abs() < 0.01,
+        "expected reset dpr == 1.0, got {reset_dpr}"
+    );
+    assert!(
+        (reset_w - base_w).abs() < 1.0,
+        "expected reset innerWidth ({reset_w}) == baseline ({base_w})"
+    );
 
     let _ = shutdown_tx.send(());
     let _ = server_task.await;
     Ok(())
 }
 
+async fn probe_viewport_metrics(
+    socket_path: &std::path::Path,
+    sid: &str,
+    token: &str,
+    tab_id: u64,
+) -> TestResult<(f64, f64)> {
+    let obs_btn = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.find",
+        json!({ "tab_id": tab_id, "query": "probe" }),
+    )
+    .await?;
+    assert_eq!(obs_btn["status"], "exited", "find probe failed: {obs_btn}");
+    let opaque_ref = obs_btn["result"]["matches"][0]["opaque_ref"]
+        .as_str()
+        .ok_or_else(|| format!("missing opaque_ref in browser.find result: {obs_btn}"))?;
+    let clicked = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.act",
+        json!({ "opaque_ref": opaque_ref, "action": "activate" }),
+    )
+    .await?;
+    assert_eq!(clicked["status"], "exited", "click probe failed: {clicked}");
+    let obs = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.observe",
+        json!({ "tab_id": tab_id, "max_nodes": 64 }),
+    )
+    .await?;
+    assert_eq!(obs["status"], "exited", "observe failed: {obs}");
+    let text = obs["result"]["nodes"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|n| {
+                    n["label"]
+                        .as_str()
+                        .or_else(|| n["text"].as_str())
+                        .or_else(|| n["name"].as_str())
+                })
+                .find(|s| s.starts_with("dpr=") && s.contains(";w="))
+        })
+        .ok_or_else(|| format!("missing dpr=/w= readout in observe: {obs}"))?;
+    let (dpr_part, w_part) = text.split_once(";w=").ok_or("malformed dpr/w readout")?;
+    let dpr = dpr_part
+        .trim_start_matches("dpr=")
+        .parse::<f64>()
+        .map_err(|e| format!("bad dpr `{dpr_part}`: {e}"))?;
+    let w = w_part
+        .parse::<f64>()
+        .map_err(|e| format!("bad w `{w_part}`: {e}"))?;
+    Ok((dpr, w))
+}
+
 #[test]
 fn acceptance_inspect_all_11_stages_zero_raster() -> TestResult {
-    let url = "data:text/html,%3Ch1%3EInspect%20OK%3C%2Fh1%3E%3Cdiv%20id%3D%22b%22%20style%3D%22width%3A120px%3Bheight%3A40px%22%3Ebox%3C%2Fdiv%3E";
+    let url = "data:text/html,%3C!doctype%20html%3E%3Chtml%3E%3Chead%3E%3Cstyle%3Ebody%7Bfont-family%3A%22CustomBrand%22%2CGeorgia%2Cserif%7Dbutton%7Bcolor%3Ablack%7D.primary%7Bcolor%3Ablue%7D%23checkout%7Bcolor%3Ared%20!important%7D%3C%2Fstyle%3E%3C%2Fhead%3E%3Cbody%3E%3Cbutton%20id%3D%22checkout%22%20class%3D%22primary%22%20style%3D%22background%3A%23eee%3Bborder%3A2px%20solid%20%23333%3Bbox-shadow%3A2px%202px%204px%20%23000%3Bopacity%3A0.8%3Btransform%3AtranslateX(10px)%22%3EBuy%3C%2Fbutton%3E%3C%2Fbody%3E%3C%2Fhtml%3E";
     for stage in ALL_INSPECT_STAGES {
         let output = Command::new(env!("CARGO_BIN_EXE_browsr"))
             .arg("inspect")
@@ -208,20 +303,229 @@ fn acceptance_inspect_all_11_stages_zero_raster() -> TestResult {
             String::from_utf8_lossy(&output.stderr)
         );
         let parsed: Value = serde_json::from_slice(&output.stdout)?;
-        assert!(parsed.is_object(), "expected JSON object for stage {stage}");
-        if *stage == "performance"
-            && let Some(allocs) = parsed
-                .get("raster_allocs")
-                .or_else(|| parsed.get("payload").and_then(|p| p.get("raster_allocs")))
-                .and_then(Value::as_u64)
-        {
+        let data = parsed
+            .get("payload")
+            .and_then(|p| p.get("data"))
+            .ok_or_else(|| format!("missing payload.data for stage {stage}: {parsed}"))?;
+        assert_inspect_stage(stage, data)?;
+    }
+
+    let png_path = std::env::temp_dir().join(format!(
+        "browsr-accept-inspect-control-{}.png",
+        std::process::id()
+    ));
+    let shot = Command::new(env!("CARGO_BIN_EXE_browsr"))
+        .arg("screenshot")
+        .arg(url)
+        .arg("--output")
+        .arg(&png_path)
+        .output()?;
+    assert!(
+        shot.status.success(),
+        "browsr screenshot control failed: stderr={}",
+        String::from_utf8_lossy(&shot.stderr)
+    );
+    let bytes = std::fs::read(&png_path)?;
+    let _ = std::fs::remove_file(&png_path);
+    assert!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "expected PNG magic header in screenshot output"
+    );
+    Ok(())
+}
+
+fn assert_inspect_stage(stage: &str, data: &Value) -> TestResult {
+    match stage {
+        "cascade" => {
+            let rules = data.as_array().ok_or("cascade data must be array")?;
+            let has_winner = rules.iter().any(|r| {
+                r["selector"] == "#checkout"
+                    && r["declarations"].as_array().is_some_and(|ds| {
+                        ds.iter()
+                            .any(|d| d["important"] == true && d["won"] == true)
+                    })
+            });
+            let has_overridden = rules.iter().any(|r| {
+                matches!(r["selector"].as_str(), Some("button" | ".primary"))
+                    && r["declarations"]
+                        .as_array()
+                        .is_some_and(|ds| ds.iter().any(|d| d["won"] == false))
+            });
+            assert!(has_winner, "missing winning #checkout rule in {rules:?}");
+            assert!(
+                has_overridden,
+                "missing overridden button/.primary rule in {rules:?}"
+            );
+        }
+        "paint" => {
+            let ops = data.as_array().ok_or("paint data must be array")?;
+            let kinds: Vec<&str> = ops.iter().filter_map(|op| op["kind"].as_str()).collect();
+            for expected in ["background", "border", "box-shadow", "text"] {
+                assert!(
+                    kinds.contains(&expected),
+                    "missing paint op {expected} in {kinds:?}"
+                );
+            }
+        }
+        "layers" => {
+            let layers = data.as_array().ok_or("layers data must be array")?;
+            assert!(
+                layers.len() >= 2,
+                "expected >= 2 compositor layers, got {layers:?}"
+            );
+        }
+        "fonts" => {
+            let chain = data["fallback_chain"]
+                .as_array()
+                .ok_or("fonts.fallback_chain must be array")?;
+            let names: Vec<&str> = chain.iter().filter_map(Value::as_str).collect();
+            assert!(!names.is_empty(), "fonts.fallback_chain must be non-empty");
+            assert_ne!(
+                names,
+                vec!["sans-serif", "serif", "monospace"],
+                "fonts.fallback_chain must reflect document fonts, not static defaults"
+            );
+        }
+        "performance" => {
+            let allocs = data["raster_allocs"]
+                .as_u64()
+                .ok_or("missing required raster_allocs in performance stage")?;
             assert_eq!(
                 allocs, 0,
                 "inspect performance must not allocate raster buffers"
             );
         }
+        _ => {}
     }
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acceptance_split_pane_and_theme_single_authority() -> TestResult {
+    let html = r#"<!doctype html><html><body><p>pane</p></body></html>"#;
+    let (url, shutdown_tx, server_task) = spawn_html_server(html, "/split").await?;
+    let daemon = ServeDaemon::start("split-theme", None).await?;
+    let (sid, token) = open_session(&daemon.socket_path).await?;
+
+    for _ in 0..2 {
+        let opened = run_cap_job(
+            &daemon.socket_path,
+            &sid,
+            &token,
+            "browser.open",
+            json!({ "url": url }),
+        )
+        .await?;
+        assert_eq!(opened["status"], "exited", "browser.open failed: {opened}");
+    }
+
+    let initial_settings = run_cap_job(
+        &daemon.socket_path,
+        &sid,
+        &token,
+        "browser.settings",
+        json!({ "action": "get" }),
+    )
+    .await?;
+    let initial_dark = initial_settings["result"]["theme_dark"]
+        .as_bool()
+        .ok_or("missing theme_dark")?;
+
+    let toggled_theme = run_cap_job(
+        &daemon.socket_path,
+        &sid,
+        &token,
+        "browser.ui.shortcut_invoke",
+        json!({ "shortcut": "ctrl+shift+d" }),
+    )
+    .await?;
+    assert_eq!(
+        toggled_theme["status"], "exited",
+        "ui.theme.toggle failed: {toggled_theme}"
+    );
+    let after_settings = run_cap_job(
+        &daemon.socket_path,
+        &sid,
+        &token,
+        "browser.settings",
+        json!({ "action": "get" }),
+    )
+    .await?;
+    assert_eq!(
+        after_settings["result"]["theme_dark"].as_bool(),
+        Some(!initial_dark),
+        "expected theme_dark to flip cleanly in one step"
+    );
+
+    let split_control_id = find_split_control_id(&daemon.socket_path, &sid, &token).await?;
+
+    let split_on = run_cap_job(
+        &daemon.socket_path,
+        &sid,
+        &token,
+        "browser.ui.chrome_control_invoke",
+        json!({ "control_id": split_control_id }),
+    )
+    .await?;
+    assert_eq!(
+        split_on["status"], "exited",
+        "split toggle ON failed: {split_on}"
+    );
+    let ui_on = read_resource(&daemon.socket_path, &sid, &token, "state://browser/ui").await?;
+    assert_eq!(
+        ui_on["value"]["state"]["split_pane_open"], true,
+        "expected split_pane_open == true: {ui_on}"
+    );
+
+    let split_off = run_cap_job(
+        &daemon.socket_path,
+        &sid,
+        &token,
+        "browser.ui.chrome_control_invoke",
+        json!({ "control_id": split_control_id }),
+    )
+    .await?;
+    assert_eq!(
+        split_off["status"], "exited",
+        "split toggle OFF failed: {split_off}"
+    );
+    let ui_off = read_resource(&daemon.socket_path, &sid, &token, "state://browser/ui").await?;
+    assert_eq!(
+        ui_off["value"]["state"]["split_pane_open"], false,
+        "expected split_pane_open == false: {ui_off}"
+    );
+
+    let _ = shutdown_tx.send(());
+    let _ = server_task.await;
+    Ok(())
+}
+
+async fn find_split_control_id(
+    socket_path: &std::path::Path,
+    sid: &str,
+    token: &str,
+) -> TestResult<String> {
+    let controls = run_cap_job(
+        socket_path,
+        sid,
+        token,
+        "browser.ui.chrome_controls_list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(
+        controls["status"], "exited",
+        "chrome_controls_list failed: {controls}"
+    );
+    Ok(controls["result"]["controls"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|c| c["command"] == "ui.split_pane.toggle" || c["key"] == "split.toggle")
+        })
+        .and_then(|c| c["id"].as_str())
+        .ok_or_else(|| format!("missing split.toggle control in {controls}"))?
+        .to_owned())
 }
 
 #[tokio::test(flavor = "multi_thread")]
