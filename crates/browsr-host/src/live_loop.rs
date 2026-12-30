@@ -373,7 +373,13 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
 
     pub(crate) fn is_foreground(&self, tab_id: u64) -> bool {
         match self.window_id {
-            Some(wid) => self.state.active_tab_id(wid) == Some(tab_id),
+            Some(wid) => {
+                self.state.active_tab_id(wid) == Some(tab_id)
+                    || self
+                        .state
+                        .ui_split_tree_for_window(wid)
+                        .is_some_and(|tree| tree.contains_tab(tab_id))
+            }
             None => true,
         }
     }

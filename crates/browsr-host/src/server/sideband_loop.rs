@@ -82,20 +82,6 @@ async fn collect_surface_candidates<A: EngineAdapter + 'static>(
     candidates
 }
 
-fn collect_split_tab_ids(node: &browsr_ui::SplitNode, out: &mut Vec<u64>) {
-    match node {
-        browsr_ui::SplitNode::Leaf { tab_id } => {
-            if !out.contains(tab_id) {
-                out.push(*tab_id);
-            }
-        }
-        browsr_ui::SplitNode::Split { first, second, .. } => {
-            collect_split_tab_ids(first, out);
-            collect_split_tab_ids(second, out);
-        }
-    }
-}
-
 async fn capture_and_publish<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     bridge: &ViewerBridge,
@@ -128,13 +114,11 @@ async fn publish_visible_panes<A: EngineAdapter + 'static>(
     window_id: u64,
     fallback_tab_id: u64,
 ) -> Result<(), HostError> {
-    let mut pane_ids = Vec::new();
-    if let Some(tree) = state.ui_split_tree_for_window(window_id) {
-        collect_split_tab_ids(&tree, &mut pane_ids);
-    }
-    if pane_ids.is_empty() {
-        pane_ids.push(fallback_tab_id);
-    }
+    let pane_ids = state
+        .ui_split_tree_for_window(window_id)
+        .map(|tree| tree.leaf_tab_ids())
+        .filter(|ids| !ids.is_empty())
+        .unwrap_or_else(|| vec![fallback_tab_id]);
     for tid in pane_ids {
         if let Ok(tab) = state.get_tab(tid).await
             && tab.root_frame_id != 0

@@ -189,14 +189,28 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         let window = self
             .with_ui_state(|ui| ui.page_window())
             .unwrap_or_default();
+        if !window.visible {
+            return WirePageAttention::Hidden;
+        }
         let is_active = window
             .window_id
             .and_then(|id| self.active_tab_id(id))
             .is_none_or(|active| active == tab_id);
-        match (window.visible && is_active, window.focused) {
-            (false, _) => WirePageAttention::Hidden,
-            (true, false) => WirePageAttention::Visible,
-            (true, true) => WirePageAttention::Focused,
+        if is_active {
+            return if window.focused {
+                WirePageAttention::Focused
+            } else {
+                WirePageAttention::Visible
+            };
+        }
+        let is_in_split = window
+            .window_id
+            .and_then(|id| self.ui_split_tree_for_window(id))
+            .is_some_and(|tree| tree.contains_tab(tab_id));
+        if is_in_split {
+            WirePageAttention::Visible
+        } else {
+            WirePageAttention::Hidden
         }
     }
 

@@ -63,6 +63,39 @@ impl SplitNode {
         f32::from(ratio_milli.clamp(Self::MIN_RATIO_MILLI, Self::MAX_RATIO_MILLI)) / 1000.0
     }
 
+    /// Return `true` when `tab_id` appears in any leaf of this split tree.
+    #[must_use]
+    pub fn contains_tab(&self, tab_id: u64) -> bool {
+        match self {
+            Self::Leaf { tab_id: id } => *id == tab_id,
+            Self::Split { first, second, .. } => {
+                first.contains_tab(tab_id) || second.contains_tab(tab_id)
+            }
+        }
+    }
+
+    /// Return all unique leaf `tab_id`s in deterministic left-to-right / top-to-bottom order.
+    #[must_use]
+    pub fn leaf_tab_ids(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        self.collect_leaf_tab_ids(&mut out);
+        out
+    }
+
+    fn collect_leaf_tab_ids(&self, out: &mut Vec<u64>) {
+        match self {
+            Self::Leaf { tab_id } => {
+                if !out.contains(tab_id) {
+                    out.push(*tab_id);
+                }
+            }
+            Self::Split { first, second, .. } => {
+                first.collect_leaf_tab_ids(out);
+                second.collect_leaf_tab_ids(out);
+            }
+        }
+    }
+
     /// Compute the `(tab_id, PixelRect)` list for all leaves strictly clamped inside `bounds`.
     #[must_use]
     pub fn layout_pixel_rects(&self, bounds: PixelRect) -> Vec<(u64, PixelRect)> {
@@ -161,5 +194,33 @@ mod tests {
         assert_eq!(rects[1].1.height, 240);
         assert_eq!(rects[2].0, 3);
         assert_eq!(rects[2].1.height, 360);
+    }
+
+    #[test]
+    fn contains_tab_and_leaf_tab_ids_cover_leaf_pair_and_nested() {
+        let leaf = SplitNode::Leaf { tab_id: 7 };
+        assert!(leaf.contains_tab(7));
+        assert!(!leaf.contains_tab(8));
+        assert_eq!(leaf.leaf_tab_ids(), vec![7]);
+
+        let pair = SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_milli: 500,
+            first: Box::new(SplitNode::Leaf { tab_id: 3 }),
+            second: Box::new(SplitNode::Leaf { tab_id: 1 }),
+        };
+        assert!(pair.contains_tab(3) && pair.contains_tab(1));
+        assert!(!pair.contains_tab(2));
+        assert_eq!(pair.leaf_tab_ids(), vec![3, 1]);
+
+        let nested = SplitNode::Split {
+            axis: SplitAxis::Vertical,
+            ratio_milli: 400,
+            first: Box::new(pair),
+            second: Box::new(SplitNode::Leaf { tab_id: 9 }),
+        };
+        assert!(nested.contains_tab(9));
+        assert!(!nested.contains_tab(4));
+        assert_eq!(nested.leaf_tab_ids(), vec![3, 1, 9]);
     }
 }

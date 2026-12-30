@@ -504,28 +504,44 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         }
     }
 
+    fn is_visible_tab(&self, tab_id: u64) -> bool {
+        self.active_tab() == Some(tab_id)
+            || self
+                .state
+                .ui_split_tree_for_window(DESKTOP_WINDOW_ID)
+                .is_some_and(|t| t.contains_tab(tab_id))
+    }
+
+    fn visible_tab_ids(&self) -> Vec<u64> {
+        let tree = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID);
+        tree.map_or_else(
+            || self.active_tab().into_iter().collect(),
+            |t| t.leaf_tab_ids(),
+        )
+    }
+
+    fn show_visible_tabs(&mut self) {
+        self.visible_tab_ids()
+            .into_iter()
+            .for_each(|id| self.pages.show(id));
+    }
+
     async fn show_first_page(&mut self) {
         self.shown_tab = self.active_tab();
         self.sync_tabs().await;
         if let Some(tab_id) = self.active_tab() {
             load_sleeping_tab(self.state, &mut self.scheduler, tab_id).await;
-            self.pages.show(tab_id);
         }
-        if let Some(tree) = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID) {
-            for (id, _) in tree.layout_pixel_rects(browsr_ui::PixelRect::ZERO) {
-                self.pages.show(id);
-            }
-        }
+        self.show_visible_tabs();
     }
 
-    /// Follow opened and closed tabs. The active page needs no second image.
     async fn sync_tabs(&mut self) {
         self.scheduler.sync_tabs().await;
         self.pages.retain_open();
-        if let Some(tab_id) = self.active_tab()
-            && let Ok(tab) = self.state.get_tab(tab_id).await
-        {
-            self.scheduler.mark_rendered(tab_id, tab.mutation_seq);
+        for tab_id in self.visible_tab_ids() {
+            if let Ok(tab) = self.state.get_tab(tab_id).await {
+                self.scheduler.mark_rendered(tab_id, tab.mutation_seq);
+            }
         }
         self.follow_active_tab();
     }
@@ -576,9 +592,7 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         if show {
             self.pages.set_image_size(self.area.image());
             self.scheduler.sync_tabs().await;
-            if let Some(tab_id) = self.active_tab() {
-                self.pages.show(tab_id);
-            }
+            self.show_visible_tabs();
         }
         self.send_input(held);
     }
@@ -690,7 +704,7 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
                 self.form_questions.remove(&update.tab_id);
                 self.pages.read_title(update.tab_id);
             }
-            if self.active_tab() == Some(update.tab_id) {
+            if self.is_visible_tab(update.tab_id) {
                 self.pages.show(update.tab_id);
             }
         }

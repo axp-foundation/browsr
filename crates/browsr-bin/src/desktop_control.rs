@@ -86,6 +86,16 @@ pub(crate) async fn handle_desktop_control<A: EngineAdapter + 'static>(
         });
         return;
     }
+    if matches!(command, ShellControlCommand::ToggleSplitPane { .. }) {
+        let tx = ctx.downloads.event_tx.clone();
+        apply_control_command(ctx.state, ctx.control_state, Some(&tx), command).await;
+        if let Some(tree) = ctx.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID) {
+            tree.leaf_tab_ids()
+                .into_iter()
+                .for_each(|id| ctx.pages.show(id));
+        }
+        return;
+    }
     if let ShellControlCommand::SetDevToolsOpen { open } = command {
         ctx.pages.set_devtools_open(open);
         ctx.state
@@ -144,19 +154,18 @@ fn handle_navigation_control<A: EngineAdapter + 'static>(
                     }
                 });
         }
-        ShellControlCommand::Back { tab_id } => {
+        ShellControlCommand::Back { tab_id }
+        | ShellControlCommand::Forward { tab_id }
+        | ShellControlCommand::Reload { tab_id } => {
+            let kind = match command {
+                ShellControlCommand::Back { .. } => HistoryNavKind::Back,
+                ShellControlCommand::Forward { .. } => HistoryNavKind::Forward,
+                _ => HistoryNavKind::Reload,
+            };
             ctx.state
                 .prompt_coordinator()
                 .cancel_tab(tab_id, Some(&ctx.downloads.event_tx));
-            ctx.scheduler
-                .spawn_history_navigation(tab_id, HistoryNavKind::Back);
-        }
-        ShellControlCommand::Forward { tab_id } => {
-            ctx.state
-                .prompt_coordinator()
-                .cancel_tab(tab_id, Some(&ctx.downloads.event_tx));
-            ctx.scheduler
-                .spawn_history_navigation(tab_id, HistoryNavKind::Forward);
+            ctx.scheduler.spawn_history_navigation(tab_id, kind);
         }
         ShellControlCommand::ResendForm {
             tab_id,
@@ -166,13 +175,6 @@ fn handle_navigation_control<A: EngineAdapter + 'static>(
             ctx.scheduler
                 .spawn_history_navigation(tab_id, HistoryNavKind::Resend { delta, form });
         }
-        ShellControlCommand::Reload { tab_id } => {
-            ctx.state
-                .prompt_coordinator()
-                .cancel_tab(tab_id, Some(&ctx.downloads.event_tx));
-            ctx.scheduler
-                .spawn_history_navigation(tab_id, HistoryNavKind::Reload);
-        }
         _ => {}
     }
 }
@@ -181,28 +183,25 @@ fn handle_navigation_control<A: EngineAdapter + 'static>(
 /// with a non-empty host and no ASCII control characters or embedded whitespace.
 pub(crate) fn validate_external_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    let rest = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
-        &trimmed[8..]
-    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
-        &trimmed[7..]
-    } else {
-        return Err(format!(
-            "OpenExternalUrl only permits http:// and https:// URLs (got `{trimmed}`)"
-        ));
-    };
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .ok_or_else(|| {
+            format!("OpenExternalUrl only permits http:// and https:// URLs (got `{trimmed}`)")
+        })?;
     if trimmed
         .bytes()
         .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return Err("OpenExternalUrl URL must not contain whitespace or control bytes".to_owned());
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = if let Some(rest_v6) = host_port.strip_prefix('[') {
-        rest_v6.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hp = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+    let host = hp
+        .strip_prefix('[')
+        .map_or_else(|| hp.split(':').next(), |v6| v6.split(']').next())
+        .unwrap_or("");
     if host.is_empty() {
         return Err(format!("OpenExternalUrl URL missing host: `{trimmed}`"));
     }
@@ -284,39 +283,31 @@ async fn select_tab<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     tab_id: u64,
 ) -> Option<u64> {
-    let selected = state.commands().select_tab(DESKTOP_WINDOW_ID, tab_id).await;
-    if let Err(err) = selected {
-        eprintln!("browsr desktop: select tab {tab_id} failed: {err}");
-        return None;
-    }
+    let res = state.commands().select_tab(DESKTOP_WINDOW_ID, tab_id).await;
+    res.inspect_err(|e| eprintln!("browsr desktop: select tab {tab_id}: {e}"))
+        .ok()?;
     Some(tab_id)
 }
 
-/// Remove `tab_id` at once and end its page beside the window loop.
-///
-/// Return the tab that the window shows next.
 async fn close_tab_with_policy<A: EngineAdapter + 'static>(
     state: &Arc<BrowserServerState<A>>,
     control_state: &DesktopControlState,
     profile_id: &str,
     tab_id: u64,
 ) -> Option<u64> {
-    let commands = state.commands();
+    let (commands, opts) = (state.commands(), ExecOptions::default());
     let closed = commands
-        .remove_tab(&ActorContext::Human, tab_id, &ExecOptions::default())
+        .remove_tab(&ActorContext::Human, tab_id, &opts)
         .await;
-    let next = match closed {
-        Ok(closed) => closed.next_active_tab_id,
-        Err(err) => {
-            eprintln!("browsr desktop: close tab {tab_id} failed: {err}");
-            return None;
-        }
-    };
+    let next = closed
+        .inspect_err(|e| eprintln!("browsr desktop: close tab {tab_id}: {e}"))
+        .ok()?
+        .next_active_tab_id;
     let page_state = Arc::clone(state);
     tokio::spawn(async move {
-        if let Err(err) = page_state.adapter().close(tab_id).await {
-            eprintln!("browsr desktop: end page of tab {tab_id} failed: {err}");
-        }
+        let _ = page_state.adapter().close(tab_id).await.inspect_err(|e| {
+            eprintln!("browsr desktop: end page of tab {tab_id}: {e}");
+        });
     });
     if let Some(next) = next {
         return select_tab(state, next).await;
@@ -324,10 +315,11 @@ async fn close_tab_with_policy<A: EngineAdapter + 'static>(
     if control_state.settings.last_tab_close_behavior != LastTabCloseBehavior::ShowHomePage {
         return None;
     }
-    commands
+    let opened = commands
         .open_sleeping_tab(DESKTOP_WINDOW_ID, Some(profile_id), HOME_URL)
-        .await
-        .map_err(|err| eprintln!("browsr desktop: open start page failed: {err}"))
+        .await;
+    opened
+        .inspect_err(|e| eprintln!("browsr desktop: open start page: {e}"))
         .ok()
 }
 
@@ -338,19 +330,22 @@ async fn apply_switch_workspace<A: EngineAdapter + 'static>(
     tab_id: Option<u64>,
     opts: &ExecOptions,
 ) -> Option<u64> {
-    if let Err(err) = state
+    state
         .commands()
         .switch_workspace(&ActorContext::Human, workspace_id, opts)
-    {
-        eprintln!("browsr desktop: switch_workspace({workspace_id}) failed: {err}");
-        return None;
-    }
+        .inspect_err(|e| eprintln!("browsr desktop: switch_workspace({workspace_id}): {e}"))
+        .ok()?;
     if let Some(payload) = state
         .build_state_snapshot("state://browser/workspaces")
         .await
     {
-        let rev = state.revision();
-        emit_state_snapshot(state, event_tx, "state://browser/workspaces", rev, payload);
+        emit_state_snapshot(
+            state,
+            event_tx,
+            "state://browser/workspaces",
+            state.revision(),
+            payload,
+        );
     }
     select_tab(state, tab_id?).await
 }
@@ -458,53 +453,37 @@ async fn apply_agent_action<A: EngineAdapter + 'static>(
     tab_id: u64,
     action: &str,
 ) {
-    let res = match action {
-        "takeover" | "pause" => {
-            state
-                .mutate_tab(tab_id, |tab| {
-                    let next_gen = tab.arbiter.request_human_control();
-                    tab.arbiter.finish_takeover();
-                    next_gen
-                })
-                .await
-        }
-        "resume" => {
-            state
-                .mutate_tab(tab_id, |tab| tab.arbiter.release_human_control(true))
-                .await
-        }
-        "disconnect" => {
-            state
-                .mutate_tab(tab_id, |tab| {
-                    tab.arbiter.detach();
-                    tab.surface_token = None;
-                    tab.arbiter.control_generation()
-                })
-                .await
-        }
-        other => {
-            eprintln!("browsr desktop: unsupported AgentControl action `{other}`");
-            return;
-        }
-    };
+    let res = state
+        .mutate_tab(tab_id, |tab| match action {
+            "takeover" | "pause" => {
+                let g = tab.arbiter.request_human_control();
+                tab.arbiter.finish_takeover();
+                Some(g)
+            }
+            "resume" => Some(tab.arbiter.release_human_control(true)),
+            "disconnect" => {
+                tab.arbiter.detach();
+                tab.surface_token = None;
+                Some(tab.arbiter.control_generation())
+            }
+            _ => None,
+        })
+        .await;
     match res {
-        Ok(next_gen) => {
-            // The host already refuses the agent. A busy page learns about it later.
+        Ok(Some(next_gen)) => {
             let state = Arc::clone(state);
             tokio::spawn(async move {
-                if let Err(err) = state.adapter().push_control_generation(next_gen).await {
-                    eprintln!(
-                        "browsr desktop: push_control_generation({next_gen}) failed for tab {tab_id}: {err}"
-                    );
+                if let Err(e) = state.adapter().push_control_generation(next_gen).await {
+                    eprintln!("browsr desktop: push_control_generation({next_gen}): {e}");
                 }
             });
         }
-        Err(err) => {
-            eprintln!("browsr desktop: agent control `{action}` failed for tab {tab_id}: {err}");
-        }
+        Ok(None) => eprintln!("browsr desktop: unsupported AgentControl action `{action}`"),
+        Err(e) => eprintln!("browsr desktop: agent control `{action}` tab {tab_id}: {e}"),
     }
 }
 
+#[cfg(feature = "sync")]
 fn apply_sync_configure<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     enabled: bool,
@@ -513,62 +492,50 @@ fn apply_sync_configure<A: EngineAdapter + 'static>(
     token_ref: Option<&str>,
     allow_loopback_http: bool,
 ) {
-    #[cfg(feature = "sync")]
-    {
-        match state.subsystems().configure_sync(
-            enabled,
-            backend,
-            endpoint,
-            token_ref,
-            allow_loopback_http,
-        ) {
-            Ok(status) => {
-                let rev = state.next_rev();
-                state.notify_state_changed("state://browser/sync", rev);
-                if enabled && !status.configured {
-                    eprintln!(
-                        "browsr desktop: SyncConfigure(enabled={enabled}, backend={backend}): sync engine not configured"
-                    );
-                }
-            }
-            Err(err) => {
-                eprintln!(
-                    "browsr desktop: SyncConfigure(enabled={enabled}, backend={backend}) failed: {err}"
-                );
+    let res = state.subsystems().configure_sync(
+        enabled,
+        backend,
+        endpoint,
+        token_ref,
+        allow_loopback_http,
+    );
+    match res {
+        Ok(status) => {
+            state.notify_state_changed("state://browser/sync", state.next_rev());
+            if enabled && !status.configured {
+                eprintln!("browsr desktop: SyncConfigure({backend}): sync engine not configured");
             }
         }
-    }
-    #[cfg(not(feature = "sync"))]
-    {
-        let _ = (
-            state,
-            enabled,
-            backend,
-            endpoint,
-            token_ref,
-            allow_loopback_http,
-        );
-        eprintln!("browsr desktop: SyncConfigure ignored (sync feature disabled at build time)");
+        Err(err) => eprintln!("browsr desktop: SyncConfigure({backend}) failed: {err}"),
     }
 }
 
+#[cfg(not(feature = "sync"))]
+fn apply_sync_configure<A: EngineAdapter + 'static>(
+    _: &BrowserServerState<A>,
+    _: bool,
+    _: &str,
+    _: Option<&str>,
+    _: Option<&str>,
+    _: bool,
+) {
+    eprintln!("browsr desktop: SyncConfigure ignored (sync feature disabled at build time)");
+}
+
+#[cfg(feature = "sync")]
 fn apply_sync_trigger<A: EngineAdapter + 'static>(state: &BrowserServerState<A>) {
-    #[cfg(feature = "sync")]
-    {
-        if let Err(err) = state.subsystems().sync_push() {
-            eprintln!("browsr desktop: SyncTrigger push failed: {err}");
-        }
-        if let Err(err) = state.subsystems().sync_pull() {
-            eprintln!("browsr desktop: SyncTrigger pull failed: {err}");
-        }
-        let rev = state.next_rev();
-        state.notify_state_changed("state://browser/sync", rev);
+    if let Err(err) = state.subsystems().sync_push() {
+        eprintln!("browsr desktop: SyncTrigger push: {err}");
     }
-    #[cfg(not(feature = "sync"))]
-    {
-        let _ = state;
-        eprintln!("browsr desktop: SyncTrigger ignored (sync feature disabled at build time)");
+    if let Err(err) = state.subsystems().sync_pull() {
+        eprintln!("browsr desktop: SyncTrigger pull: {err}");
     }
+    state.notify_state_changed("state://browser/sync", state.next_rev());
+}
+
+#[cfg(not(feature = "sync"))]
+fn apply_sync_trigger<A: EngineAdapter + 'static>(_: &BrowserServerState<A>) {
+    eprintln!("browsr desktop: SyncTrigger ignored (sync feature disabled at build time)");
 }
 
 async fn run_app_cmd<A: EngineAdapter + 'static>(
@@ -593,17 +560,16 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
 ) {
     match command {
         ShellControlCommand::TakeOver { tab_id } => {
-            apply_agent_action(state, tab_id, "takeover").await;
+            apply_agent_action(state, tab_id, "takeover").await
         }
         ShellControlCommand::ResumeAgent { tab_id } => {
-            apply_agent_action(state, tab_id, "resume").await;
+            apply_agent_action(state, tab_id, "resume").await
         }
         ShellControlCommand::AgentControl { action } => {
-            let Some(tab_id) = state.active_tab_id(DESKTOP_WINDOW_ID) else {
-                eprintln!("browsr desktop: AgentControl({action}) with no active tab");
-                return;
-            };
-            apply_agent_action(state, tab_id, &action).await;
+            match state.active_tab_id(DESKTOP_WINDOW_ID) {
+                Some(id) => apply_agent_action(state, id, &action).await,
+                None => eprintln!("browsr desktop: AgentControl({action}) with no active tab"),
+            }
         }
         ShellControlCommand::SettingsUpdate { key, value } => {
             apply_settings_update(state, control_state, event_tx, &key, &value).await;
@@ -612,18 +578,26 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
             tab_id,
             delta_milli,
         } => {
-            let cmd = BrowserCommand::SetTabZoom {
-                tab_id,
-                delta_milli,
-            };
-            run_app_cmd(state, event_tx, cmd).await;
+            run_app_cmd(
+                state,
+                event_tx,
+                BrowserCommand::SetTabZoom {
+                    tab_id,
+                    delta_milli,
+                },
+            )
+            .await;
         }
         ShellControlCommand::ResetZoom { tab_id } => {
             run_app_cmd(state, event_tx, BrowserCommand::ResetTabZoom { tab_id }).await;
         }
         ShellControlCommand::ToggleSplitPane { window_id } => {
-            let cmd = BrowserCommand::ToggleSplitPane { window_id };
-            run_app_cmd(state, event_tx, cmd).await;
+            run_app_cmd(
+                state,
+                event_tx,
+                BrowserCommand::ToggleSplitPane { window_id },
+            )
+            .await;
         }
         ShellControlCommand::SyncConfigure {
             enabled,
@@ -643,8 +617,12 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
         }
         ShellControlCommand::SyncTrigger => apply_sync_trigger(state),
         ShellControlCommand::ExtensionSetEnabled { id, enabled } => {
-            let cmd = BrowserCommand::ExtensionSetEnabled { id, enabled };
-            run_app_cmd(state, event_tx, cmd).await;
+            run_app_cmd(
+                state,
+                event_tx,
+                BrowserCommand::ExtensionSetEnabled { id, enabled },
+            )
+            .await;
         }
         other => eprintln!(
             "browsr desktop: unhandled control command {}",

@@ -49,6 +49,7 @@ struct PaneCaptureGeom {
     content_rect: (u32, u32, u32, u32),
     page_size: (u32, u32),
     canvas_bg: [u8; 4],
+    has_shell_renderer: bool,
 }
 
 async fn capture_scene_web_panes<A: EngineAdapter + 'static>(
@@ -72,7 +73,9 @@ async fn capture_scene_web_panes<A: EngineAdapter + 'static>(
             Ok(t) => t,
             Err(_) => continue,
         };
-        if pane_tab.root_frame_id == 0 || is_internal_browsr_url(&pane_tab.url) {
+        if pane_tab.root_frame_id == 0
+            || (geom.has_shell_renderer && is_internal_browsr_url(&pane_tab.url))
+        {
             continue;
         }
         let (cap_w, cap_h) = fit_capture_dims_to_pane(pw_target, ph_target, geom.page_size);
@@ -121,6 +124,18 @@ async fn capture_panes_for_scene<A: EngineAdapter + 'static>(
     }
     if !panes.is_empty() {
         return capture_scene_web_panes(state, tab, panes, geom).await;
+    }
+    if geom.has_shell_renderer && is_internal_browsr_url(&tab.url) {
+        return Ok((
+            Vec::new(),
+            0,
+            DamageRect {
+                x: content_x,
+                y: content_y,
+                width: pane_w,
+                height: pane_h,
+            },
+        ));
     }
     let (cap_w, cap_h) = fit_capture_dims_to_pane(pane_w, pane_h, geom.page_size);
     let (pw, ph, rgba, pane_redacted) = capture_masked_tab_rgba(state, tab, cap_w, cap_h).await?;
@@ -196,13 +211,6 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
         )
     };
 
-    let active_tab_is_internal_browsr = layout_input
-        .tabs
-        .iter()
-        .find(|t| t.active)
-        .or_else(|| layout_input.tabs.first())
-        .is_some_and(|t| is_internal_browsr_url(&t.url));
-    let skip_web_pane_capture = has_shell_renderer && active_tab_is_internal_browsr;
     let canvas_bg = if layout_input.theme_dark {
         DARK_CANVAS_BG
     } else {
@@ -216,15 +224,10 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
         content_rect: (content_x, content_y, pane_w, pane_h),
         page_size,
         canvas_bg,
+        has_shell_renderer,
     };
-    let (web_panes, mut redacted, web_pane_rect) = capture_panes_for_scene(
-        state,
-        tab,
-        &layout.panes,
-        &geom,
-        include_web_pane && !skip_web_pane_capture,
-    )
-    .await?;
+    let (web_panes, mut redacted, web_pane_rect) =
+        capture_panes_for_scene(state, tab, &layout.panes, &geom, include_web_pane).await?;
     barrier.frame_ready(tab.viewport_rev).map_err(exec_failed)?;
 
     let mut rgba = render_chrome_pixels(

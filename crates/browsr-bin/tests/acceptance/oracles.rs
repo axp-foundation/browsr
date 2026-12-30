@@ -888,3 +888,86 @@ async fn assert_close_collapses_split(
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acceptance_mixed_internal_and_external_split_captures_external_pane() -> TestResult {
+    let blue_html =
+        r#"<!doctype html><html><body style="margin:0;background:#0000ff">blue</body></html>"#;
+    let (blue_url, blue_stop, blue_task) = spawn_html_server(blue_html, "/blue").await?;
+    let daemon = ServeDaemon::start("split-mixed", None).await?;
+    let (sid, token) = open_session(&daemon.socket_path).await?;
+    let sock = &daemon.socket_path;
+
+    let tab_ext = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.open",
+        json!({ "url": blue_url }),
+    )
+    .await?["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_ext")?;
+    let tab_int = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.open",
+        json!({ "url": "browsr://settings" }),
+    )
+    .await?["result"]["tab_id"]
+        .as_u64()
+        .ok_or("missing tab_int")?;
+
+    let split_id = find_split_control_id(sock, &sid, &token).await?;
+    let toggled = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.ui.chrome_control_invoke",
+        json!({ "control_id": split_id }),
+    )
+    .await?;
+    assert_eq!(
+        toggled["status"], "exited",
+        "split toggle failed: {toggled}"
+    );
+
+    let ui = read_resource(sock, &sid, &token, "state://browser/ui").await?;
+    let panes = ui["value"]["layout"]["panes"]
+        .as_array()
+        .ok_or("missing layout.panes")?;
+    assert_eq!(panes.len(), 2, "expected 2 panes: {ui}");
+
+    let cap = run_cap_job(
+        sock,
+        &sid,
+        &token,
+        "browser.capture",
+        json!({ "tab_id": tab_int, "target": "window" }),
+    )
+    .await?;
+    assert_eq!(cap["status"], "exited", "window capture failed: {cap}");
+    let art_id = cap["result"]["artifact"]["artifact_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing artifact_id in {cap}"))?;
+    let png_bytes = fetch_artifact_bytes(sock, &sid, &token, art_id).await?;
+    let img = image::load_from_memory(&png_bytes)?.to_rgba8();
+
+    let ext_entry = panes
+        .iter()
+        .find(|p| p[0].as_u64() == Some(tab_ext))
+        .ok_or_else(|| format!("missing pane for external tab {tab_ext} in {panes:?}"))?;
+    let r = &ext_entry[1];
+    let cx = r["x"].as_u64().ok_or("x")? + r["width"].as_u64().ok_or("w")? / 2;
+    let cy = r["y"].as_u64().ok_or("y")? + r["height"].as_u64().ok_or("h")? / 2;
+    let px = img.get_pixel(u32::try_from(cx)?, u32::try_from(cy)?).0;
+    assert!(
+        px[2] > 200 && px[0] < 40 && px[1] < 40,
+        "expected BLUE in external pane while active tab is internal, got {px:?}"
+    );
+
+    let _ = blue_stop.send(());
+    let _ = blue_task.await;
+    Ok(())
+}

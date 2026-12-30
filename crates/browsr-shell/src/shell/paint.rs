@@ -532,12 +532,19 @@ fn paint_split_content_panes(
             );
             continue;
         }
-        let surface = web_panes
-            .iter()
-            .find(|(id, _, _, _)| *id == *pane_tab_id)
-            .or_else(|| web_panes.iter().find(|(id, _, _, _)| *id == 0))
-            .map(|&(_, pw, ph, rgba)| (pw, ph, rgba))
-            .or(web_pane);
+        let surface = if layout.panes.len() > 1 {
+            web_panes
+                .iter()
+                .find(|(id, _, _, _)| *id == *pane_tab_id)
+                .map(|&(_, pw, ph, rgba)| (pw, ph, rgba))
+        } else {
+            web_panes
+                .iter()
+                .find(|(id, _, _, _)| *id == *pane_tab_id)
+                .or_else(|| web_panes.iter().find(|(id, _, _, _)| *id == 0))
+                .map(|&(_, pw, ph, rgba)| (pw, ph, rgba))
+                .or(web_pane)
+        };
         if include_content && let Some((pw, ph, rgba)) = surface {
             blit_web_pane(buf, phys_w, phys_h, pane_phys, pw, ph, rgba);
         } else {
@@ -848,5 +855,47 @@ mod tests {
         };
         assert_eq!(sample(layout.panes[0].1), &[255, 0, 0, 255]);
         assert_eq!(sample(layout.panes[1].1), &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn split_missing_secondary_surface_never_duplicates_primary_pane() {
+        let mut state = ShellState::new("default", Some("https://red.example/"));
+        state.apply_host_tab_sync(
+            &[
+                (1, "Red".to_owned(), "https://red.example/".to_owned()),
+                (2, "Empty".to_owned(), "https://empty.example/".to_owned()),
+            ],
+            Some(1),
+        );
+        if let Some(ws) = state.active_workspace_mut() {
+            ws.split_layout = Some(crate::split_layout::SplitNode::Split {
+                axis: crate::split_layout::SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 1 }),
+                second: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 2 }),
+            });
+        }
+        let interaction = UiInteractionState::settled_for(&state);
+        let red = [255u8, 0, 0, 255].repeat(8 * 8);
+        let panes = [(1, 8, 8, red.as_slice())];
+        let (layout, rgba) = render_browser_frame_with_panes_scaled(
+            &state,
+            &interaction,
+            960,
+            600,
+            1.0,
+            Some((8, 8, red.as_slice())),
+            &panes,
+        )
+        .expect("split frame");
+        let palette = resolve_palette(state.theme_mode);
+        let sample = |rect: PixelRect| {
+            let cx = rect.x + 4;
+            let cy = rect.y + 4;
+            let off = ((cy as usize) * 960 + (cx as usize)) * 4;
+            &rgba[off..off + 4]
+        };
+        assert_eq!(sample(layout.panes[0].1), &[255, 0, 0, 255]);
+        assert_eq!(sample(layout.panes[1].1), &palette.content_bg);
     }
 }

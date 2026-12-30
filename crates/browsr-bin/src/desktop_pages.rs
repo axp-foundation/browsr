@@ -382,15 +382,27 @@ impl<A: EngineAdapter + 'static> Window<A> {
     }
 
     fn is_active(&self, tab_id: u64) -> bool {
-        if self.state.active_tab_id(DESKTOP_WINDOW_ID) == Some(tab_id) {
-            return true;
-        }
-        let split = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID);
-        split.is_some_and(|t| {
-            t.layout_pixel_rects(browsr_ui::PixelRect::ZERO)
-                .iter()
-                .any(|(id, _)| *id == tab_id)
-        })
+        self.state.active_tab_id(DESKTOP_WINDOW_ID) == Some(tab_id)
+            || self
+                .state
+                .ui_split_tree_for_window(DESKTOP_WINDOW_ID)
+                .is_some_and(|t| t.contains_tab(tab_id))
+    }
+
+    fn pane_image_size(&self, tab_id: u64, base: (u32, u32)) -> (u32, u32) {
+        let Some(tree) = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID) else {
+            return base;
+        };
+        let bounds = browsr_ui::PixelRect {
+            x: 0,
+            y: 0,
+            width: base.0,
+            height: base.1,
+        };
+        tree.layout_pixel_rects(bounds)
+            .into_iter()
+            .find(|(id, _)| *id == tab_id)
+            .map_or(base, |(_, r)| (r.width.max(1), r.height.max(1)))
     }
 
     /// Send an image of the page to the window. Return an error when the window is gone.
@@ -401,7 +413,8 @@ impl<A: EngineAdapter + 'static> Window<A> {
         if !self.is_active(tab_id) {
             return Ok(());
         }
-        let size = *self.image.lock().unwrap_or_else(PoisonError::into_inner);
+        let base = *self.image.lock().unwrap_or_else(PoisonError::into_inner);
+        let size = self.pane_image_size(tab_id, base);
         let image = if tab.has_page() {
             let devtools = self.devtools_open.load(Ordering::Relaxed);
             let adapter = self.state.adapter();
