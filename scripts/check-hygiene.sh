@@ -1466,6 +1466,25 @@ for rs_file in sorted(CRATES_DIR.rglob("*.rs")):
                 f"{rel_o}:{lineno}: duplicate `struct OffsetFlipPen` forbidden outside `crates/rastr/src/`"
             )
 
+# (m) Ban empty no-op `DisplayOp::... => {}` match arms in rastr cpu_backend.rs
+RASTR_CPU_BACKEND = CRATES_DIR / "rastr" / "src" / "cpu_backend.rs"
+if RASTR_CPU_BACKEND.is_file():
+    rel_r = RASTR_CPU_BACKEND.relative_to(ROOT)
+    cl_text = "\n".join(
+        line
+        for _, line in non_test_lines_brace_aware(
+            strip_rust_comments_and_strings(
+                RASTR_CPU_BACKEND.read_text(encoding="utf-8")
+            ).splitlines()
+        )
+    )
+    EMPTY_OP_ARM_RE = re.compile(r"\bDisplayOp::[A-Za-z0-9_]+\b[^{};,]*=>\s*\{\s*\}")
+    for match in EMPTY_OP_ARM_RE.finditer(cl_text):
+        lineno = cl_text[: match.start()].count("\n") + 1
+        errors.append(
+            f"{rel_r}:{lineno}: empty no-op `DisplayOp` match arm is forbidden in cpu_backend.rs"
+        )
+
 # 3. Public-doc hygiene
 PUBLIC_DOCS = [
     ROOT / "README.md",
