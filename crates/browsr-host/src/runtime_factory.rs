@@ -392,6 +392,18 @@ impl EngineAdapter for RuntimeEngine {
         }
     }
 
+    async fn set_frame_viewport(
+        &self,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(), HostError> {
+        match self {
+            Self::MultiProcess(e) => e.set_frame_viewport(frame_id, width, height).await,
+            Self::InProcess(a) => a.set_frame_viewport(frame_id, width, height).await,
+        }
+    }
+
     async fn set_page_zoom(&self, frame_id: u64, zoom_milli: u32) -> Result<(), HostError> {
         match self {
             Self::MultiProcess(e) => e.set_page_zoom(frame_id, zoom_milli).await,

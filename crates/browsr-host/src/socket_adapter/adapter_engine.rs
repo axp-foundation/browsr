@@ -261,6 +261,25 @@ impl EngineAdapter for SocketPairAdapter {
         }
     }
 
+    async fn set_frame_viewport(
+        &self,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(), HostError> {
+        match self
+            .call(HostToRenderer::SetFrameViewport {
+                frame_id,
+                width,
+                height,
+            })
+            .await?
+        {
+            RendererToHost::ControlGenAck { .. } => Ok(()),
+            other => Err(unexpected_or_error(other, "ControlGenAck")),
+        }
+    }
+
     async fn set_page_zoom(&self, frame_id: u64, zoom_milli: u32) -> Result<(), HostError> {
         match self
             .call(HostToRenderer::SetPageZoom {

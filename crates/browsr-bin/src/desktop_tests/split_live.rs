@@ -180,3 +180,76 @@ async fn wait_for_both_panes(
     }
     panic!("timed out waiting for both pane frames ({tab_a}, {tab_b}), saw: {seen:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_split_reflows_css_media_queries_independently_per_pane() {
+    let routes = Arc::new(vec![
+        (
+            "/mq-a",
+            0,
+            r#"<!doctype html><html style="height:100%"><head><style>html,body{margin:0;height:100%;background:#ff0000}@media(max-width:400px){html,body{background:#ffff00}}</style></head><body></body></html>"#.to_owned(),
+        ),
+        (
+            "/mq-b",
+            0,
+            r#"<!doctype html><html style="height:100%"><head><style>html,body{margin:0;height:100%;background:#0000ff}@media(max-width:400px){html,body{background:#ffff00}}</style></head><body></body></html>"#.to_owned(),
+        ),
+    ]);
+    let (base, srv) = serve_delayed_routes(routes).await;
+    let mut h = spawn_live_desktop_harness(&format!("{base}/mq-a")).await;
+    let _ = h.client.recv_frame().await.expect("initial tab A frame");
+
+    let tab_a = h._state.active_tab_id(DESKTOP_WINDOW_ID).expect("tab A");
+    let tab_b = h
+        ._state
+        .commands()
+        .create_tab(
+            &ActorContext::Human,
+            DESKTOP_WINDOW_ID,
+            None,
+            &format!("{base}/mq-b"),
+            &ExecOptions::default(),
+        )
+        .await
+        .expect("create tab B")
+        .tab_id;
+    let _ = h._state.set_active_tab_for_window(DESKTOP_WINDOW_ID, tab_a);
+
+    // 70/30 split at 1000x400 -> Pane A is ~700px (>400px, RED), Pane B is ~300px (<=400px, YELLOW).
+    h._state.set_ui_split_tree_for_window(
+        DESKTOP_WINDOW_ID,
+        Some(SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_milli: 700,
+            first: Box::new(SplitNode::Leaf { tab_id: tab_a }),
+            second: Box::new(SplitNode::Leaf { tab_id: tab_b }),
+        }),
+    );
+    let _ = h
+        .client
+        .send_input(&ViewerInputEvent::PageResize {
+            width: 1000,
+            height: 400,
+            scale: 1.0,
+            window_width: 1000,
+            window_height: 400,
+        })
+        .await;
+
+    let ((wa, px_a), (wb, px_b)) =
+        wait_for_both_panes(&mut h.client, tab_a, tab_b, |wa, wb| wa >= 600 && wb <= 400).await;
+    assert!(
+        wa > 400 && wb <= 400,
+        "expected Pane A > 400px and Pane B <= 400px, got ({wa}, {wb})"
+    );
+    assert!(
+        px_a[0] > 200 && px_a[1] < 40 && px_a[2] < 40,
+        "expected RED in wide Pane A ({wa}px), got {px_a:?}"
+    );
+    assert!(
+        px_b[0] > 200 && px_b[1] > 200 && px_b[2] < 40,
+        "expected YELLOW in narrow Pane B ({wb}px <= 400px), got {px_b:?}"
+    );
+
+    srv.abort();
+}

@@ -384,6 +384,17 @@ pub enum HostToRenderer {
         /// Height in CSS pixels.
         height: u32,
     },
+    /// Set the CSS viewport size of a single frame without resizing other open frames.
+    ///
+    /// The renderer replies with `ControlGenAck`.
+    SetFrameViewport {
+        /// Target frame identifier inside the renderer process.
+        frame_id: u64,
+        /// Width in CSS pixels.
+        width: u32,
+        /// Height in CSS pixels.
+        height: u32,
+    },
     /// Set the per-frame page zoom factor in thousandths (`1000` = 100%, clamped to `250..=5000`).
     ///
     /// The renderer replies with `ControlGenAck`.

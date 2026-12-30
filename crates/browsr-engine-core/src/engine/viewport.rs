@@ -146,6 +146,24 @@ impl CoreRenderer {
         }
     }
 
+    /// Set the viewport size of a single frame without resizing any other open frame.
+    pub(super) fn set_frame_viewport(
+        &mut self,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<RendererToHost, crate::error::CoreEngineError> {
+        let size = (width.clamp(1, MAX_PAGE_DIM), height.clamp(1, MAX_PAGE_DIM));
+        let frame = self
+            .frames
+            .get_mut(&frame_id)
+            .ok_or(crate::error::CoreEngineError::UnknownFrame(frame_id))?;
+        frame.apply_physical_size(size);
+        Ok(RendererToHost::ControlGenAck {
+            control_generation: self.live_control_generation,
+        })
+    }
+
     /// Set the per-frame page zoom factor (`250..=5000`) for `frame_id`.
     pub(super) fn set_page_zoom(
         &mut self,

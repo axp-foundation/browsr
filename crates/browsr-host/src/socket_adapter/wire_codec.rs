@@ -286,6 +286,16 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             .map(|()| RendererToHost::ControlGenAck {
                 control_generation: 0,
             }),
+        HostToRenderer::SetFrameViewport {
+            frame_id,
+            width,
+            height,
+        } => adapter
+            .set_frame_viewport(frame_id, width, height)
+            .await
+            .map(|()| RendererToHost::ControlGenAck {
+                control_generation: 0,
+            }),
         other => dispatch_meta_or_bench(adapter, other).await,
     };
 

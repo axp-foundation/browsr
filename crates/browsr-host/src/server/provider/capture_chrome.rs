@@ -78,6 +78,16 @@ async fn capture_scene_web_panes<A: EngineAdapter + 'static>(
         {
             continue;
         }
+        if panes.len() > 1 {
+            let _ = state
+                .adapter()
+                .set_frame_viewport(
+                    pane_tab.root_frame_id,
+                    pane_rect.width.max(1),
+                    pane_rect.height.max(1),
+                )
+                .await;
+        }
         let (cap_w, cap_h) = fit_capture_dims_to_pane(pw_target, ph_target, geom.page_size);
         let (pw, ph, rgba, pane_redacted) =
             capture_masked_tab_rgba(state, &pane_tab, cap_w, cap_h).await?;

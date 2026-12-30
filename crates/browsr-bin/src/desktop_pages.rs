@@ -389,35 +389,42 @@ impl<A: EngineAdapter + 'static> Window<A> {
                 .is_some_and(|t| t.contains_tab(tab_id))
     }
 
-    fn pane_image_size(&self, tab_id: u64, base: (u32, u32)) -> (u32, u32) {
+    fn pane_image_size(&self, tab_id: u64, (width, height): (u32, u32)) -> (u32, u32) {
         let Some(tree) = self.state.ui_split_tree_for_window(DESKTOP_WINDOW_ID) else {
-            return base;
+            return (width, height);
         };
         let bounds = browsr_ui::PixelRect {
             x: 0,
             y: 0,
-            width: base.0,
-            height: base.1,
+            width,
+            height,
         };
         tree.layout_pixel_rects(bounds)
             .into_iter()
             .find(|(id, _)| *id == tab_id)
-            .map_or(base, |(_, r)| (r.width.max(1), r.height.max(1)))
+            .map_or((width, height), |(_, r)| (r.width.max(1), r.height.max(1)))
     }
 
     /// Send an image of the page to the window. Return an error when the window is gone.
     async fn show(&self, tab_id: u64) -> Result<(), String> {
-        let Ok(tab) = self.state.get_tab(tab_id).await else {
-            return Ok(());
-        };
         if !self.is_active(tab_id) {
             return Ok(());
         }
+        let Ok(tab) = self.state.get_tab(tab_id).await else {
+            return Ok(());
+        };
         let base = *self.image.lock().unwrap_or_else(PoisonError::into_inner);
         let size = self.pane_image_size(tab_id, base);
         let image = if tab.has_page() {
-            let devtools = self.devtools_open.load(Ordering::Relaxed);
-            let adapter = self.state.adapter();
+            let (devtools, adapter) = (
+                self.devtools_open.load(Ordering::Relaxed),
+                self.state.adapter(),
+            );
+            if size != base {
+                let _ = adapter
+                    .set_frame_viewport(tab.root_frame_id, size.0, size.1)
+                    .await;
+            }
             capture_page_image(adapter, tab.root_frame_id, &tab.url, size, devtools).await
         } else {
             Some(PageImage::blank(size))
@@ -426,7 +433,6 @@ impl<A: EngineAdapter + 'static> Window<A> {
             return Ok(());
         };
         let mut writer = self.writer.lock().await;
-        // The person can switch tabs while the page draws.
         if !self.is_active(tab_id) {
             return Ok(());
         }
@@ -436,18 +442,14 @@ impl<A: EngineAdapter + 'static> Window<A> {
     }
 
     async fn read_title(&self, tab_id: u64) {
-        let Ok(tab) = self.state.get_tab(tab_id).await else {
-            return;
-        };
-        if !tab.has_page() {
-            return;
-        }
-        if let Ok(snapshot) = self.state.adapter().query_devtools(tab.root_frame_id).await
-            && !snapshot.title.trim().is_empty()
+        if let Ok(tab) = self.state.get_tab(tab_id).await
+            && tab.has_page()
+            && let Ok(s) = self.state.adapter().query_devtools(tab.root_frame_id).await
+            && !s.title.trim().is_empty()
         {
             let title = PageTitle {
                 url: tab.url,
-                title: snapshot.title,
+                title: s.title,
             };
             let _ = self.reports.send(PageReport::Title { tab_id, title });
         }

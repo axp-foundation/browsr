@@ -428,6 +428,17 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn set_frame_viewport(
+        &self,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(), HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = adapter.set_frame_viewport(frame_id, width, height).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn set_page_zoom(&self, frame_id: u64, zoom_milli: u32) -> Result<(), HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result = adapter.set_page_zoom(frame_id, zoom_milli).await;

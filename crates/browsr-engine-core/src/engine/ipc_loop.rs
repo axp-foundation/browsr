@@ -232,6 +232,11 @@ impl CoreRenderer {
                 self.handle_input_event(frame_id, event)
             }
             HostToRenderer::SetViewport { width, height } => Ok(self.set_page_size(width, height)),
+            HostToRenderer::SetFrameViewport {
+                frame_id,
+                width,
+                height,
+            } => self.set_frame_viewport(frame_id, width, height),
             HostToRenderer::SetPageZoom {
                 frame_id,
                 zoom_milli,

@@ -354,3 +354,91 @@ fn set_page_zoom_scales_rendered_pixels_and_viewport_globals() {
         "1"
     );
 }
+
+#[test]
+fn set_frame_viewport_reflows_css_media_queries_independently_per_frame() {
+    let mut renderer = CoreRenderer::new();
+    let html = format!(
+        r#"<!doctype html><style>
+            body {{ margin: 0; background: #0000ff; }}
+            @media (max-width: 500px) {{ body {{ background: #ffff00; }} }}
+        </style><p id="out"></p>{LOGGER}"#
+    );
+    let f1 = open(&mut renderer, &html);
+    let f2 = match renderer
+        .open_url(1, "https://a.example/top-2", Some(&html), Vec::new())
+        .expect("open second page")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected reply: {other:?}"),
+    };
+    tick(&mut renderer, f1);
+    tick(&mut renderer, f2);
+
+    let r1 = renderer.handle_command_sync(HostToRenderer::SetFrameViewport {
+        frame_id: f1,
+        width: 800,
+        height: 400,
+    });
+    assert!(matches!(r1, RendererToHost::ControlGenAck { .. }), "{r1:?}");
+    let r2 = renderer.handle_command_sync(HostToRenderer::SetFrameViewport {
+        frame_id: f2,
+        width: 300,
+        height: 400,
+    });
+    assert!(matches!(r2, RendererToHost::ControlGenAck { .. }), "{r2:?}");
+    tick(&mut renderer, f1);
+    tick(&mut renderer, f2);
+
+    assert_eq!(
+        eval_str(&mut renderer, f1, "String(window.innerWidth)"),
+        "800"
+    );
+    assert_eq!(
+        eval_str(
+            &mut renderer,
+            f1,
+            "String(matchMedia('(max-width: 500px)').matches)"
+        ),
+        "false"
+    );
+    assert_eq!(
+        eval_str(&mut renderer, f2, "String(window.innerWidth)"),
+        "300"
+    );
+    assert_eq!(
+        eval_str(
+            &mut renderer,
+            f2,
+            "String(matchMedia('(max-width: 500px)').matches)"
+        ),
+        "true"
+    );
+    assert!(
+        page_text(&renderer, f2, "out").contains("resize 300x400;"),
+        "expected resize event on frame 2, got {}",
+        page_text(&renderer, f2, "out")
+    );
+
+    let RendererToHost::CaptureFrame { rgba: rgba1, .. } =
+        renderer.capture(f1, 800, 400).expect("capture f1")
+    else {
+        panic!("expected CaptureFrame f1");
+    };
+    let (p1r, p1g, p1b) = (rgba1[0], rgba1[1], rgba1[2]);
+    assert!(
+        p1b > 200 && p1r < 40,
+        "expected non-yellow blue on frame 1, got ({p1r}, {p1g}, {p1b})"
+    );
+
+    let RendererToHost::CaptureFrame { rgba: rgba2, .. } =
+        renderer.capture(f2, 300, 400).expect("capture f2")
+    else {
+        panic!("expected CaptureFrame f2");
+    };
+    let (p2r, p2g, p2b) = (rgba2[0], rgba2[1], rgba2[2]);
+    assert!(
+        p2r > 200 && p2g > 200 && p2b < 40,
+        "expected yellow on frame 2, got ({p2r}, {p2g}, {p2b})"
+    );
+}

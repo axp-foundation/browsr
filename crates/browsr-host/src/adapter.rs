@@ -253,6 +253,18 @@ pub trait EngineAdapter: Send + Sync {
         async { Ok(()) }
     }
 
+    /// Set the CSS viewport size of a single frame without resizing other frames.
+    ///
+    /// Adapters without a layout engine keep the default, which does nothing.
+    fn set_frame_viewport(
+        &self,
+        _frame_id: u64,
+        _width: u32,
+        _height: u32,
+    ) -> impl Future<Output = Result<(), HostError>> + Send {
+        async { Ok(()) }
+    }
+
     /// Set the per-frame page zoom level in milli-scale units (`1000` = 100%).
     ///
     /// Adapters without a layout engine keep the default, which does nothing.
