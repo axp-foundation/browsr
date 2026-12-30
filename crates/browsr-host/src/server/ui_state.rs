@@ -31,6 +31,7 @@ pub struct HostUiState {
     viewport_width: u32,
     viewport_height: u32,
     scale: f32,
+    show_home_button: bool,
     page_size: (u32, u32),
     page_window: PageWindow,
     split_tree: Option<SplitNode>,
@@ -92,6 +93,7 @@ impl HostUiState {
             viewport_width,
             viewport_height,
             scale: 1.0,
+            show_home_button: browsr_proto::BrowserSettings::default().show_home_button,
             page_size: (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT),
             page_window: PageWindow::default(),
             split_tree: None,
@@ -384,7 +386,7 @@ impl HostUiState {
             active_workspace_id: "main".to_owned(),
             command_palette_open: false,
             command_palette_entries: 0,
-            show_home_button: true,
+            show_home_button: self.show_home_button,
             can_go_back: active.can_go_back,
             can_go_forward: active.can_go_forward,
             omnibox_text,
@@ -544,6 +546,21 @@ impl HostUiState {
     /// Update the live home URL in `UiState`.
     pub(crate) fn set_home_url(&mut self, url: String) {
         self.ui.home_url = url;
+    }
+
+    /// Update the authoritative home-button visibility flag.
+    pub(crate) const fn set_show_home_button(&mut self, show: bool) {
+        self.show_home_button = show;
+    }
+
+    /// Mirror the active tab's authoritative milli-scale zoom in `UiState`.
+    pub(crate) fn set_zoom_milli(&mut self, zoom_milli: u32) {
+        self.ui.zoom_milli = zoom_milli;
+    }
+
+    /// Mirror whether `split_tree` is currently active in `UiState`.
+    pub(crate) fn set_split_pane_open(&mut self, open: bool) {
+        self.ui.split_pane_open = open;
     }
 
     /// Dispatch a [`UiCommand`] through [`CommandDispatcher`] for `actor`.
@@ -891,7 +908,8 @@ mod tests {
     fn toolbar_sidebar_and_tab_close_controls_resolve_to_ui_commands() {
         use browsr_proto::{DiscardBlockers, TabLifecycleState};
 
-        let ui = HostUiState::default();
+        let mut ui = HostUiState::default();
+        ui.set_show_home_button(true);
         let snap = TabSnapshot {
             tab_id: 9,
             profile_id: "default".to_owned(),

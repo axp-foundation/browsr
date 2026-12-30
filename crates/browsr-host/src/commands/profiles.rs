@@ -81,6 +81,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         }
 
         let _ctx = registry.get_or_open(profile_id)?;
+        self.state.sync_ui_profile_rows();
         let rev = self.state.next_rev();
         self.state
             .notify_state_changed("state://browser/profiles", rev);

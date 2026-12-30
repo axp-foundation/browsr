@@ -39,6 +39,17 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         ))
         .await?;
         drop(load);
+        if let Ok(woken) = self.state.get_tab(tab_id).await
+            && woken.root_frame_id != 0
+            && let Ok(Some(zoom)) = self.state.with_ui_state(|ui| ui.tab_zoom_milli(tab_id))
+            && zoom != browsr_proto::DEFAULT_PAGE_ZOOM_MILLI
+        {
+            let _ = self
+                .state
+                .adapter()
+                .set_page_zoom(woken.root_frame_id, zoom)
+                .await;
+        }
         Box::pin(self.drain_load_script_navigations(&ActorContext::System, tab_id)).await;
         self.state.get_tab(tab_id).await
     }

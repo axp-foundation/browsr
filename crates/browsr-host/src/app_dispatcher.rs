@@ -1,7 +1,6 @@
 //! Authoritative [`browsr_app::AppDispatcher`] implementation backed by [`BrowserServerState`].
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 
 use browsr_app::{
     ActorContext as AppActor, AppDispatcher, AppError, AppFuture, BrowserCommand, BrowserQuery,
@@ -28,17 +27,13 @@ pub(super) const WORKSPACES_URI: &str = "state://browser/workspaces";
 /// Host-owned [`AppDispatcher`] executing typed commands against [`BrowserServerState`].
 pub struct HostAppDispatcher<A: EngineAdapter + 'static> {
     pub(super) state: Arc<BrowserServerState<A>>,
-    pub(super) split_pane_windows: StdMutex<BTreeSet<u64>>,
 }
 
 impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
     /// Construct a new [`HostAppDispatcher`] bound to `state`.
     #[must_use]
     pub fn new(state: Arc<BrowserServerState<A>>) -> Self {
-        Self {
-            state,
-            split_pane_windows: StdMutex::new(BTreeSet::new()),
-        }
+        Self { state }
     }
 
     /// Borrow the underlying authoritative [`BrowserServerState`].
@@ -232,19 +227,28 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
                 Vec::new(),
             ));
         }
-        if let Ok(tab) = self.state.get_tab(tab_id).await
-            && tab.root_frame_id != 0
-            && next != cur
-        {
+        let tab = self
+            .state
+            .get_tab(tab_id)
+            .await
+            .map_err(|e| Self::map_host_error(UI_URI, tab_id, e))?;
+        if tab.root_frame_id != 0 && next != cur {
             self.state
                 .adapter()
                 .set_page_zoom(tab.root_frame_id, next)
                 .await
                 .map_err(|e| Self::map_host_error(UI_URI, tab_id, e))?;
         }
+        let is_active = self.state.active_tab_id(tab.window_id) == Some(tab_id);
         let zoom_map = self
             .state
-            .with_ui_state(|ui| ui.set_tab_zoom_milli(tab_id, next))
+            .with_ui_state(|ui| {
+                let map = ui.set_tab_zoom_milli(tab_id, next);
+                if is_active {
+                    ui.set_zoom_milli(next);
+                }
+                map
+            })
             .map_err(|e| AppError::Engine(e.to_string()))?;
         let snapshot_json = serde_json::to_string(&json!({
             "tab_id": tab_id,

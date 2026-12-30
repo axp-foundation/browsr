@@ -185,17 +185,17 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         let revision = self.state.next_rev();
         self.state.persistent_store().bump_revision();
         self.state.notify_state_changed(SETTINGS_URI, revision);
+        let show_home = live.show_home_button;
         drop(live);
-        if theme_dark_update.is_some() || home_url_update.is_some() {
-            self.state.with_ui_state(|ui| {
-                if let Some(dark) = theme_dark_update {
-                    ui.set_theme_dark(dark);
-                }
-                if let Some(home_url) = home_url_update {
-                    ui.set_home_url(home_url);
-                }
-            })?;
-        }
+        self.state.with_ui_state(|ui| {
+            ui.set_show_home_button(show_home);
+            if let Some(dark) = theme_dark_update {
+                ui.set_theme_dark(dark);
+            }
+            if let Some(home_url) = home_url_update {
+                ui.set_home_url(home_url);
+            }
+        })?;
         self.state.notify_state_changed(UI_URI, revision);
         let result = SettingUpdateResult {
             key: key.to_owned(),
@@ -263,9 +263,11 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         self.state.notify_state_changed(SETTINGS_URI, revision);
         drop(live);
         let default_home = defaults.home_url.clone();
+        let default_show_home = defaults.show_home_button;
         self.state.with_ui_state(|ui| {
             ui.set_theme_dark(default_dark);
             ui.set_home_url(default_home);
+            ui.set_show_home_button(default_show_home);
         })?;
         self.state.notify_state_changed(UI_URI, revision);
         let snapshot = SettingsSnapshot {

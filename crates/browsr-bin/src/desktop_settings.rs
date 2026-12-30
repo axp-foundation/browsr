@@ -3,7 +3,6 @@
 //! All durable settings live in `browsr-host` (`redb` `SETTINGS_TABLE`).
 //! This module contains zero JSON persistence writers.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(crate) use browsr_app::{
@@ -80,14 +79,13 @@ impl DesktopExtraSettings {
     }
 }
 
-/// Per-session desktop host UI projection state for split panes.
+/// Per-session desktop host UI projection state.
 ///
-/// Durable settings and per-tab zoom live authoritatively in `browsr-host`.
+/// Durable settings, per-tab zoom, and split-pane layout live authoritatively in `browsr-host`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DesktopControlState {
     pub(crate) settings: BrowserSettings,
     pub(crate) extra: DesktopExtraSettings,
-    pub(crate) split_pane_windows: BTreeSet<u64>,
 }
 
 impl DesktopControlState {
@@ -110,31 +108,6 @@ impl DesktopControlState {
             self.settings = snap.settings;
         }
         self.extra = DesktopExtraSettings::from_host_state(state);
-    }
-
-    /// Toggle split-pane mode for `window_id` and return the new enabled state.
-    pub(crate) fn toggle_split_pane(&mut self, window_id: u64) -> Result<bool, String> {
-        if window_id == 0 {
-            return Err("ToggleSplitPane requires non-zero window_id".to_owned());
-        }
-        Ok(if self.split_pane_windows.remove(&window_id) {
-            false
-        } else {
-            self.split_pane_windows.insert(window_id);
-            true
-        })
-    }
-
-    /// Build a bounded `state://browser/ui` snapshot JSON payload for split-pane state.
-    pub(crate) fn ui_snapshot_json(&self, tab_id: Option<u64>, window_id: Option<u64>) -> String {
-        let split_pane_enabled = window_id.map(|id| self.split_pane_windows.contains(&id));
-        let payload = serde_json::json!({
-            "tab_id": tab_id,
-            "window_id": window_id,
-            "split_pane_enabled": split_pane_enabled,
-            "split_pane_windows": self.split_pane_windows,
-        });
-        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
     }
 }
 

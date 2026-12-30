@@ -292,3 +292,138 @@ async fn inspect_query_routes_through_app_dispatcher() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn axp_zoom_theme_split_and_host_chrome_state_single_authority() -> TestResult {
+    let (disp, dir) = make_dispatcher("single-authority")?;
+    let state = Arc::clone(disp.state());
+
+    // Unknown tab_id MUST fail zoom instead of silently succeeding.
+    assert!(
+        disp.execute(
+            BrowserCommand::SetTabZoom {
+                tab_id: 9999,
+                delta_milli: 100,
+            },
+            CommandContext::human(),
+        )
+        .await
+        .is_err()
+    );
+
+    // Create 2 tabs and toggle split pane across two separate dispatcher instances.
+    let _t1 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://one.example/")
+        .await?;
+    let t2 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://two.example/")
+        .await?;
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    assert!(state.ui_split_tree().is_some());
+    let disp2 = HostAppDispatcher::new(Arc::clone(&state));
+    disp2
+        .execute(
+            BrowserCommand::ToggleSplitPane { window_id: 1 },
+            CommandContext::human(),
+        )
+        .await?;
+    assert!(state.ui_split_tree().is_none());
+
+    // AXP shortcut zoom.in updates authoritative tab zoom and advances revision.
+    if let Ok(grants) = state.subsystems().agent_grants().lock() {
+        grants.grant_session(
+            state.active_session_id(),
+            browsr_proto::AgentGrantScope {
+                allowed_profiles: ["default".to_owned()].into(),
+                allowed_workspaces: ["*".to_owned()].into(),
+                origin_patterns: vec!["*".to_owned()],
+                capabilities: [browsr_proto::BROWSER_UI_SHORTCUT_INVOKE.to_owned()].into(),
+                modalities: [browsr_proto::ModalityKind::Semantic].into(),
+                max_actions: None,
+                transfer_root: None,
+            },
+        );
+    }
+    let rev_before = state.uri_revision("state://browser/ui");
+    let _ = browsr_host::dispatch_browser_capability(
+        &state,
+        browsr_proto::BROWSER_UI_SHORTCUT_INVOKE,
+        &json!({ "shortcut": "ctrl+=" }),
+    )
+    .await?;
+    assert_eq!(
+        disp.query(BrowserQuery::GetTabZoom { tab_id: t2 }).await?,
+        QueryResponse::TabZoom {
+            tab_id: t2,
+            zoom_milli: 1100
+        }
+    );
+    assert!(state.uri_revision("state://browser/ui") > rev_before);
+
+    // AXP theme toggle flips theme_dark once cleanly via HostAppDispatcher.
+    let dark_before = state.commands().get_settings()?.theme_dark;
+    let _ = browsr_host::dispatch_browser_capability(
+        &state,
+        browsr_proto::BROWSER_UI_SHORTCUT_INVOKE,
+        &json!({ "shortcut": "ctrl+shift+d" }),
+    )
+    .await?;
+    assert_eq!(state.commands().get_settings()?.theme_dark, !dark_before);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_chrome_state_setters_and_show_home_button_flow_into_ui_snapshot() -> TestResult {
+    let (disp, dir) = make_dispatcher("chrome-state")?;
+    let state = Arc::clone(disp.state());
+    let t1 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://one.example/")
+        .await?;
+    let t2 = state
+        .commands()
+        .open_sleeping_tab(1, None, "https://two.example/")
+        .await?;
+    let split = browsr_ui::SplitNode::Split {
+        axis: browsr_ui::SplitAxis::Horizontal,
+        ratio_milli: browsr_ui::SplitNode::DEFAULT_RATIO_MILLI,
+        first: Box::new(browsr_ui::SplitNode::Leaf { tab_id: t1 }),
+        second: Box::new(browsr_ui::SplitNode::Leaf { tab_id: t2 }),
+    };
+    state.set_ui_window_id(7);
+    state.set_ui_split_tree(Some(split.clone()));
+    state.set_ui_devtools_dock(browsr_ui::DevToolsDock::Right);
+    state.set_ui_profile_rows(vec![browsr_ui::ProfileRowInput {
+        id: "work".to_owned(),
+        name: "Work".to_owned(),
+    }]);
+    disp.execute(
+        BrowserCommand::SetSetting {
+            key: "show_home_button".to_owned(),
+            value: json!(false),
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    assert_eq!(state.ui_window_id(), 7);
+    assert_eq!(state.ui_split_tree(), Some(split));
+    assert_eq!(state.ui_devtools_dock(), browsr_ui::DevToolsDock::Right);
+    let snap = disp
+        .query(BrowserQuery::ReadStateSnapshot {
+            uri: "state://browser/ui".to_owned(),
+        })
+        .await?;
+    let QueryResponse::JsonSnapshot { payload, .. } = snap else {
+        return Err("expected JsonSnapshot".into());
+    };
+    assert!(payload["layout"]["home_button"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -358,6 +358,27 @@ fn first_page_area<A: EngineAdapter + 'static>(
     state.commands().page_area().map_err(|e| e.to_string())
 }
 
+async fn prepare_window_ui<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32), String> {
+    let page = first_page_area(state, width, height)?;
+    state.set_ui_window_id(DESKTOP_WINDOW_ID);
+    let profile_rows = state
+        .commands()
+        .list_profiles()
+        .await
+        .into_iter()
+        .map(|p| browsr_ui::ProfileRowInput {
+            id: p.profile_id.clone(),
+            name: p.profile_id,
+        })
+        .collect();
+    state.set_ui_profile_rows(profile_rows);
+    Ok(page)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
     listener: BoundSidebandListener,
@@ -377,7 +398,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
         return Ok(());
     };
 
-    let page = first_page_area(state, width, height)?;
+    let page = prepare_window_ui(state, width, height).await?;
     let (reader, writer) = server.into_split();
     let mut input = ViewerInput::start(reader);
     let area = PageArea::new(page);
@@ -412,21 +433,18 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
                 session.handle_input(event);
             }
             report = session.pages.next_report() => {
-                if let PageReport::WindowGone(err) = report {
-                    eprintln!("browsr desktop: window output ended: {err}");
+                if !handle_page_report(&mut session, report, &downloads, crashes).await? {
                     break;
                 }
-                session.handle_report(report, &downloads, crashes).await?;
             }
             (show, held) = session.area.finished() => session.finish_resize(show, held).await,
             () = sleep_until_or_pending(resize_at) => {
                 let held = session.area.run_due(state);
                 session.send_input(held);
             }
-            event = downloads.event_rx.recv(), if downloads_open => match event {
-                Some(event) => session.forward_event(event).await?,
-                None => downloads_open = false,
-            },
+            event = downloads.event_rx.recv(), if downloads_open => {
+                downloads_open = handle_download_event(&mut session, event).await?;
+            }
             command = ctrl_rx.recv() => {
                 let Some(command) = command else { break; };
                 session.handle_command(command, &downloads, crashes).await;
@@ -440,6 +458,31 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
     let apply_update = session.apply_update_on_restart;
     desktop_downloads::apply_pending_update_if_staged(apply_update, profile_dir).await;
     Ok(())
+}
+
+async fn handle_download_event<A: EngineAdapter + 'static>(
+    session: &mut WindowSession<'_, A>,
+    event: Option<HostEvent>,
+) -> Result<bool, String> {
+    let Some(event) = event else {
+        return Ok(false);
+    };
+    session.forward_event(event).await?;
+    Ok(true)
+}
+
+async fn handle_page_report<A: EngineAdapter + 'static>(
+    session: &mut WindowSession<'_, A>,
+    report: PageReport,
+    downloads: &DesktopDownloads,
+    crashes: &mut CrashLog,
+) -> Result<bool, String> {
+    if let PageReport::WindowGone(err) = report {
+        eprintln!("browsr desktop: window output ended: {err}");
+        return Ok(false);
+    }
+    session.handle_report(report, downloads, crashes).await?;
+    Ok(true)
 }
 
 /// State of one open window. No method waits for a page.

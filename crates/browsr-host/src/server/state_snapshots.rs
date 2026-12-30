@@ -37,6 +37,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             "state://browser/settings" => self.snapshot_settings_value()?,
             "state://browser/profiles" => self.snapshot_profiles_value(),
             "state://browser/sync" => self.snapshot_sync_value()?,
+            "state://browser/ui" => self.snapshot_ui_value()?,
             _ => return None,
         };
         serde_json::to_string(&value).ok()
@@ -183,6 +184,16 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         serde_json::to_value(status).ok()
     }
 
+    fn snapshot_ui_value(&self) -> Option<Value> {
+        let snaps = self.list_snapshots();
+        let active_tab_id = self
+            .active_tab_id(self.ui_window_id())
+            .or_else(|| snaps.first().map(|s| s.tab_id));
+        let active = self.active_tab_view(active_tab_id);
+        self.with_ui_state(|ui| ui.snapshot_with_artifacts(&snaps, active, None))
+            .ok()
+    }
+
     /// Return the authoritative owning window identifier for chrome layout.
     #[must_use]
     pub fn ui_window_id(&self) -> u64 {
@@ -238,5 +249,22 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     /// Update the profile switcher scroll offset.
     pub fn set_ui_profile_scroll_offset(&self, offset: usize) {
         let _ = self.with_ui_state(|ui| ui.set_profile_scroll_offset(offset));
+    }
+
+    /// Synchronize authoritative profile switcher rows from the profile registry.
+    pub fn sync_ui_profile_rows(&self) {
+        let default_id = self.default_profile_id();
+        let mut ids = BTreeMap::new();
+        ids.insert(default_id.to_owned(), default_id.to_owned());
+        if let Some(registry) = self.profile_registry_ref() {
+            for id in registry.list_ids() {
+                ids.entry(id.clone()).or_insert(id);
+            }
+        }
+        let rows = ids
+            .into_iter()
+            .map(|(id, name)| browsr_ui::ProfileRowInput { id, name })
+            .collect();
+        self.set_ui_profile_rows(rows);
     }
 }

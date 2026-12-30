@@ -88,6 +88,8 @@ pub(crate) async fn handle_desktop_control<A: EngineAdapter + 'static>(
     }
     if let ShellControlCommand::SetDevToolsOpen { open } = command {
         ctx.pages.set_devtools_open(open);
+        ctx.state
+            .set_ui_devtools_dock(browsr_ui::DevToolsDock::Bottom);
         if open && let Some(tab_id) = ctx.state.active_tab_id(DESKTOP_WINDOW_ID) {
             ctx.pages.show(tab_id);
         }
@@ -451,18 +453,6 @@ fn emit_state_snapshot<A: EngineAdapter + 'static>(
     }
 }
 
-fn emit_ui_snapshot<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
-    control_state: &DesktopControlState,
-    event_tx: Option<&tokio::sync::mpsc::Sender<HostEvent>>,
-    tab_id: Option<u64>,
-    window_id: Option<u64>,
-) {
-    let rev = state.next_rev();
-    let payload = control_state.ui_snapshot_json(tab_id, window_id);
-    emit_state_snapshot(state, event_tx, "state://browser/ui", rev, payload);
-}
-
 async fn apply_agent_action<A: EngineAdapter + 'static>(
     state: &Arc<BrowserServerState<A>>,
     tab_id: u64,
@@ -632,10 +622,8 @@ async fn apply_control_command<A: EngineAdapter + 'static>(
             run_app_cmd(state, event_tx, BrowserCommand::ResetTabZoom { tab_id }).await;
         }
         ShellControlCommand::ToggleSplitPane { window_id } => {
-            match control_state.toggle_split_pane(window_id) {
-                Ok(_) => emit_ui_snapshot(state, control_state, event_tx, None, Some(window_id)),
-                Err(err) => eprintln!("browsr desktop: ToggleSplitPane failed: {err}"),
-            }
+            let cmd = BrowserCommand::ToggleSplitPane { window_id };
+            run_app_cmd(state, event_tx, cmd).await;
         }
         ShellControlCommand::SyncConfigure {
             enabled,
@@ -858,13 +846,25 @@ mod tests {
     async fn set_zoom_and_toggle_split_pane_update_state_and_broadcast_snapshots() {
         let (state, tx, mut rx) = test_state();
         let mut control_state = DesktopControlState::default();
+        let (human, opts) = (ActorContext::Human, ExecOptions::default());
+        let cmd = state.commands();
+        let mut ids = Vec::new();
+        for url in ["https://example.com/", "https://example.org/"] {
+            ids.push(
+                cmd.create_tab(&human, DESKTOP_WINDOW_ID, None, url, &opts)
+                    .await
+                    .expect("tab")
+                    .tab_id,
+            );
+        }
+        let tid = ids[0];
 
         apply_control_command(
             &state,
             &mut control_state,
             Some(&tx),
             ShellControlCommand::SetZoom {
-                tab_id: 7,
+                tab_id: tid,
                 delta_milli: 250,
             },
         )
@@ -875,7 +875,7 @@ mod tests {
             &mut control_state,
             Some(&tx),
             ShellControlCommand::SetZoom {
-                tab_id: 7,
+                tab_id: tid,
                 delta_milli: -2000,
             },
         )
@@ -886,20 +886,20 @@ mod tests {
             &mut control_state,
             Some(&tx),
             ShellControlCommand::SetZoom {
-                tab_id: 7,
+                tab_id: tid,
                 delta_milli: 1000,
             },
         )
         .await;
         // Explicit ResetZoom resets zoom cleanly back to 1000 (100%).
         assert!(crate::desktop_settings::is_allowed_desktop_control_command(
-            &ShellControlCommand::ResetZoom { tab_id: 7 }
+            &ShellControlCommand::ResetZoom { tab_id: tid }
         ));
         apply_control_command(
             &state,
             &mut control_state,
             Some(&tx),
-            ShellControlCommand::ResetZoom { tab_id: 7 },
+            ShellControlCommand::ResetZoom { tab_id: tid },
         )
         .await;
 
@@ -910,7 +910,7 @@ mod tests {
             ShellControlCommand::ToggleSplitPane { window_id: 1 },
         )
         .await;
-        assert!(control_state.split_pane_windows.contains(&1));
+        assert!(state.ui_split_tree().is_some());
 
         apply_control_command(
             &state,
@@ -919,7 +919,7 @@ mod tests {
             ShellControlCommand::ToggleSplitPane { window_id: 1 },
         )
         .await;
-        assert!(!control_state.split_pane_windows.contains(&1));
+        assert!(state.ui_split_tree().is_none());
 
         let mut snapshots = Vec::new();
         while let Ok(ev) = rx.try_recv() {
@@ -936,20 +936,15 @@ mod tests {
         }
         assert_eq!(snapshots.len(), 6);
         let first: serde_json::Value = serde_json::from_str(&snapshots[0]).expect("valid json");
-        assert_eq!(first["tab_id"], 7);
+        assert_eq!(first["tab_id"], tid);
         assert_eq!(first["zoom_milli"], 1250);
         let plus_thousand: serde_json::Value =
             serde_json::from_str(&snapshots[2]).expect("valid json");
-        assert_eq!(plus_thousand["tab_id"], 7);
+        assert_eq!(plus_thousand["tab_id"], tid);
         assert_eq!(plus_thousand["zoom_milli"], 1250);
         let reset: serde_json::Value = serde_json::from_str(&snapshots[3]).expect("valid json");
-        assert_eq!(reset["tab_id"], 7);
+        assert_eq!(reset["tab_id"], tid);
         assert_eq!(reset["zoom_milli"], 1000);
-        let fifth: serde_json::Value = serde_json::from_str(&snapshots[4]).expect("valid json");
-        assert_eq!(fifth["window_id"], 1);
-        assert_eq!(fifth["split_pane_enabled"], true);
-        let sixth: serde_json::Value = serde_json::from_str(&snapshots[5]).expect("valid json");
-        assert_eq!(sixth["split_pane_enabled"], false);
     }
 
     #[test]

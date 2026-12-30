@@ -13,6 +13,15 @@ use crate::app_dispatcher::{
 use crate::commands::{ActorContext as HostActor, ExecOptions};
 use crate::server::state_provider::UI_URI;
 
+fn split_tree_contains(node: &browsr_ui::SplitNode, tab_id: u64) -> bool {
+    match node {
+        browsr_ui::SplitNode::Leaf { tab_id: id } => *id == tab_id,
+        browsr_ui::SplitNode::Split { first, second, .. } => {
+            split_tree_contains(first, tab_id) || split_tree_contains(second, tab_id)
+        }
+    }
+}
+
 impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
     fn rev_and_uris(
         &self,
@@ -91,6 +100,16 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
             .remove_tab(actor, tab_id, opts)
             .await
             .map_err(|e| Self::map_host_error(TABS_URI, tab_id, e))?;
+        if !ctx.dry_run
+            && let Some(tree) = self.state.ui_split_tree()
+            && split_tree_contains(&tree, tab_id)
+        {
+            let _ = self.state.with_ui_state(|ui| {
+                ui.set_split_tree(None);
+                ui.set_split_pane_open(false);
+            });
+            self.state.notify_state_changed(UI_URI, res.revision);
+        }
         let events = if ctx.dry_run {
             Vec::new()
         } else {
@@ -371,6 +390,81 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
         ))
     }
 
+    async fn exec_toggle_split_pane(
+        &self,
+        cmd: &BrowserCommand,
+        ctx: &CommandContext,
+        window_id: u64,
+    ) -> Result<ExecutionReceipt, AppError> {
+        if window_id == 0 {
+            return Err(AppError::InvalidInput(
+                "non-zero window_id required".to_owned(),
+            ));
+        }
+        let prev = self.check_uri_rev(UI_URI, ctx)?;
+        if ctx.dry_run {
+            return Ok(Self::make_receipt(
+                cmd,
+                ctx,
+                prev,
+                prev,
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+        let mut win_tabs: Vec<u64> = self
+            .state
+            .tabs
+            .lock()
+            .await
+            .values()
+            .filter(|t| t.window_id == window_id)
+            .map(|t| t.tab_id)
+            .collect();
+        win_tabs.sort_unstable();
+        let next_tree = if self.state.ui_split_tree().is_some() {
+            None
+        } else {
+            match win_tabs.as_slice() {
+                [first, second, ..] => Some(browsr_ui::SplitNode::Split {
+                    axis: browsr_ui::SplitAxis::Horizontal,
+                    ratio_milli: browsr_ui::SplitNode::DEFAULT_RATIO_MILLI,
+                    first: Box::new(browsr_ui::SplitNode::Leaf { tab_id: *first }),
+                    second: Box::new(browsr_ui::SplitNode::Leaf { tab_id: *second }),
+                }),
+                [only] => Some(browsr_ui::SplitNode::Leaf { tab_id: *only }),
+                [] => None,
+            }
+        };
+        let split_open = next_tree.is_some();
+        self.state
+            .with_ui_state(|ui| {
+                ui.set_split_tree(next_tree);
+                ui.set_split_pane_open(split_open);
+            })
+            .map_err(|e| AppError::Engine(e.to_string()))?;
+        let rev = self.state.next_rev();
+        self.state.notify_state_changed(UI_URI, rev);
+        let snapshot_json = self
+            .state
+            .build_state_snapshot(UI_URI)
+            .await
+            .unwrap_or_else(|| json!({ "split_pane_open": split_open }).to_string());
+        let ev = DomainEvent::StateChanged {
+            uri: UI_URI,
+            revision: rev,
+            snapshot_json,
+        };
+        Ok(Self::make_receipt(
+            cmd,
+            ctx,
+            prev,
+            rev,
+            vec![UI_URI],
+            vec![ev],
+        ))
+    }
+
     pub(super) async fn exec_agent_or_ui(
         &self,
         cmd: &BrowserCommand,
@@ -378,39 +472,7 @@ impl<A: EngineAdapter + 'static> HostAppDispatcher<A> {
     ) -> Result<ExecutionReceipt, AppError> {
         match cmd {
             BrowserCommand::ToggleSplitPane { window_id } => {
-                if *window_id == 0 {
-                    return Err(AppError::InvalidInput(
-                        "non-zero window_id required".to_owned(),
-                    ));
-                }
-                let prev = self.check_uri_rev(UI_URI, ctx)?;
-                if ctx.dry_run {
-                    return Ok(Self::make_receipt(
-                        cmd,
-                        ctx,
-                        prev,
-                        prev,
-                        Vec::new(),
-                        Vec::new(),
-                    ));
-                }
-                let mut guard = self
-                    .split_pane_windows
-                    .lock()
-                    .map_err(|_| AppError::Engine("split_pane mutex poisoned".to_owned()))?;
-                if !guard.remove(window_id) {
-                    guard.insert(*window_id);
-                }
-                let rev = self.state.next_rev();
-                self.state.notify_state_changed(UI_URI, rev);
-                Ok(Self::make_receipt(
-                    cmd,
-                    ctx,
-                    prev,
-                    rev,
-                    vec![UI_URI],
-                    Vec::new(),
-                ))
+                self.exec_toggle_split_pane(cmd, ctx, *window_id).await
             }
             BrowserCommand::AgentControl { tab_id, action } => {
                 self.exec_agent_action(cmd, ctx, *tab_id, *action).await

@@ -3,7 +3,10 @@
 //! Tab and navigation commands route through [`BrowserServerState::commands`],
 //! ensuring chrome interactions share the exact authoritative path as AXP tools.
 
+use std::sync::Arc;
+
 use axp_core::{Error as AxpError, InProcessOutput};
+use browsr_app::{AppDispatcher, BrowserCommand, CommandContext as AppCtx};
 use browsr_proto::{
     BROWSER_UI_CHROME_CONTROL_INVOKE, BROWSER_UI_CHROME_CONTROLS_LIST, BROWSER_UI_MENU_INVOKE,
     BROWSER_UI_MENU_LIST, BROWSER_UI_SHORTCUT_INVOKE,
@@ -12,6 +15,7 @@ use browsr_ui::{ActorOrigin, ControlNode, ControlSurface, UiCommand};
 use serde_json::{Value, json};
 
 use crate::adapter::EngineAdapter;
+use crate::app_dispatcher::HostAppDispatcher;
 use crate::commands::{ActorContext, ExecOptions};
 use crate::server::provider::handlers::check_cap;
 use crate::server::provider::mutation_safety::optional_bool;
@@ -52,7 +56,7 @@ fn validate_surface_filter(surface: Option<&str>) -> Result<(), AxpError> {
 }
 
 async fn execute_ui_command<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     command: &UiCommand,
     dry_run: bool,
 ) -> Result<Value, AxpError> {
@@ -93,53 +97,93 @@ async fn execute_ui_command<A: EngineAdapter + 'static>(
 
 async fn sync_host_side_effects<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
-    actor: &ActorContext,
+    _actor: &ActorContext,
+    command: &UiCommand,
+    _opts: &ExecOptions,
+) -> Result<(), AxpError> {
+    if matches!(command, UiCommand::ControlTakeoverHuman)
+        && let Some(tab_id) = state.active_tab_id(DEFAULT_WINDOW_ID)
+    {
+        let next_gen = state
+            .mutate_tab(tab_id, |tab| {
+                let gen_id = tab.arbiter.request_human_control();
+                tab.arbiter.finish_takeover();
+                gen_id
+            })
+            .await
+            .map_err(map_host_err)?;
+        let _ = state.adapter().push_control_generation(next_gen).await;
+    }
+    Ok(())
+}
+
+async fn execute_app_dispatcher_ui<A: EngineAdapter + 'static>(
+    state: &Arc<BrowserServerState<A>>,
     command: &UiCommand,
     opts: &ExecOptions,
-) -> Result<(), AxpError> {
-    match command {
+) -> Result<Option<Value>, AxpError> {
+    let app_ctx = AppCtx {
+        actor: browsr_app::ActorContext::agent(state.active_session_id()),
+        expected_revision: opts.expected_revision,
+        idempotency_key: opts.idempotency_key.clone(),
+        dry_run: opts.dry_run,
+        correlation_id: 0,
+    };
+    let cmd = match command {
+        UiCommand::UiZoomIn | UiCommand::UiZoomOut | UiCommand::UiZoomReset => {
+            let tab_id = state
+                .active_tab_id(DEFAULT_WINDOW_ID)
+                .ok_or_else(|| invalid_params("no active tab for zoom"))?;
+            match command {
+                UiCommand::UiZoomIn => BrowserCommand::SetTabZoom {
+                    tab_id,
+                    delta_milli: 100,
+                },
+                UiCommand::UiZoomOut => BrowserCommand::SetTabZoom {
+                    tab_id,
+                    delta_milli: -100,
+                },
+                _ => BrowserCommand::ResetTabZoom { tab_id },
+            }
+        }
         UiCommand::UiThemeToggle => {
             let cur_dark = state
                 .commands()
                 .get_settings()
                 .map_err(map_host_err)?
                 .theme_dark;
-            let next_dark = !cur_dark;
-            state
-                .commands()
-                .set_setting(actor, "theme_dark", Value::Bool(next_dark), opts)
-                .map_err(map_host_err)?;
-            // `set_setting` already synced `ui.theme_dark = next_dark`; restore `!next_dark`
-            // so the subsequent `UiState::dispatch_command(UiThemeToggle)` lands on `next_dark`
-            // and advances the UI revision cleanly.
-            state
-                .with_ui_state(|ui| ui.set_theme_dark(!next_dark))
-                .map_err(map_host_err)?;
-        }
-        UiCommand::ControlTakeoverHuman => {
-            if let Some(tab_id) = state.active_tab_id(DEFAULT_WINDOW_ID) {
-                let next_gen = state
-                    .mutate_tab(tab_id, |tab| {
-                        let gen_id = tab.arbiter.request_human_control();
-                        tab.arbiter.finish_takeover();
-                        gen_id
-                    })
-                    .await
-                    .map_err(map_host_err)?;
-                let _ = state.adapter().push_control_generation(next_gen).await;
+            BrowserCommand::SetSetting {
+                key: "theme_dark".to_owned(),
+                value: Value::Bool(!cur_dark),
             }
         }
-        _ => {}
-    }
-    Ok(())
+        UiCommand::UiSplitPaneToggle => BrowserCommand::ToggleSplitPane {
+            window_id: DEFAULT_WINDOW_ID,
+        },
+        _ => return Ok(None),
+    };
+    let receipt = HostAppDispatcher::new(Arc::clone(state))
+        .execute(cmd, app_ctx)
+        .await
+        .map_err(|e| AxpError::ExecutionFailed {
+            reason: e.to_string(),
+        })?;
+    serde_json::to_value(receipt)
+        .map(Some)
+        .map_err(|err| AxpError::ExecutionFailed {
+            reason: err.to_string(),
+        })
 }
 
 async fn execute_command_service_ui<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     actor: &ActorContext,
     command: &UiCommand,
     opts: &ExecOptions,
 ) -> Result<Option<Value>, AxpError> {
+    if let Some(res) = execute_app_dispatcher_ui(state, command, opts).await? {
+        return Ok(Some(res));
+    }
     let encode = |val: Result<Value, serde_json::Error>| {
         val.map(Some).map_err(|err| AxpError::ExecutionFailed {
             reason: err.to_string(),
@@ -338,7 +382,7 @@ pub(crate) async fn handle_chrome_controls_list<A: EngineAdapter + 'static>(
 
 /// Invoke an interactive browser chrome control by its opaque `control_id`.
 pub(crate) async fn handle_chrome_control_invoke<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     params: &Value,
 ) -> Result<InProcessOutput, AxpError> {
     check_cap(
@@ -376,7 +420,7 @@ pub(crate) async fn handle_chrome_control_invoke<A: EngineAdapter + 'static>(
 
 /// Invoke a canonical browser keyboard shortcut via [`HostUiState`] and [`BrowserCommandService`].
 pub(crate) async fn handle_shortcut_invoke<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     params: &Value,
 ) -> Result<InProcessOutput, AxpError> {
     check_cap(
@@ -423,7 +467,7 @@ pub(crate) async fn handle_menu_list<A: EngineAdapter + 'static>(
 
 /// Invoke a canonical browser menu entry by `menu_id`.
 pub(crate) async fn handle_menu_invoke<A: EngineAdapter + 'static>(
-    state: &BrowserServerState<A>,
+    state: &Arc<BrowserServerState<A>>,
     params: &Value,
 ) -> Result<InProcessOutput, AxpError> {
     check_cap(state, state.default_profile_id(), BROWSER_UI_MENU_INVOKE)?;

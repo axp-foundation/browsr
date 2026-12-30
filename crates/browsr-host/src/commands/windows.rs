@@ -175,6 +175,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             windows.insert(window_id, record.clone());
         }
         self.state.with_ui_state(|ui| {
+            ui.set_window_id(window_id);
             ui.set_measured_viewport(width, height, ui.is_attached());
         })?;
         self.fit_page_area_without_viewer().await?;
@@ -247,6 +248,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             .filter(|tab| tab.window_id == window_id)
             .count();
         self.state.with_ui_state(|ui| {
+            ui.set_window_id(window_id);
             ui.set_measured_viewport(record.width, record.height, ui.is_attached());
         })?;
         self.fit_page_area_without_viewer().await?;
