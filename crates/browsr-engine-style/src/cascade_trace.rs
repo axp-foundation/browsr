@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use crate::dom::{NodeKind, SlabDom};
 
 use super::at_rules::MediaEnv;
+use super::cascade::layer_sort_pair;
 use super::declaration_split::split_declarations;
+use super::expand::expand_shorthand;
 use super::rule_index::get_or_compile_ruleset;
 use super::selector::{AttrOp, Combinator, CompoundSelector, PseudoClass, Selector, SelectorList};
 use super::selector_match::selector_list_matches_with_scope_and_state;
@@ -68,25 +70,26 @@ pub fn trace_element_cascade(
     for slot_idx in slots {
         let mut elem_rules: Vec<(TracedCascadeRule, u8, Option<usize>)> = Vec::new();
         for rule in &compiled.rules {
-            if rule.selector.pseudo_element.is_some() {
-                continue;
-            }
+            let mut match_sel = (*rule.selector).clone();
+            let pseudo = match_sel
+                .pseudo_element
+                .take()
+                .map(|pe| format!("::{pe:?}").to_ascii_lowercase());
             let list = SelectorList {
-                selectors: vec![(*rule.selector).clone()],
+                selectors: vec![match_sel],
             };
             if !selector_list_matches_with_scope_and_state(dom, slot_idx, &list, None, state) {
                 continue;
             }
-            let declarations = rule
-                .declarations
-                .iter()
-                .map(|d| TracedCascadeDecl {
-                    property: d.property.to_ascii_lowercase(),
-                    value: d.value.to_string(),
-                    important: d.important,
-                    won: false,
-                })
-                .collect::<Vec<_>>();
+            let mut declarations = Vec::new();
+            for d in rule.declarations.iter() {
+                push_expanded_traced_decl(
+                    &mut declarations,
+                    &d.property.to_ascii_lowercase(),
+                    d.value.as_ref(),
+                    d.important,
+                );
+            }
             if declarations.is_empty() {
                 continue;
             }
@@ -94,7 +97,7 @@ pub fn trace_element_cascade(
             elem_rules.push((
                 TracedCascadeRule {
                     node_id: u64::from(slot_idx),
-                    pseudo: None,
+                    pseudo,
                     origin: "author",
                     layer,
                     specificity: rule.selector.specificity,
@@ -133,6 +136,31 @@ pub fn trace_element_cascade(
     out
 }
 
+fn push_expanded_traced_decl(
+    out: &mut Vec<TracedCascadeDecl>,
+    property: &str,
+    value: &str,
+    important: bool,
+) {
+    if let Some(longhands) = expand_shorthand(property, value) {
+        for (lh_prop, lh_val) in longhands {
+            out.push(TracedCascadeDecl {
+                property: lh_prop.to_owned(),
+                value: lh_val,
+                important,
+                won: false,
+            });
+        }
+    } else {
+        out.push(TracedCascadeDecl {
+            property: property.to_owned(),
+            value: value.to_owned(),
+            important,
+            won: false,
+        });
+    }
+}
+
 fn parse_inline_traced_decls(raw: &str) -> Vec<TracedCascadeDecl> {
     let mut decls = Vec::new();
     for part in split_declarations(raw) {
@@ -152,41 +180,33 @@ fn parse_inline_traced_decls(raw: &str) -> Vec<TracedCascadeDecl> {
         } else {
             (val_trimmed.to_owned(), false)
         };
-        decls.push(TracedCascadeDecl {
-            property: prop,
-            value,
-            important,
-            won: false,
-        });
+        push_expanded_traced_decl(&mut decls, &prop, &value, important);
     }
     decls
 }
 
-/// Cascade precedence key matching CSS Cascade 5 ordering.
+/// Cascade precedence key matching CSS Cascade 5 ordering (`cascade::layer_sort_pair`).
 type CascadeKey = (bool, u8, u8, usize, (u32, u32, u32), u32, usize);
 
 fn mark_winning_declarations(rules: &mut [(TracedCascadeRule, u8, Option<usize>)]) {
-    let mut winners: HashMap<String, (CascadeKey, usize, usize)> = HashMap::new();
+    let mut winners: HashMap<(String, Option<String>), (CascadeKey, usize, usize)> = HashMap::new();
     for (r_idx, (rule, origin_rank, layer_rank)) in rules.iter().enumerate() {
         for (d_idx, decl) in rule.declarations.iter().enumerate() {
-            let (is_unlayered, layer_key) = match layer_rank {
-                None => (u8::from(!decl.important), 0usize),
-                Some(rank) if decl.important => (0u8, usize::MAX.saturating_sub(*rank)),
-                Some(rank) => (0u8, *rank),
-            };
+            let (layer_tier, layer_key) = layer_sort_pair(decl.important, *layer_rank);
             let key: CascadeKey = (
                 decl.important,
                 *origin_rank,
-                is_unlayered,
+                layer_tier,
                 layer_key,
                 rule.specificity,
                 rule.order,
                 d_idx,
             );
-            match winners.get(&decl.property) {
+            let prop_key = (decl.property.clone(), rule.pseudo.clone());
+            match winners.get(&prop_key) {
                 Some((best_key, _, _)) if *best_key >= key => {}
                 _ => {
-                    winners.insert(decl.property.clone(), (key, r_idx, d_idx));
+                    winners.insert(prop_key, (key, r_idx, d_idx));
                 }
             }
         }
@@ -382,5 +402,51 @@ mod tests {
         assert_eq!(r_id.specificity, (1, 0, 0));
         assert!(r_id.declarations[0].important);
         assert!(r_id.declarations[0].won);
+    }
+
+    #[test]
+    fn trace_cascade_matches_computed_style_for_shorthand_and_important() {
+        let dom = parse_html_chunked(
+            r#"<!doctype html><html><head><style>
+                div { margin: 10px; margin-top: 20px; }
+                .box { color: blue; }
+                #target { color: red !important; }
+                #target::before { content: "x"; color: green; }
+            </style></head><body>
+                <div id="target" class="box">hi</div>
+            </body></html>"#,
+        );
+        let target_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("target"))
+            .expect("target slot")
+            .slot_index;
+        let styles = crate::compute_styles(&dom);
+        let computed = styles.get(&target_slot).expect("computed style");
+        assert_eq!(computed.margin.top, 20.0);
+        assert_eq!(computed.margin.right, 10.0);
+        let color = computed.color.expect("color");
+        assert_eq!(color.r, 255);
+        assert_eq!(color.b, 0);
+
+        let rules = trace_element_cascade(
+            &dom,
+            &MediaEnv::default(),
+            &InteractionState::default(),
+            Some(u64::from(target_slot)),
+        );
+        let winning_decl = |prop: &str, pseudo: Option<&str>| {
+            rules
+                .iter()
+                .filter(|r| r.pseudo.as_deref() == pseudo)
+                .flat_map(|r| r.declarations.iter())
+                .find(|d| d.property == prop && d.won)
+                .unwrap_or_else(|| panic!("no winner for {prop} ({pseudo:?}) in {rules:?}"))
+        };
+        assert_eq!(winning_decl("margin-top", None).value, "20px");
+        assert_eq!(winning_decl("margin-right", None).value, "10px");
+        assert_eq!(winning_decl("color", None).value, "red");
+        assert!(winning_decl("color", None).important);
+        assert_eq!(winning_decl("color", Some("::before")).value, "green");
     }
 }

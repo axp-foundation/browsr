@@ -339,42 +339,35 @@ pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
 pub(super) type NormalSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
 pub(super) type ImportantSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
 
-pub(super) fn normal_sort_key(rule: &StyleRule, scope_proximity: usize) -> NormalSortKey {
-    match rule.layer_rank {
-        Some(rank) => (
-            0,
-            rank,
-            rule.selector.specificity,
-            Reverse(scope_proximity),
-            rule.order,
-        ),
-        None => (
-            1,
-            0,
-            rule.selector.specificity,
-            Reverse(scope_proximity),
-            rule.order,
-        ),
+pub(super) fn layer_sort_pair(important: bool, layer_rank: Option<usize>) -> (u8, usize) {
+    match (important, layer_rank) {
+        (false, Some(rank)) => (0, rank),
+        (false, None) => (1, 0),
+        (true, None) => (0, 0),
+        (true, Some(rank)) => (1, usize::MAX.saturating_sub(rank)),
     }
 }
 
+pub(super) fn normal_sort_key(rule: &StyleRule, scope_proximity: usize) -> NormalSortKey {
+    let (tier, rank) = layer_sort_pair(false, rule.layer_rank);
+    (
+        tier,
+        rank,
+        rule.selector.specificity,
+        Reverse(scope_proximity),
+        rule.order,
+    )
+}
+
 pub(super) fn important_sort_key(rule: &StyleRule, scope_proximity: usize) -> ImportantSortKey {
-    match rule.layer_rank {
-        None => (
-            0,
-            0,
-            rule.selector.specificity,
-            Reverse(scope_proximity),
-            rule.order,
-        ),
-        Some(rank) => (
-            1,
-            usize::MAX.saturating_sub(rank),
-            rule.selector.specificity,
-            Reverse(scope_proximity),
-            rule.order,
-        ),
-    }
+    let (tier, rank) = layer_sort_pair(true, rule.layer_rank);
+    (
+        tier,
+        rank,
+        rule.selector.specificity,
+        Reverse(scope_proximity),
+        rule.order,
+    )
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
