@@ -231,7 +231,8 @@ pub fn shape_paragraph(text: &str, base_dir: TextDirection, font_size: f32) -> V
 }
 
 #[inline]
-fn classify_char(ch: char) -> ScriptKind {
+/// Classify the primary OpenType [`ScriptKind`] for a Unicode scalar value.
+pub fn classify_char(ch: char) -> ScriptKind {
     if ch.is_ascii() {
         return if ch.is_ascii_alphabetic() {
             ScriptKind::Latin

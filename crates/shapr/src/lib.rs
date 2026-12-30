@@ -5,6 +5,7 @@ pub mod font_decode;
 mod font_decode_woff2;
 pub mod font_face;
 pub mod font_fallback;
+pub mod font_record;
 pub mod font_weight;
 pub mod fonts;
 pub mod line_break;
@@ -24,6 +25,10 @@ pub use font_face::{
     is_generic_font_family_keyword, parse_font_face_rule, parse_unicode_range,
 };
 pub use font_fallback::{GenericFontFamily, SystemFontEntry, SystemFontFallback};
+pub use font_record::{
+    DEFAULT_MAX_FONT_RUN_RECORDS, FontResolutionLog, FontRunRecord, record_shaped_run,
+    resolve_run_record,
+};
 pub use font_weight::{parse_font_weight_range, parse_single_font_weight};
 pub use fonts::{
     BUNDLED_LIBERATION_FONTS, BUNDLED_ORLO_FONTS, BundledFontFace, FontId,
