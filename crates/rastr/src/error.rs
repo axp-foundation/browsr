@@ -27,4 +27,31 @@ pub enum RastrError {
     /// Compression or encoding error from the PDF backend.
     #[error("PDF encode error: {0}")]
     PdfEncode(String),
+    /// A referenced external resource (such as a font) was not registered with the backend.
+    #[error("missing {resource} resource with id {id}")]
+    MissingResource {
+        /// Human-readable resource category (for example `"font"`).
+        resource: &'static str,
+        /// Missing resource identifier.
+        id: u64,
+    },
+    /// Registered font bytes could not be parsed by `skrifa`.
+    #[error("invalid font resource {font_id}: {reason}")]
+    InvalidFont {
+        /// Font resource identifier.
+        font_id: u64,
+        /// Underlying parser error message.
+        reason: String,
+    },
+    /// Requested glyph outline does not exist in the font resource.
+    #[error("missing glyph outline {glyph_id} in font {font_id}")]
+    MissingGlyphOutline {
+        /// Font resource identifier.
+        font_id: u64,
+        /// Missing glyph identifier.
+        glyph_id: u32,
+    },
+    /// Display operation cannot be executed by this backend.
+    #[error("unsupported display op: {0}")]
+    UnsupportedOp(&'static str),
 }
