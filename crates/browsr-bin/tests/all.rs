@@ -28,6 +28,8 @@ use tokio::task::JoinHandle;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(unix)]
+mod acceptance;
 mod frame_isolation;
 mod graphical_parity;
 #[cfg(unix)]
@@ -426,7 +428,7 @@ async fn spawn_multiprocess_daemon() -> TestResult<(DaemonGuard, PathBuf)> {
         .arg(&socket_path)
         .arg("--multiprocess")
         .arg("--allow-loopback")
-        .arg("--unsafe-disable-grants")
+        .arg("--enforce-agent-grants")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2113,7 +2115,7 @@ async fn spawn_cli_serve_daemon(
         cmd.arg("--sandbox");
     }
     cmd.arg("--allow-loopback")
-        .arg("--unsafe-disable-grants")
+        .arg("--enforce-agent-grants")
         .arg("--data-dir")
         .arg(data_dir)
         .arg("--profile")

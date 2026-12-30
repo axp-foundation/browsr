@@ -13,7 +13,7 @@ clippy_allow_non_test_total = 588
 "crates/browsr-bin/src/desktop_control.rs" = 1560
 "crates/browsr-engine-style/src/anim_eval.rs" = 2046
 "crates/browsr-engine-style/src/cascade_decl.rs" = 1741
-"crates/browsr-engine-core/src/engine/renderer.rs" = 2863
+"crates/browsr-engine-core/src/engine/renderer.rs" = 2861
 "crates/browsr-engine-core/src/engine/subresource_ingest.rs" = 2871
 "crates/browsr-host/src/socket_adapter/adapter.rs" = 1781
 "crates/browsr-host/src/socket_adapter/net_bridge.rs" = 2589
@@ -39,7 +39,7 @@ clippy_allow_non_test_total = 588
 # Legacy zoom/settings mutation sites in shell/ui/bin scheduled for removal (shrink-only counts).
 [mutation_legacy]
 "crates/browsr-bin/src/shell_chrome_renderer.rs" = 2
-"crates/browsr-shell/src/app_input/shortcuts.rs" = 2
+"crates/browsr-shell/src/app_input/shortcuts.rs" = 1
 "crates/browsr-shell/src/internal_pages/actions_control.rs" = 11
 "crates/browsr-shell/src/internal_pages/onboarding.rs" = 2
 "crates/browsr-shell/src/internal_pages/settings_specs.rs" = 22
@@ -63,4 +63,3 @@ clippy_allow_non_test_total = 588
 
 # Legacy bypass-flag sites in tests/CI/scripts/assess (must shrink to empty).
 [bypass_flag_legacy]
-"crates/browsr-bin/tests/all.rs" = 2

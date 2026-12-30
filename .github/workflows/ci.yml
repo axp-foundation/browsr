@@ -123,12 +123,18 @@ jobs:
         run: cargo install --git https://github.com/ml-rust/axp.git --rev 71a7ca7 axp-conformance
       - name: Build browsr release binary
         run: cargo build --release --locked -p browsr-bin --bin browsr
-      - name: Run fault-injection suite against real host path
+      - name: Build browsr desktop release binary
+        run: cargo build --release --locked -p browsr-bin --no-default-features --features desktop --bin browsr
+      - name: Install nextest for release verification suites
         uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.152
+      - name: Enable unprivileged user namespaces for Linux sandbox tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Execute fault-injection tests
         run: cargo nextest run --release -p browsr-host --test all fault_injection
+      - name: Execute release-binary acceptance tests
+        run: cargo nextest run --release -p browsr-bin --test all acceptance
       - name: Run AXP 1.0 conformance (browser.diagnostics) against release browsr serve
         run: |
           set -euo pipefail
@@ -144,7 +150,7 @@ jobs:
             rm -rf "$WORKDIR"
           }
           trap cleanup EXIT
-          ./target/release/browsr serve --socket "$SOCK" --enforce-agent-grants &
+          ./target/release/browsr serve --data-dir "$WORKDIR/profile" --socket "$SOCK" --enforce-agent-grants &
           SERVER_PID=$!
           for _ in $(seq 1 50); do
             if [ -S "$SOCK" ]; then break; fi
