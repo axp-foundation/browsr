@@ -33,6 +33,14 @@ struct RenderedInternalPage {
     legacy_heading: Option<(u32, u32, u32, &'static str)>,
 }
 
+pub(crate) struct InternalPageTarget<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) rect: PixelRect,
+    pub(crate) palette: &'a ShellPalette,
+    pub(crate) accent: [u8; 4],
+    pub(crate) scale: f32,
+}
+
 /// Render the active `browsr://` screen with hover/pressed/focus overlays and optional `FrameHitMap` caching.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_internal_page_with_interaction(
@@ -50,6 +58,33 @@ pub(crate) fn render_internal_page_with_interaction(
     let Some(url) = state.active_tab().map(TabItem::shown_url) else {
         return;
     };
+    let target = InternalPageTarget {
+        url,
+        rect: content_rect,
+        palette,
+        accent,
+        scale,
+    };
+    render_internal_page_for_url(buf, cw, ch, state, &target, interaction, hit_map);
+}
+
+/// Render an explicit `browsr://` `target` inside its pane rect for single- or split-pane layout.
+pub(crate) fn render_internal_page_for_url(
+    buf: &mut [u8],
+    cw: u32,
+    ch: u32,
+    state: &ShellState,
+    target: &InternalPageTarget<'_>,
+    interaction: Option<&UiInteractionState>,
+    hit_map: Option<&mut FrameHitMap>,
+) {
+    let (url, content_rect, palette, accent, scale) = (
+        target.url,
+        target.rect,
+        target.palette,
+        target.accent,
+        target.scale,
+    );
     let s = clamp_scale_factor(scale);
     fill_rect(buf, cw, ch, scale_rect(content_rect, s), palette.content_bg);
     if let Some(route_id) = normalize_internal_route(url)
@@ -58,7 +93,7 @@ pub(crate) fn render_internal_page_with_interaction(
         let leave = leave_label(state);
         paint_exception_page(buf, cw, ch, content_rect, s, spec, leave, palette, accent);
         if let Some(hm) = hit_map {
-            let hits = super::actions::build_internal_page_hits(state, content_rect);
+            let hits = super::actions::build_internal_page_hits_for_url(state, url, content_rect);
             hm.push_internal_hits(hits);
         }
         return;

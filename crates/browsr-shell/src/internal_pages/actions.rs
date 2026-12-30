@@ -229,18 +229,31 @@ pub fn build_internal_page_hits(
     state: &ShellState,
     content_rect: PixelRect,
 ) -> Vec<InternalPageHit> {
-    if !content_rect.is_non_empty() {
-        return Vec::new();
-    }
     let Some(tab) = state.active_tab() else {
         return Vec::new();
     };
-    let url = tab.shown_url();
+    build_internal_page_hits_for_url(state, tab.shown_url(), content_rect)
+}
+
+/// Build internal page hit targets for an explicit `url` inside `content_rect`.
+#[must_use]
+pub fn build_internal_page_hits_for_url(
+    state: &ShellState,
+    url: &str,
+    content_rect: PixelRect,
+) -> Vec<InternalPageHit> {
+    if !content_rect.is_non_empty() {
+        return Vec::new();
+    }
     let Some(route_id) = normalize_internal_route(url) else {
         return Vec::new();
     };
     if let Some(spec) = exception_spec(route_id) {
         let leave = leave_label(state);
+        let tab = state
+            .active_workspace()
+            .and_then(|ws| ws.tabs.iter().find(|t| t.shown_url() == url))
+            .or_else(|| state.active_tab());
         let layout = compute_exception_layout(content_rect, spec.cta_label, leave, 1.0);
         return vec![
             InternalPageHit {
@@ -253,10 +266,9 @@ pub fn build_internal_page_hits(
                 id: format!("exception:back:{route_id}"),
                 rect: layout.secondary_btn,
                 kind: InternalHitKind::Button,
-                target: if tab.can_go_back {
-                    InternalHitTarget::GoBack
-                } else {
-                    InternalHitTarget::CloseTab(tab.tab_id)
+                target: match tab {
+                    Some(t) if !t.can_go_back => InternalHitTarget::CloseTab(t.tab_id),
+                    _ => InternalHitTarget::GoBack,
                 },
             },
         ];

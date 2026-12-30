@@ -39,7 +39,10 @@ pub use library_pages::{
 pub use onboarding::{ONBOARDING_ROUTES, OnboardingState, OnboardingStepSpec, onboarding_step};
 #[allow(unused_imports)]
 pub use pending::{InternalActionOutcome, PendingCommand};
-pub(crate) use render::{emit_internal_page_to_gpu_scene, render_internal_page_with_interaction};
+pub(crate) use render::{
+    InternalPageTarget, emit_internal_page_to_gpu_scene, render_internal_page_for_url,
+    render_internal_page_with_interaction,
+};
 pub use settings_specs::{
     SETTINGS_ROUTES, SettingControl, SettingsSectionSpec, apply_settings_change,
     settings_section_spec,

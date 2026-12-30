@@ -5,7 +5,10 @@ use browsr_present::validate_canvas_budget;
 use crate::ai_drawer::draw_ai_drawer;
 use crate::error::ShellError;
 use crate::interaction::{FrameHitMap, UiInteractionState};
-use crate::internal_pages::{is_internal_url, render_internal_page_with_interaction};
+use crate::internal_pages::{
+    InternalPageTarget, is_internal_url, render_internal_page_for_url,
+    render_internal_page_with_interaction,
+};
 use crate::model::{ShellState, ThemeMode};
 use crate::shell::font_vector::{
     UiFont, draw_text_styled, measure_text_styled, vertical_center_text_y,
@@ -510,23 +513,29 @@ fn paint_split_content_panes(
     fill_rect(buf, phys_w, phys_h, content_phys, palette.bg);
     for (pane_tab_id, pane_rect) in &layout.panes {
         let pane_phys = scale_rect(*pane_rect, s);
-        let pane_is_internal = include_content
-            && ctx
-                .state
-                .active_workspace()
-                .and_then(|ws| ws.tabs.iter().find(|t| t.tab_id == *pane_tab_id))
-                .is_some_and(|t| is_internal_url(t.shown_url()));
-        if pane_is_internal {
+        let pane_url = ctx
+            .state
+            .active_workspace()
+            .and_then(|ws| ws.tabs.iter().find(|t| t.tab_id == *pane_tab_id))
+            .map(crate::model::TabItem::shown_url);
+        if include_content
+            && let Some(url) = pane_url
+            && is_internal_url(url)
+        {
             fill_rect(buf, phys_w, phys_h, pane_phys, palette.content_bg);
-            render_internal_page_with_interaction(
+            let target = InternalPageTarget {
+                url,
+                rect: *pane_rect,
+                palette,
+                accent: ctx.accent,
+                scale: s,
+            };
+            render_internal_page_for_url(
                 buf,
                 phys_w,
                 phys_h,
                 ctx.state,
-                *pane_rect,
-                palette,
-                ctx.accent,
-                s,
+                &target,
                 Some(ctx.interaction),
                 hit_map.as_deref_mut(),
             );
@@ -897,5 +906,93 @@ mod tests {
         };
         assert_eq!(sample(layout.panes[0].1), &[255, 0, 0, 255]);
         assert_eq!(sample(layout.panes[1].1), &palette.content_bg);
+    }
+
+    fn pane_pixels(rgba: &[u8], w: u32, rect: PixelRect) -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in rect.y..rect.y + rect.height {
+            let start = ((y as usize) * (w as usize) + (rect.x as usize)) * 4;
+            let end = start + (rect.width as usize) * 4;
+            out.extend_from_slice(&rgba[start..end]);
+        }
+        out
+    }
+
+    #[test]
+    fn split_two_different_internal_pages_render_distinct_routes() {
+        let mut state = ShellState::new("default", Some("browsr://settings"));
+        state.apply_host_tab_sync(
+            &[
+                (1, "Settings".to_owned(), "browsr://settings".to_owned()),
+                (2, "History".to_owned(), "browsr://history".to_owned()),
+            ],
+            Some(1),
+        );
+        if let Some(ws) = state.active_workspace_mut() {
+            ws.split_layout = Some(crate::split_layout::SplitNode::Split {
+                axis: crate::split_layout::SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 1 }),
+                second: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 2 }),
+            });
+        }
+        let interaction = UiInteractionState::settled_for(&state);
+        let (layout, rgba) =
+            render_browser_frame_with_panes_scaled(&state, &interaction, 960, 600, 1.0, None, &[])
+                .expect("split internal frame");
+        assert_eq!(layout.panes.len(), 2);
+        let p1 = pane_pixels(&rgba, 960, layout.panes[0].1);
+        let p2 = pane_pixels(&rgba, 960, layout.panes[1].1);
+        assert_ne!(
+            p1, p2,
+            "browsr://settings and browsr://history panes must render distinct pixels"
+        );
+    }
+
+    #[test]
+    fn split_external_active_with_internal_inactive_renders_internal_pane() {
+        let mut state = ShellState::new("default", Some("https://example.com/"));
+        state.apply_host_tab_sync(
+            &[
+                (1, "Web".to_owned(), "https://example.com/".to_owned()),
+                (2, "Settings".to_owned(), "browsr://settings".to_owned()),
+            ],
+            Some(1),
+        );
+        if let Some(ws) = state.active_workspace_mut() {
+            ws.split_layout = Some(crate::split_layout::SplitNode::Split {
+                axis: crate::split_layout::SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 1 }),
+                second: Box::new(crate::split_layout::SplitNode::Leaf { tab_id: 2 }),
+            });
+        }
+        let interaction = UiInteractionState::settled_for(&state);
+        let red = [255u8, 0, 0, 255].repeat(8 * 8);
+        let panes = [(1, 8, 8, red.as_slice())];
+        let (layout, rgba) = render_browser_frame_with_panes_scaled(
+            &state,
+            &interaction,
+            960,
+            600,
+            1.0,
+            None,
+            &panes,
+        )
+        .expect("mixed split frame");
+        let off =
+            (((layout.panes[0].1.y + 4) as usize) * 960 + (layout.panes[0].1.x + 4) as usize) * 4;
+        assert_eq!(&rgba[off..off + 4], &[255, 0, 0, 255]);
+        let palette = resolve_palette(state.theme_mode);
+        let p2 = pane_pixels(&rgba, 960, layout.panes[1].1);
+        let has_chrome = p2
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px.as_slice() != palette.content_bg.as_slice());
+        assert!(
+            has_chrome,
+            "inactive browsr://settings pane must render Settings chrome, not flat content_bg"
+        );
     }
 }
