@@ -499,7 +499,6 @@ impl OopifProcessPoolBridge {
         child_url: &str,
         ctx: ChildPlacementCtx,
     ) {
-        let html = std::str::from_utf8(&item.body).unwrap_or("");
         let iframe_slot = item.iframe_slot.unwrap_or(0);
         let vp_size = item.iframe_size.unwrap_or((300, 150));
         let child_origin = origin_from_url(child_url);
@@ -537,7 +536,8 @@ impl OopifProcessPoolBridge {
                 self.first_child_attention(ctx.top_fid).await,
                 &ctx.top_url,
                 child_url,
-                html,
+                std::str::from_utf8(&item.body).unwrap_or(""),
+                item.undecoded_page(),
             )
             .await
         else {

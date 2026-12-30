@@ -20,6 +20,7 @@ const MAX_FRAME_DEPTH: usize = 8;
 impl SocketPairAdapter {
     /// Commit `html` for a cross-site child `<iframe>` in a dedicated site process
     /// with exact viewport, referrer, and frame-tree context from its first script.
+    /// The process decodes `undecoded` in place of `html`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn open_url_with_html_direct(
         &self,
@@ -34,6 +35,7 @@ impl SocketPairAdapter {
         top_url: &str,
         url: &str,
         html: &str,
+        undecoded: Option<browsr_ipc::WireUndecodedPage>,
     ) -> Result<(NavigatedState, Vec<WireCrossProcessMessage>), HostError> {
         let local_storage_seed = self.load_child_frame_seed(top_url, url);
         let idb_seed = self.load_child_idb_seed(top_url, url);
@@ -49,7 +51,8 @@ impl SocketPairAdapter {
                 referrer: referrer.to_owned(),
                 attention,
                 url: url.to_owned(),
-                html: html.to_owned(),
+                html: if undecoded.is_some() { "" } else { html }.to_owned(),
+                undecoded,
                 top_url: top_url.to_owned(),
                 local_storage_seed,
                 idb_seed,
