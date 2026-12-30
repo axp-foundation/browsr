@@ -139,6 +139,8 @@ mod viewport;
 mod viewport_tests;
 #[cfg(feature = "site-replay")]
 mod visible_boxes;
+#[cfg(test)]
+mod webapi_bridge_tests;
 
 pub use crate::frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 #[allow(unused_imports)]

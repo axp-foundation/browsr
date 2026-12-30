@@ -163,6 +163,7 @@ fn nested_stacking_context_traps_child_z_index_999_below_sibling_z_index_2() {
 
 #[test]
 fn wrapped_inline_produces_per_line_client_rects_and_union_bcr() {
+    crate::engine::dom_hooks::ensure_dom_hooks();
     let mut dom = parse_html_chunked(
         r#"<!doctype html><body style="margin:0;font-size:10px;line-height:12px">
             <div style="width:45px"><span id="m">word1 word2 word3 word4</span></div>

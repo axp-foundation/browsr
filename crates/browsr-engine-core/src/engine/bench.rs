@@ -494,7 +494,7 @@ impl CoreRenderer {
                 text: entry.text.clone(),
             });
         }
-        let Ok(list) = parse_selector_cached(selector) else {
+        let Some(list) = parse_selector_cached(selector) else {
             return Ok(RendererToHost::QuerySelectorTextResult {
                 found: false,
                 text: None,

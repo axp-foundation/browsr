@@ -32,7 +32,8 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-engine-style` | `browsr-proto`, `browsr-engine-dom`, `shapr`, `stylr` | Zero layout, paint, webapi, `ecmar`, `vello_cpu`, `skrifa`, `taffy`, IPC, or host deps |
 | `browsr-engine-layout` | `browsr-proto`, `browsr-engine-dom`, `browsr-engine-style`, `shapr`, `stylr` | Zero paint, webapi, `ecmar`, `vello_cpu`, IPC, or host deps |
 | `browsr-engine-paint` | `browsr-proto`, `browsr-engine-dom`, `browsr-engine-style`, `browsr-engine-layout`, `rastr`, `shapr`, `stylr` | Zero webapi, `ecmar`, `wasmtime`, IPC, host, or net deps |
-| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `browsr-engine-dom`, `browsr-engine-style`, `browsr-engine-layout`, `browsr-engine-paint`, `shapr`, `ecmar-wasm`, `rastr`, `stylr` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
+| `browsr-engine-webapi` | `browsr-proto`, `browsr-engine-dom`, `browsr-engine-style`, `shapr`, `stylr`, `ecmar-wasm` | Zero `browsr-ipc`, `browsr-engine-layout`, `browsr-engine-paint`, `browsr-engine-core`, `rastr`, `vello_cpu`, `image`, `taffy`, host, net, `tokio`, or `wasmtime` deps |
+| `browsr-engine-core` | `browsr-proto`, `browsr-ipc`, `browsr-engine-dom`, `browsr-engine-style`, `browsr-engine-layout`, `browsr-engine-paint`, `browsr-engine-webapi`, `shapr`, `rastr`, `stylr` | Zero host, net, sandbox, present, projection, Servo, V8/SpiderMonkey, or GPU/Skia/WebRender deps |
 | `shapr` | None | Zero `browsr-*` deps; standalone typography, BiDi, line-break, WOFF1/2 decode, and OpenType shaping library |
 | `ecmar-wasm` | None | Zero `browsr-*` deps; standalone ECMAScript WebAssembly API bindings over `ecmar` and `wasmtime` |
 | `rastr` | None | Zero `browsr-*` deps; standalone 2D `DisplayList` IR, `OutlinePen`, and CPU/PDF rasterization backends |

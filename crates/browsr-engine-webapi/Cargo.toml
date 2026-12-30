@@ -1,0 +1,38 @@
+[package]
+name = "browsr-engine-webapi"
+description = "ECMAScript host bindings, Web APIs, DOM/CSSOM bridges, and storage engines for browsr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["wasm", "ecmar-jit"]
+wasm = ["ecmar-wasm/wasm"]
+ecmar-jit = ["ecmar/jit"]
+bench-cpu-clock = []
+site-replay = []
+
+[dependencies]
+browsr-engine-dom = { workspace = true }
+browsr-engine-style = { workspace = true }
+browsr-proto = { workspace = true }
+shapr = { workspace = true }
+stylr = { workspace = true }
+ecmar = { workspace = true }
+ecmar-wasm = { workspace = true, default-features = false }
+getrandom = { workspace = true }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

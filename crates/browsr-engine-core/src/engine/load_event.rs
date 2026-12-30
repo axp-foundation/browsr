@@ -18,25 +18,6 @@ use super::frame_state::{
 };
 use super::renderer::CoreRenderer;
 use super::subresource_ingest::resolve_url_against_base;
-use crate::frame_tree::EngineFrameTree;
-
-impl EngineFrameTree {
-    /// Record that the remote document at `(None, iframe_slot)` loaded.
-    pub(super) fn mark_remote_child_loaded(&mut self, iframe_slot: u32) {
-        if let Some(fid) = self.remote_child_for_slot(iframe_slot)
-            && let Some(node) = self.nodes.get_mut(&fid)
-        {
-            node.remote_loaded = true;
-        }
-    }
-
-    /// Return whether `(None, iframe_slot)` hosts a remote document that loaded.
-    pub(super) fn remote_child_loaded(&self, iframe_slot: u32) -> bool {
-        self.remote_child_for_slot(iframe_slot)
-            .and_then(|fid| self.nodes.get(&fid))
-            .is_some_and(|n| n.remote_loaded)
-    }
-}
 
 /// Return whether the frame of `<iframe>` `(slot, generation)` finished loading.
 pub(super) fn iframe_settled(frame: &FrameState, slot: u32, generation: u32) -> bool {

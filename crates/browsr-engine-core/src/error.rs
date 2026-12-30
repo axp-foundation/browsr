@@ -54,16 +54,6 @@ impl From<browsr_engine_paint::PaintError> for CoreEngineError {
     }
 }
 
-impl From<browsr_engine_paint::PaintError> for crate::js::WebApiError {
-    fn from(err: browsr_engine_paint::PaintError) -> Self {
-        match err {
-            browsr_engine_paint::PaintError::Image(msg) => Self::Paint(msg),
-            browsr_engine_paint::PaintError::Paint(msg) => Self::Paint(msg),
-            browsr_engine_paint::PaintError::ActionRejected(msg) => Self::ActionRejected(msg),
-        }
-    }
-}
-
 impl From<crate::js::WebApiError> for CoreEngineError {
     fn from(err: crate::js::WebApiError) -> Self {
         match err {

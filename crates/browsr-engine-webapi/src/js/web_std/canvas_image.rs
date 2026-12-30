@@ -1,0 +1,208 @@
+//! Canvas-to-canvas blit and cross-origin `drawImage` helper for `CanvasRenderingContext2D`.
+
+use ecmar::{EcmaResult, JsValue, Vm};
+use url::Url;
+
+use crate::js::dom_bridge::with_bridge;
+use crate::js::ecmar_rt::{arg, arg_f64, get_prop, js_undef};
+use crate::js::element::read_handle_from_value;
+use crate::js::iframe::with_doc_dom;
+use crate::js::paint_bridge::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
+
+use super::canvas::{with_canvas_by_key_mut, with_canvas_mut};
+
+pub(super) fn read_rect_args(vm: &Vm, args: &[JsValue]) -> (f64, f64, f64, f64) {
+    (
+        arg_f64(vm, args, 0).unwrap_or(f64::NAN),
+        arg_f64(vm, args, 1).unwrap_or(f64::NAN),
+        arg_f64(vm, args, 2).unwrap_or(f64::NAN),
+        arg_f64(vm, args, 3).unwrap_or(f64::NAN),
+    )
+}
+
+pub(super) fn c2d_draw_image(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let source_val = arg(args, 0);
+    if let Some((src_clean, src_w, src_h, src_px)) =
+        super::offscreen_canvas::snapshot_offscreen_canvas(vm, source_val)?
+    {
+        return blit_canvas_to_canvas(vm, this, args, src_clean, src_w, src_h, &src_px);
+    }
+    if let Some((src_w, src_h, src_px, src_clean)) =
+        super::image_bitmap::read_image_bitmap(vm, source_val)
+    {
+        return blit_canvas_to_canvas(vm, this, args, src_clean, src_w, src_h, &src_px);
+    }
+    if let Some(handle) = read_handle_from_value(vm, source_val) {
+        let src_key = (handle.doc_id, handle.slot, handle.generation);
+        let src_snap = with_canvas_by_key_mut(vm, src_key, |src| {
+            let clean = src.is_origin_clean();
+            let (w, h, px) = src
+                .snapshot_rgba()
+                .unwrap_or_else(|| (src.width(), src.height(), Vec::new()));
+            Ok((clean, w, h, px))
+        })?;
+        if let Some((src_clean, src_w, src_h, src_px)) = src_snap {
+            return blit_canvas_to_canvas(vm, this, args, src_clean, src_w, src_h, &src_px);
+        }
+        if let Some((src_w, src_h, src_px)) =
+            crate::js::focus_forms::lookup_image_rgba_for_element(vm, &handle)
+        {
+            return blit_canvas_to_canvas(vm, this, args, true, src_w, src_h, &src_px);
+        }
+    }
+    if let Some(src) = extract_image_src(vm, source_val)?
+        && is_cross_origin_src(vm, &src)?
+    {
+        with_canvas_mut(vm, this, |c| {
+            c.mark_tainted();
+            Ok(())
+        })?;
+    }
+    Ok(js_undef())
+}
+
+fn blit_canvas_to_canvas(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+    src_clean: bool,
+    src_w: u32,
+    src_h: u32,
+    src_px: &[u8],
+) -> EcmaResult<JsValue> {
+    if !src_clean {
+        with_canvas_mut(vm, this, |c| {
+            c.mark_tainted();
+            Ok(())
+        })?;
+    }
+    if src_w == 0
+        || src_h == 0
+        || src_px.len()
+            < (src_w as usize)
+                .saturating_mul(src_h as usize)
+                .saturating_mul(4)
+    {
+        return Ok(js_undef());
+    }
+    let (sx, sy, sw, sh, dx, dy, dw, dh) = if args.len() >= 9 {
+        (
+            arg_f64(vm, args, 1).unwrap_or(0.0),
+            arg_f64(vm, args, 2).unwrap_or(0.0),
+            arg_f64(vm, args, 3).unwrap_or(0.0),
+            arg_f64(vm, args, 4).unwrap_or(0.0),
+            arg_f64(vm, args, 5).unwrap_or(0.0),
+            arg_f64(vm, args, 6).unwrap_or(0.0),
+            arg_f64(vm, args, 7).unwrap_or(0.0),
+            arg_f64(vm, args, 8).unwrap_or(0.0),
+        )
+    } else if args.len() >= 5 {
+        (
+            0.0,
+            0.0,
+            f64::from(src_w),
+            f64::from(src_h),
+            arg_f64(vm, args, 1).unwrap_or(0.0),
+            arg_f64(vm, args, 2).unwrap_or(0.0),
+            arg_f64(vm, args, 3).unwrap_or(0.0),
+            arg_f64(vm, args, 4).unwrap_or(0.0),
+        )
+    } else {
+        (
+            0.0,
+            0.0,
+            f64::from(src_w),
+            f64::from(src_h),
+            arg_f64(vm, args, 1).unwrap_or(0.0),
+            arg_f64(vm, args, 2).unwrap_or(0.0),
+            f64::from(src_w),
+            f64::from(src_h),
+        )
+    };
+    if sw <= 0.0 || sh <= 0.0 || dw <= 0.0 || dh <= 0.0 {
+        return Ok(js_undef());
+    }
+    let dw_u = (dw.round() as u32).min(MAX_CANVAS_DIM);
+    let dh_u = (dh.round() as u32).min(MAX_CANVAS_DIM);
+    if dw_u == 0 || dh_u == 0 {
+        return Ok(js_undef());
+    }
+    let Some(out_bytes) = (dw_u as usize)
+        .checked_mul(dh_u as usize)
+        .and_then(|px| px.checked_mul(4))
+        .filter(|&n| n <= MAX_CANVAS_BYTES)
+    else {
+        return Ok(js_undef());
+    };
+    let mut dst_buf = vec![0u8; out_bytes];
+    for y in 0..dh_u {
+        let src_y_f = sy + (f64::from(y) + 0.5) * sh / f64::from(dh_u);
+        if src_y_f < 0.0 || src_y_f >= f64::from(src_h) {
+            continue;
+        }
+        let src_y = src_y_f as usize;
+        for x in 0..dw_u {
+            let src_x_f = sx + (f64::from(x) + 0.5) * sw / f64::from(dw_u);
+            if src_x_f < 0.0 || src_x_f >= f64::from(src_w) {
+                continue;
+            }
+            let src_x = src_x_f as usize;
+            let si = (src_y * src_w as usize + src_x) * 4;
+            let di = (y as usize * dw_u as usize + x as usize) * 4;
+            if let (Some(src_px_sl), Some(dst_px_sl)) =
+                (src_px.get(si..si + 4), dst_buf.get_mut(di..di + 4))
+            {
+                dst_px_sl.copy_from_slice(src_px_sl);
+            }
+        }
+    }
+    with_canvas_mut(vm, this, |c| {
+        c.put_image_data(dw_u, dh_u, &dst_buf, dx.round() as i32, dy.round() as i32);
+        Ok(())
+    })?;
+    Ok(js_undef())
+}
+
+fn extract_image_src(vm: &mut Vm, val: JsValue) -> EcmaResult<Option<String>> {
+    if let Some(handle) = read_handle_from_value(vm, val) {
+        return with_doc_dom(vm, handle.doc_id, |state| {
+            let node = state.dom.get_checked(handle.slot, handle.generation)?;
+            node.attr("src").map(str::to_owned)
+        });
+    }
+    if let Some(obj) = val.as_handle() {
+        let src_val = get_prop(vm, obj, "src")?;
+        if !src_val.is_nullish() {
+            return Ok(Some(vm.format_value(src_val)));
+        }
+    }
+    Ok(None)
+}
+
+fn is_cross_origin_src(vm: &Vm, src: &str) -> EcmaResult<bool> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let base = with_bridge(vm, |state| state.base_url.clone())?;
+    let base_parsed = base.as_deref().and_then(|b| Url::parse(b).ok());
+    let parsed = match Url::parse(trimmed) {
+        Ok(url) => url,
+        Err(_) => {
+            let Some(resolved) = base_parsed.as_ref().and_then(|b| b.join(trimmed).ok()) else {
+                return Ok(false);
+            };
+            resolved
+        }
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Ok(false);
+    }
+    let Some(base_parsed) = base_parsed else {
+        return Ok(true);
+    };
+    let same = parsed.scheme() == base_parsed.scheme()
+        && parsed.host_str() == base_parsed.host_str()
+        && parsed.port_or_known_default() == base_parsed.port_or_known_default();
+    Ok(!same)
+}

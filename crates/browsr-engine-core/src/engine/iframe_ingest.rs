@@ -10,7 +10,6 @@ use crate::js::{ImportMap, ModuleFetchResponse, parse_static_module_imports};
 use super::bench::PendingScriptEntry;
 use super::frame_state::FrameState;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
-use crate::frame_tree::EngineFrameTree;
 
 /// Slot, generation, document URL and `sandbox` value of an `<iframe>`.
 pub(super) type IframeSlotMatch = (u32, u32, String, Option<String>);
@@ -131,24 +130,6 @@ pub(super) fn replace_crashed_iframe_slots(
             },
         );
         frame.pending_iframes.remove(&iframe_slot);
-    }
-}
-
-impl EngineFrameTree {
-    /// Turn the remote child at `(None, iframe_slot)` into a local one that has no document yet.
-    ///
-    /// The frame keeps its ID, so the page keeps the same `contentWindow`.
-    fn make_remote_child_local(&mut self, iframe_slot: u32) {
-        let Some(frame_id) = self.remote_child_for_slot(iframe_slot) else {
-            return;
-        };
-        if let Some(node) = self.nodes.get_mut(&frame_id) {
-            node.remote_process = false;
-            node.remote_loaded = false;
-            node.doc_id = Some(iframe_slot);
-            node.epoch = node.epoch.wrapping_add(1);
-            self.by_doc_id.insert(Some(iframe_slot), frame_id);
-        }
     }
 }
 

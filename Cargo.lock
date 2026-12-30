@@ -926,10 +926,10 @@ dependencies = [
  "browsr-engine-layout",
  "browsr-engine-paint",
  "browsr-engine-style",
+ "browsr-engine-webapi",
  "browsr-ipc",
  "browsr-proto",
  "ecmar",
- "ecmar-wasm",
  "encoding_rs",
  "getrandom 0.3.4",
  "image",
@@ -994,6 +994,26 @@ dependencies = [
  "markup5ever",
  "shapr",
  "stylr",
+ "url",
+]
+
+[[package]]
+name = "browsr-engine-webapi"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "browsr-engine-dom",
+ "browsr-engine-style",
+ "browsr-proto",
+ "ecmar",
+ "ecmar-wasm",
+ "getrandom 0.3.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "shapr",
+ "stylr",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
  "url",
 ]
 

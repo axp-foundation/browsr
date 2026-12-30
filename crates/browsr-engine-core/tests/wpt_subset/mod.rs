@@ -1000,6 +1000,7 @@ fn wpt_shadow_dom_rejects_duplicate_attach_and_invalid_mode() {
 
 #[test]
 fn wpt_web_apis_canvas2d_draw_readback_and_taint_rejection() {
+    let _ = browsr_engine_core::CoreRenderer::new();
     let lazy = Canvas2D::new(32, 32);
     assert!(lazy.is_ok());
     if let Ok(c) = lazy {

@@ -9,6 +9,7 @@ const GREEN: [u8; 3] = [0, 255, 0];
 
 /// Return a page with an iframe of 200 x 100 pixels at (0, 20). `before` and `after` are around it.
 fn open(before: &str, document: &str, style: &str, after: &str) -> Page {
+    crate::engine::dom_hooks::ensure_dom_hooks();
     let mut page = Page::open(&format!(
         "{before}<iframe style='display:block;border:0;width:200px;height:100px;{style}' \
          srcdoc='{document}'></iframe>{after}"
@@ -60,6 +61,7 @@ fn corners_opacity_and_areas_around_shape_an_iframe() {
 
 #[test]
 fn media_that_is_partly_scrolled_out_keeps_its_size() {
+    crate::engine::dom_hooks::ensure_dom_hooks();
     // The upper half is red, the lower half is blue, and the page hides 75 of 100 pixels.
     let mut page = Page::open(
         "<canvas id=k width=100 height=100 style='display:block'></canvas>\

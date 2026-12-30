@@ -95,7 +95,7 @@ impl Canvas2DBackend for PaintCanvas2D {
         self.0
             .get_image_data(sx, sy, sw, sh)
             .map(|img| (img.width, img.height, img.data))
-            .map_err(Into::into)
+            .map_err(paint_err_to_webapi)
     }
     fn put_image_data(&mut self, w: u32, h: u32, bytes: &[u8], dx: i32, dy: i32) {
         self.0.put_image_data(w, h, bytes, dx, dy);
@@ -105,7 +105,17 @@ impl Canvas2DBackend for PaintCanvas2D {
         mime: &str,
         quality: Option<f64>,
     ) -> Result<(Vec<u8>, &'static str), WebApiError> {
-        self.0.to_encoded_bytes(mime, quality).map_err(Into::into)
+        self.0
+            .to_encoded_bytes(mime, quality)
+            .map_err(paint_err_to_webapi)
+    }
+}
+
+fn paint_err_to_webapi(err: browsr_engine_paint::PaintError) -> WebApiError {
+    match err {
+        browsr_engine_paint::PaintError::Image(msg)
+        | browsr_engine_paint::PaintError::Paint(msg) => WebApiError::Paint(msg),
+        browsr_engine_paint::PaintError::ActionRejected(msg) => WebApiError::ActionRejected(msg),
     }
 }
 
@@ -116,5 +126,5 @@ pub(super) fn create_canvas2d_backend(
 ) -> Result<Box<dyn Canvas2DBackend>, WebApiError> {
     Canvas2D::new(width, height)
         .map(|c| Box::new(PaintCanvas2D(c)) as Box<dyn Canvas2DBackend>)
-        .map_err(Into::into)
+        .map_err(paint_err_to_webapi)
 }

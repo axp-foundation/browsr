@@ -723,6 +723,7 @@ mod tests {
     use crate::js::element::dom_prototypes;
 
     fn setup(html: &str) -> (Realm, Rc<RefCell<DomBridgeState>>) {
+        crate::engine::dom_hooks::ensure_dom_hooks();
         let limits = JsLimits {
             max_created_elements: 65_536,
             ..JsLimits::default()

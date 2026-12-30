@@ -324,10 +324,7 @@ impl InputContext<'_> {
             let dom = self.dom(target.child.as_ref())?;
             peek_key(dom, target.slot, key, modifiers)
         };
-        let change = peeked.map(|input_type| InputChange {
-            input_type,
-            ..InputChange::default()
-        });
+        let change = peeked.map(InputChange::of_type);
         if let Some(change) = &change
             && self.field_event(&target, true, change)
         {

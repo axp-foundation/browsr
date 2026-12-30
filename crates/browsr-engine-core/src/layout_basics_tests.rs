@@ -10,6 +10,7 @@ const LAYOUT_COMBINED_HTML: &str = include_str!("layout_combined_fixture.html");
 
 #[test]
 fn layout_basics_all_64_cases_pass() {
+    crate::engine::dom_hooks::ensure_dom_hooks();
     let mut dom = parse_html_chunked(LAYOUT_BASICS_HTML);
     let limits = JsLimits {
         max_created_elements: 65_536,
@@ -35,6 +36,7 @@ fn layout_basics_all_64_cases_pass() {
 
 #[test]
 fn layout_combined_all_58_cases_pass() {
+    crate::engine::dom_hooks::ensure_dom_hooks();
     let mut dom = parse_html_chunked(LAYOUT_COMBINED_HTML);
     let limits = JsLimits {
         max_created_elements: 65_536,
@@ -144,6 +146,7 @@ fn assert_near(id: &str, axis: &str, got: f32, expected: f32, tol: f32) {
 
 #[test]
 fn t_html_chrome_layout_regressions() {
+    crate::engine::dom_hooks::ensure_dom_hooks();
     let mut dom = parse_html_chunked(T_HTML_REGRESSION_FIXTURE);
     let _outcome = execute_document_scripts(&mut dom, JsLimits::default())
         .expect("execute t.html regression fixture");

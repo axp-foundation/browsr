@@ -102,9 +102,7 @@ pub(super) fn maybe_queue_remote_cross_agent_msg(
                 && frame.port_table.owner_of(resolved_peer).is_none()
         }
         CrossAgentMessage::Window(message) => {
-            frame
-                .frame_tree
-                .apply_window_request(&message.clone().into());
+            frame.frame_tree.apply_window_request(message);
             true
         }
     };

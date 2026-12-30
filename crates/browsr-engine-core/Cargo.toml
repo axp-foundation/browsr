@@ -13,21 +13,21 @@ categories.workspace = true
 
 [features]
 default = ["wasm", "ecmar-jit"]
-wasm = ["ecmar-wasm/wasm"]
-ecmar-jit = ["ecmar/jit"]
-bench-cpu-clock = ["browsr-ipc/bench-cpu-clock"]
-site-replay = ["browsr-ipc/site-replay"]
+wasm = ["browsr-engine-webapi/wasm"]
+ecmar-jit = ["ecmar/jit", "browsr-engine-webapi/ecmar-jit"]
+bench-cpu-clock = ["browsr-ipc/bench-cpu-clock", "browsr-engine-webapi/bench-cpu-clock"]
+site-replay = ["browsr-ipc/site-replay", "browsr-engine-webapi/site-replay"]
 
 [dependencies]
 browsr-engine-dom = { workspace = true }
 browsr-engine-style = { workspace = true }
 browsr-engine-layout = { workspace = true }
 browsr-engine-paint = { workspace = true }
+browsr-engine-webapi = { workspace = true }
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
 shapr = { workspace = true, features = ["bundled-fonts"] }
 ecmar = { workspace = true }
-ecmar-wasm = { workspace = true, default-features = false }
 encoding_rs = { workspace = true }
 getrandom = { workspace = true }
 image = { workspace = true }

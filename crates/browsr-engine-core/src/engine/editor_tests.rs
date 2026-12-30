@@ -27,6 +27,7 @@ impl Editor {
     }
 
     fn open_page(html: &str) -> Self {
+        crate::engine::dom_hooks::ensure_dom_hooks();
         let mut renderer = CoreRenderer::new();
         let reply = renderer.open_url(1, "https://a.example/", Some(html), Vec::new());
         match reply.expect("open") {

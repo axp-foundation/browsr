@@ -67,6 +67,7 @@ impl CoreRenderer {
     /// Create a new socket-free `CoreRenderer`.
     #[must_use]
     pub fn new() -> Self {
+        super::dom_hooks::ensure_dom_hooks();
         Self {
             frames: HashMap::new(),
             next_frame_id: 0,
@@ -2123,7 +2124,7 @@ mod tests {
             "pending_fetch_urls must be cleared after status 0 settlement"
         );
         assert!(
-            renderer.fetch_cache.is_empty(),
+            (*renderer.fetch_cache).is_empty(),
             "status 0 entries must be evicted from fetch_cache after settlement"
         );
         let RendererToHost::Watermark {
