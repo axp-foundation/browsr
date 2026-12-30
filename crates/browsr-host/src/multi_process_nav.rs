@@ -366,4 +366,56 @@ impl MultiProcessEngine {
             let _ = renderer.terminate_child().await;
         }
     }
+
+    /// Poll live child processes and emit a [`crate::RendererCrashEvent`]
+    /// once per affected tab when a slot exits unexpectedly.
+    pub(crate) async fn poll_crashed_tabs(
+        &self,
+        crash_tx: &tokio::sync::mpsc::Sender<crate::RendererCrashEvent>,
+    ) {
+        let slots: Vec<(ProcessSlotId, Arc<SupervisedRenderer>)> = {
+            let state = self.state.lock().await;
+            state
+                .processes
+                .iter()
+                .map(|(&id, r)| (id, Arc::clone(r)))
+                .collect()
+        };
+        for (slot_id, renderer) in slots {
+            if renderer.is_alive().await {
+                continue;
+            }
+            let crashed_tabs: Vec<u64> = {
+                let mut state = self.state.lock().await;
+                let inner = &mut *state;
+                let mut tabs = Vec::new();
+                for (frame_id, &mapped_slot) in &inner.frame_slots {
+                    if mapped_slot == slot_id
+                        && let Some(route) = inner.frame_routes.get_mut(frame_id)
+                        && !route.crash_reported
+                    {
+                        route.crash_reported = true;
+                        tabs.push(route.tab_id);
+                    }
+                }
+                tabs
+            };
+            if crashed_tabs.is_empty() {
+                continue;
+            }
+            let exit_status = renderer.last_exit_status().await;
+            let crash_count = renderer.crash_count().await;
+            let can_auto_restart = renderer.can_auto_restart().await;
+            for tab_id in crashed_tabs {
+                let _ = crash_tx.try_send(crate::RendererCrashEvent {
+                    tab_id,
+                    exit_code: exit_status.and_then(|s| s.exit_code),
+                    signal: exit_status.and_then(|s| s.signal),
+                    crash_count,
+                    can_auto_restart,
+                    message: "renderer process ended unexpectedly",
+                });
+            }
+        }
+    }
 }

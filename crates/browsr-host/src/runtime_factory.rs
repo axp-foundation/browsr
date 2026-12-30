@@ -150,7 +150,7 @@ pub struct RuntimeFactory;
 impl RuntimeFactory {
     /// Start a page runtime enforcing `config.policy` with zero silent fallbacks.
     pub async fn start_runtime(config: RuntimeConfig) -> Result<RuntimeHandle, RuntimeError> {
-        let (_crash_tx, crash_rx) = mpsc::channel(DEFAULT_CRASH_CHANNEL_CAPACITY);
+        let (crash_tx, crash_rx) = mpsc::channel(DEFAULT_CRASH_CHANNEL_CAPACITY);
         if config.policy.allows_in_process() {
             return Err(RuntimeError::InvalidConfig {
                 reason: "in-process unsafe runtime requires start_in_process_unsafe with caller-supplied SocketPairAdapter".to_owned(),
@@ -179,6 +179,21 @@ impl RuntimeFactory {
             child_cfg,
             config.profile_registry,
         ));
+        let weak_engine = Arc::downgrade(&engine);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(50));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if crash_tx.is_closed() {
+                    break;
+                }
+                let Some(engine) = weak_engine.upgrade() else {
+                    break;
+                };
+                engine.poll_crashed_tabs(&crash_tx).await;
+            }
+        });
         Ok(RuntimeHandle {
             engine: Arc::new(RuntimeEngine::MultiProcess(engine)),
             isolation,
