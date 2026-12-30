@@ -29,6 +29,31 @@ pub(super) struct PaneUpload<'a> {
     pub(super) generation: u64,
 }
 
+/// Resolve the upload sub-rectangle for a pane frame, promoting partial damage to a full
+/// frame when allocating/resizing a slot, uploading for the first time, or skipping generations.
+#[must_use]
+pub(crate) fn resolve_pane_upload_rect(
+    damage: DamageRect,
+    width: u32,
+    height: u32,
+    needs_new: bool,
+    prev_uploaded_gen: u64,
+    next_gen: u64,
+) -> Option<DamageRect> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    if needs_new || prev_uploaded_gen == 0 || next_gen > prev_uploaded_gen.saturating_add(1) {
+        return Some(DamageRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        });
+    }
+    clamp_damage_rect(damage, width, height)
+}
+
 pub(super) fn upload_pane_slot(
     shared: &GpuSharedContext,
     slots: &mut HashMap<u64, PaneTextureSlot>,
@@ -53,14 +78,17 @@ pub(super) fn upload_pane_slot(
             rgba.len()
         )));
     }
-    let Some(rect) = clamp_damage_rect(damage, width, height) else {
+    let needs_new = slots
+        .get(&tab_id)
+        .is_none_or(|s| s.width != width || s.height != height);
+    let prev_gen = slots.get(&tab_id).map_or(0, |s| s.uploaded_generation);
+    let Some(rect) =
+        resolve_pane_upload_rect(damage, width, height, needs_new, prev_gen, generation)
+    else {
         return Ok(());
     };
     let (offset, bytes_per_row) = direct_damage_layout(width, rect)
         .ok_or_else(|| ShellError::Present("damage layout byte offset overflow".to_owned()))?;
-    let needs_new = slots
-        .get(&tab_id)
-        .is_none_or(|s| s.width != width || s.height != height);
     if needs_new {
         let clip_buf = Arc::new(shared.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("axp-shell-pane-clip"),
@@ -235,4 +263,42 @@ pub(super) fn create_pane_texture(
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = content_pipeline.create_bind_group(device, &view, clip_uniform_buffer);
     (texture, bind_group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_pane_upload_rect_promotes_on_new_first_or_skipped_generation() {
+        let partial = DamageRect {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        let full = DamageRect {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 100,
+        };
+        assert_eq!(
+            resolve_pane_upload_rect(partial, 200, 100, true, 5, 6),
+            Some(full)
+        );
+        assert_eq!(
+            resolve_pane_upload_rect(partial, 200, 100, false, 0, 1),
+            Some(full)
+        );
+        assert_eq!(
+            resolve_pane_upload_rect(partial, 200, 100, false, 3, 5),
+            Some(full)
+        );
+        assert_eq!(
+            resolve_pane_upload_rect(partial, 200, 100, false, 3, 4),
+            Some(partial)
+        );
+        assert_eq!(resolve_pane_upload_rect(partial, 0, 100, true, 0, 1), None);
+    }
 }
