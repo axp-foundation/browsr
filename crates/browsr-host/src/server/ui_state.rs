@@ -41,6 +41,7 @@ pub struct HostUiState {
     attached: bool,
     view_epoch: u64,
     tab_zoom_milli: std::collections::BTreeMap<u64, u32>,
+    pub(super) viewport_reconcile_windows: std::collections::BTreeSet<u64>,
     pub(super) cached_capture: Option<(u64, String, String)>,
 }
 
@@ -103,6 +104,7 @@ impl HostUiState {
             attached: false,
             view_epoch: 1,
             tab_zoom_milli: std::collections::BTreeMap::new(),
+            viewport_reconcile_windows: std::collections::BTreeSet::new(),
             cached_capture: None,
         }
     }

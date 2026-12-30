@@ -183,4 +183,20 @@ impl HostUiState {
             self.bump_visual_revision();
         }
     }
+
+    /// Mark `window_id` as requiring explicit viewport reconciliation after a rollback failure.
+    pub(crate) fn mark_viewport_reconcile_needed(&mut self, window_id: u64) {
+        self.viewport_reconcile_windows.insert(window_id);
+    }
+
+    /// Clear the viewport reconciliation flag for `window_id` after full resync succeeds.
+    pub(crate) fn clear_viewport_reconcile_needed(&mut self, window_id: u64) {
+        self.viewport_reconcile_windows.remove(&window_id);
+    }
+
+    /// Return `true` when `window_id` requires explicit viewport reconciliation.
+    #[must_use]
+    pub(crate) fn needs_viewport_reconcile(&self, window_id: u64) -> bool {
+        self.viewport_reconcile_windows.contains(&window_id)
+    }
 }

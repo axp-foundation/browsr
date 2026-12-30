@@ -280,6 +280,59 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             .unwrap_or_default()
     }
 
+    /// Return `true` when `window_id` requires explicit viewport reconciliation after a
+    /// failed renderer rollback.
+    #[must_use]
+    pub fn window_needs_viewport_reconcile(&self, window_id: u64) -> bool {
+        self.with_ui_state(|ui| ui.needs_viewport_reconcile(window_id))
+            .unwrap_or(false)
+    }
+
+    /// Mark `window_id` as requiring explicit viewport reconciliation.
+    pub(crate) fn mark_window_viewport_reconcile_needed(&self, window_id: u64) {
+        let _ = self.with_ui_state(|ui| ui.mark_viewport_reconcile_needed(window_id));
+    }
+
+    /// Force a full viewport resynchronization for every live tab in `window_id`, clearing
+    /// the reconciliation flag only when every pane succeeds.
+    pub async fn reconcile_window_viewports(&self, window_id: u64) -> Result<(), HostError> {
+        self.sync_window_pane_viewports(window_id).await?;
+        self.with_ui_state(|ui| ui.clear_viewport_reconcile_needed(window_id))?;
+        Ok(())
+    }
+
+    /// Compute `(tab_id, frame_id, width, height)` targets for live split leaves in `window_id`
+    /// at an explicit logical page size without mutating `HostUiState`.
+    pub(crate) async fn split_leaf_targets_for_size(
+        &self,
+        window_id: u64,
+        page_w: u32,
+        page_h: u32,
+    ) -> Vec<(u64, u64, u32, u32)> {
+        let split_tree = self.ui_split_tree_for_window(window_id);
+        let Some(pane_rects) = split_pane_rects(split_tree.as_ref(), page_w, page_h) else {
+            return Vec::new();
+        };
+        let mut live_tabs: Vec<(u64, u64)> = self
+            .tabs
+            .lock()
+            .await
+            .values()
+            .filter(|t| t.window_id == window_id && t.has_page())
+            .map(|t| (t.tab_id, t.root_frame_id))
+            .collect();
+        live_tabs.sort_by_key(|&(tab_id, _)| tab_id);
+        live_tabs
+            .into_iter()
+            .filter_map(|(tab_id, frame_id)| {
+                pane_rects
+                    .iter()
+                    .find(|&&(id, _)| id == tab_id)
+                    .map(|&(_, r)| (tab_id, frame_id, r.width.max(1), r.height.max(1)))
+            })
+            .collect()
+    }
+
     /// Atomically apply `next_tree` for `window_id`, resizing only live tabs whose logical
     /// viewport actually changed and rolling back previously resized panes on any error.
     pub async fn apply_window_split_tree(
@@ -313,11 +366,22 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
                     .set_frame_viewport(frame_id, next_dim.0, next_dim.1)
                     .await
                 {
+                    let mut rollback_errs = Vec::new();
                     for (_, applied_frame_id, (pw, ph)) in applied.into_iter().rev() {
-                        let _ = self
+                        if let Err(rb_err) = self
                             .adapter()
                             .set_frame_viewport(applied_frame_id, pw, ph)
-                            .await;
+                            .await
+                        {
+                            rollback_errs.push(format!("frame {applied_frame_id}: {rb_err}"));
+                        }
+                    }
+                    if !rollback_errs.is_empty() {
+                        self.mark_window_viewport_reconcile_needed(window_id);
+                        return Err(HostError::Ipc(format!(
+                            "{err}; rollback failed: {}",
+                            rollback_errs.join(", ")
+                        )));
                     }
                     return Err(err);
                 }

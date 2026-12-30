@@ -591,8 +591,10 @@ async fn split_dry_run_rejects_single_tab_window() -> TestResult {
 struct RecordingViewportAdapter {
     inner: InProcessTestAdapter,
     calls: std::sync::Mutex<Vec<(u64, u32, u32)>>,
+    page_size_calls: std::sync::Mutex<Vec<(u32, u32)>>,
     fail_next: std::sync::atomic::AtomicBool,
     fail_on_call: std::sync::atomic::AtomicUsize,
+    fail_on_calls: std::sync::Mutex<std::collections::BTreeSet<usize>>,
     call_count: std::sync::atomic::AtomicUsize,
 }
 
@@ -601,8 +603,10 @@ impl RecordingViewportAdapter {
         Self {
             inner: InProcessTestAdapter::new(),
             calls: std::sync::Mutex::new(Vec::new()),
+            page_size_calls: std::sync::Mutex::new(Vec::new()),
             fail_next: std::sync::atomic::AtomicBool::new(false),
             fail_on_call: std::sync::atomic::AtomicUsize::new(0),
+            fail_on_calls: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             call_count: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -616,11 +620,32 @@ impl RecordingViewportAdapter {
             .unwrap_or_default()
     }
 
+    fn take_page_size_calls(&self) -> Vec<(u32, u32)> {
+        self.page_size_calls
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
+
     fn fail_on_nth_call(&self, nth: usize) {
         self.call_count
             .store(0, std::sync::atomic::Ordering::Release);
         self.fail_on_call
             .store(nth, std::sync::atomic::Ordering::Release);
+        if let Ok(mut g) = self.fail_on_calls.lock() {
+            g.clear();
+        }
+    }
+
+    fn fail_on_nth_calls(&self, calls: &[usize]) {
+        self.call_count
+            .store(0, std::sync::atomic::Ordering::Release);
+        self.fail_on_call
+            .store(0, std::sync::atomic::Ordering::Release);
+        if let Ok(mut g) = self.fail_on_calls.lock() {
+            g.clear();
+            g.extend(calls.iter().copied());
+        }
     }
 }
 
@@ -682,6 +707,9 @@ impl browsr_host::EngineAdapter for RecordingViewportAdapter {
         self.inner.push_control_generation(g).await
     }
     async fn set_page_size(&self, w: u32, h: u32) -> Result<(), browsr_host::HostError> {
+        if let Ok(mut g) = self.page_size_calls.lock() {
+            g.push((w, h));
+        }
         self.inner.set_page_size(w, h).await
     }
     async fn set_frame_viewport(
@@ -695,7 +723,13 @@ impl browsr_host::EngineAdapter for RecordingViewportAdapter {
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
             + 1;
         let fail_at = self.fail_on_call.load(std::sync::atomic::Ordering::Acquire);
+        let fail_set = self
+            .fail_on_calls
+            .lock()
+            .map(|g| g.contains(&nth))
+            .unwrap_or(false);
         if (fail_at != 0 && nth == fail_at)
+            || fail_set
             || self
                 .fail_next
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -1019,6 +1053,116 @@ async fn set_split_ratio_only_resizes_split_panes_not_background_tabs() -> TestR
         "background tab must not receive set_frame_viewport on SetSplitRatio"
     );
     assert_eq!(calls.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn resize_page_area_rolls_back_on_split_leaf_failure() -> TestResult {
+    let (disp, dir) = make_recording_dispatcher("resize-page-area-rollback")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+    let t1 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://one.example/", &opts)
+        .await?
+        .tab_id;
+    let t2 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://two.example/", &opts)
+        .await?
+        .tab_id;
+    let f1 = state.get_tab(t1).await?.root_frame_id;
+    let f2 = state.get_tab(t2).await?.root_frame_id;
+
+    state.commands().resize_page_area(1200, 800).await?;
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let open_calls = state.adapter().take_calls();
+    let f1_open_w = open_calls
+        .iter()
+        .find(|c| c.0 == f1)
+        .map(|c| c.1)
+        .ok_or("missing f1 open call")?;
+    assert!(open_calls.iter().any(|c| c.0 == f2));
+    let _ = state.adapter().take_page_size_calls();
+
+    // Fail on the second split leaf viewport resize during resize_page_area(1000, 700).
+    state.adapter().fail_on_nth_call(2);
+    let err = state.commands().resize_page_area(1000, 700).await;
+    assert!(err.is_err());
+    assert_eq!(state.commands().page_area()?, (1200, 800));
+    assert_eq!(
+        state.adapter().take_page_size_calls(),
+        vec![(1000, 700), (1200, 800)]
+    );
+    let vp_calls = state.adapter().take_calls();
+    assert_eq!(vp_calls.len(), 2, "expected apply(f1) then rollback(f1)");
+    assert_eq!(vp_calls[0].0, f1);
+    assert_eq!(vp_calls[1], (f1, f1_open_w, 800));
+    assert!(!state.window_needs_viewport_reconcile(1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_failure_marks_window_for_reconciliation_and_reconcile_recovers() -> TestResult {
+    let (disp, dir) = make_recording_dispatcher("rollback-fail-reconcile")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+    let t1 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://one.example/", &opts)
+        .await?
+        .tab_id;
+    let t2 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://two.example/", &opts)
+        .await?
+        .tab_id;
+    let f1 = state.get_tab(t1).await?.root_frame_id;
+    let f2 = state.get_tab(t2).await?.root_frame_id;
+
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let _ = state.adapter().take_calls();
+
+    // Call 1: forward f1 (ok). Call 2: forward f2 (fail). Call 3: rollback f1 (fail).
+    state.adapter().fail_on_nth_calls(&[2, 3]);
+    let err = disp
+        .execute(
+            BrowserCommand::SetSplitRatio {
+                window_id: 1,
+                ratio_milli: 700,
+            },
+            CommandContext::human(),
+        )
+        .await
+        .expect_err("expected forward + rollback failure");
+    assert!(
+        err.to_string().contains("rollback failed"),
+        "unexpected error: {err}"
+    );
+    assert!(state.window_needs_viewport_reconcile(1));
+
+    // Recover by clearing injected failures and invoking reconcile_window_viewports.
+    state.adapter().fail_on_nth_calls(&[]);
+    let _ = state.adapter().take_calls();
+    state.reconcile_window_viewports(1).await?;
+    assert!(!state.window_needs_viewport_reconcile(1));
+    let calls = state.adapter().take_calls();
+    assert!(calls.iter().any(|c| c.0 == f1));
+    assert!(calls.iter().any(|c| c.0 == f2));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
