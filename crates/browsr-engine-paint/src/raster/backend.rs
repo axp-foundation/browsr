@@ -248,7 +248,7 @@ pub(super) fn render_scene(
 
     for (index, b) in boxes.iter().enumerate() {
         paint_element_bars(&mut ctx, &scene_resources.bars, index, viewport, (sx, sy));
-        if !b.visible || (b.is_text && b.inline_runs().is_empty()) {
+        if crate::display_plan::should_skip_paint_box(b) {
             continue;
         }
         let Some(visible) = project_box_rect(b, viewport, sx, sy, width, height) else {
@@ -308,6 +308,7 @@ pub(super) fn render_scene(
     }
 
     ctx.flush();
+    crate::display_plan::record_raster_alloc();
     let mut target = Pixmap::new(w_u16, h_u16);
     let mut resources = Resources::new();
     ctx.render_with(

@@ -445,6 +445,7 @@ fn render_style_background_rgba(
 
 fn render_transparent_rgba(mut ctx: RenderContext, wu: u16, hu: u16) -> Vec<u8> {
     ctx.flush();
+    crate::display_plan::record_raster_alloc();
     let mut pixmap = Pixmap::new(wu, hu);
     let mut res = Resources::new();
     ctx.render_with(
@@ -609,6 +610,7 @@ pub(super) fn paint_backdrop_filter(
     }
 
     ctx.flush();
+    crate::display_plan::record_raster_alloc();
     let mut snap = Pixmap::new(w_u16, h_u16);
     let mut res = Resources::new();
     ctx.render_with(

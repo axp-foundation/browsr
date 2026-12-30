@@ -5,10 +5,24 @@
 //! RGBA raster buffer.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::css::{Overflow, Position, StyleMap, Transform2D};
 use crate::geom::Rect;
 use crate::layout::{LayoutBox, LayoutTree};
+
+static RASTER_ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Return the cumulative number of raster framebuffer (`Pixmap`) allocations performed by paint.
+#[must_use]
+pub fn raster_alloc_count() -> u64 {
+    RASTER_ALLOC_COUNT.load(Ordering::Relaxed)
+}
+
+/// Record one raster framebuffer (`Pixmap`) allocation in the real paint backend.
+pub(crate) fn record_raster_alloc() {
+    RASTER_ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Single ordered paint operation in a zero-raster display plan.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,7 +75,11 @@ pub struct DisplayPlan {
     pub layers: Vec<PlannedLayer>,
 }
 
-fn has_non_identity_transform(t: Transform2D) -> bool {
+pub(crate) fn should_skip_paint_box(b: &LayoutBox) -> bool {
+    !b.visible || (b.is_text && b.inline_runs().is_empty())
+}
+
+pub(crate) fn has_non_identity_transform(t: Transform2D) -> bool {
     t.translate_x != 0.0
         || t.translate_y != 0.0
         || t.translate_pct_x != 0.0
@@ -70,7 +88,7 @@ fn has_non_identity_transform(t: Transform2D) -> bool {
         || (t.scale_y - 1.0).abs() > f32::EPSILON
 }
 
-fn has_visible_border(b: &LayoutBox) -> bool {
+pub(crate) fn has_visible_border(b: &LayoutBox) -> bool {
     if b.border_width > 0.0 && b.border_color.is_some_and(|c| c.a > 0) {
         return true;
     }
@@ -266,7 +284,7 @@ pub fn build_display_plan(
     let mut slot_to_layer: HashMap<u32, u64> = HashMap::new();
 
     for b in layout.boxes() {
-        if !b.visible {
+        if should_skip_paint_box(b) {
             continue;
         }
         let has_image = image_slots.contains(&b.slot_index);

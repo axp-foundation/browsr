@@ -16,5 +16,7 @@ pub mod images;
 pub mod raster;
 pub mod svg;
 
-pub use display_plan::{DisplayPlan, PlannedLayer, PlannedPaintOp, build_display_plan};
+pub use display_plan::{
+    DisplayPlan, PlannedLayer, PlannedPaintOp, build_display_plan, raster_alloc_count,
+};
 pub use error::PaintError;

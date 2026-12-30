@@ -57,6 +57,7 @@ pub(super) fn paint_filtered_box(
         resources,
     );
     sub.flush();
+    crate::display_plan::record_raster_alloc();
     let mut pixmap = Pixmap::new(wu, hu);
     let mut res = Resources::new();
     sub.render_with(
