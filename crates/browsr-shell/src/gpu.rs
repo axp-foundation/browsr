@@ -2,6 +2,7 @@
 //! per-window [`WindowGpuSurface`], zero-copy damage uploads, and single-pass
 //! premultiplied-alpha compositing (`ChromeLayer` -> `ContentLayer` -> `OverlayLayer`).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use browsr_present::{DamageRect, validate_canvas_budget};
@@ -22,8 +23,15 @@ pub use self::sdf::{
     pack_damage_subrect, select_alpha_mode, select_present_mode, select_surface_format,
 };
 use self::sdf::{
-    ContentClipRect, ContentLayerPipeline, LayerBatch, LayerGpuBuffers, SceneDrawList,
-    repack_subrect_into_scratch, srgb_rgba_to_linear, viewport_uniform_bytes,
+    ContentClipRect, LayerBatch, LayerGpuBuffers, SceneDrawList, repack_subrect_into_scratch,
+    srgb_rgba_to_linear, viewport_uniform_bytes,
+};
+
+#[path = "gpu_pane_slots.rs"]
+mod pane_slots;
+use self::pane_slots::{
+    PaneTextureSlot, build_surface_config, build_window_uniforms, create_pane_texture, prune_slots,
+    upload_pane_slot,
 };
 
 /// Sliding window length for adaptive `desired_maximum_frame_latency` escalation.
@@ -61,6 +69,7 @@ pub struct WindowGpuSurface {
     config: wgpu::SurfaceConfiguration,
     pane_texture: wgpu::Texture,
     pane_bind_group: wgpu::BindGroup,
+    pane_textures: HashMap<u64, PaneTextureSlot>,
     tex_width: u32,
     tex_height: u32,
     viewport_buffer: wgpu::Buffer,
@@ -117,6 +126,7 @@ impl WindowGpuSurface {
             config,
             pane_texture,
             pane_bind_group,
+            pane_textures: HashMap::new(),
             tex_width: init_w,
             tex_height: init_h,
             viewport_buffer,
@@ -227,6 +237,31 @@ impl WindowGpuSurface {
         self.shared
             .queue
             .write_buffer(&self.clip_uniform_buffer, 0, &clip.to_le_bytes());
+    }
+
+    /// Upload a partial damage rectangle into the GPU texture owned by `tab_id`.
+    pub fn upload_pane_damage(
+        &mut self,
+        tab_id: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        damage: DamageRect,
+    ) -> Result<(), ShellError> {
+        upload_pane_slot(
+            &self.shared,
+            &mut self.pane_textures,
+            tab_id,
+            width,
+            height,
+            rgba,
+            damage,
+        )
+    }
+
+    /// Drop GPU pane textures for tabs no longer in `live_ids`.
+    pub fn prune_pane_textures(&mut self, live_ids: &HashSet<u64>) {
+        prune_slots(&mut self.pane_textures, live_ids);
     }
 
     /// Zero-copy, zero-allocation partial damage upload directly from `rgba` (`memfd`/shm/slice)
@@ -375,6 +410,15 @@ impl WindowGpuSurface {
             self.viewport_uploaded_size = dims;
         }
         self.set_content_clip(scene.content_clip);
+        for pane in &scene.web_panes {
+            if let Some(slot) = self.pane_textures.get(&pane.tab_id) {
+                self.shared.queue.write_buffer(
+                    &slot.clip_uniform_buffer,
+                    0,
+                    &pane.clip.to_le_bytes(),
+                );
+            }
+        }
         self.chrome_buffers
             .upload(&self.shared.device, &self.shared.queue, &scene.chrome);
         self.overlay_buffers
@@ -391,7 +435,7 @@ impl WindowGpuSurface {
             b: scene.clear_color_linear[2],
             a: scene.clear_color_linear[3],
         };
-        self.encode_single_pass(&frame.texture, clear, scene.draw_content);
+        self.encode_single_pass(&frame.texture, clear, scene.draw_content, &scene.web_panes);
         before_present();
         self.shared.queue.present(frame);
         if suboptimal {
@@ -411,7 +455,7 @@ impl WindowGpuSurface {
             AcquireResult::Frame(frame, suboptimal) => (frame, suboptimal),
             AcquireResult::Outcome(outcome) => return Ok(outcome),
         };
-        self.encode_single_pass(&frame.texture, self.clear_color, true);
+        self.encode_single_pass(&frame.texture, self.clear_color, true, &[]);
         self.shared.queue.present(frame);
         if suboptimal {
             self.surface.configure(&self.shared.device, &self.config);
@@ -448,6 +492,7 @@ impl WindowGpuSurface {
         surface_tex: &wgpu::Texture,
         clear_color: wgpu::Color,
         draw_content: bool,
+        web_panes: &[self::sdf::WebPaneDraw],
     ) {
         let view = surface_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder =
@@ -475,9 +520,19 @@ impl WindowGpuSurface {
             });
             self.draw_layer_batches(&mut pass, &self.chrome_buffers, &self.chrome_batches);
             if draw_content {
-                self.shared
-                    .content_pipeline
-                    .draw(&mut pass, &self.pane_bind_group);
+                if !web_panes.is_empty() {
+                    for pane in web_panes {
+                        if let Some(slot) = self.pane_textures.get(&pane.tab_id) {
+                            self.shared
+                                .content_pipeline
+                                .draw(&mut pass, &slot.bind_group);
+                        }
+                    }
+                } else {
+                    self.shared
+                        .content_pipeline
+                        .draw(&mut pass, &self.pane_bind_group);
+                }
                 self.video_plane.draw(&mut pass);
             }
             self.draw_layer_batches(&mut pass, &self.overlay_buffers, &self.overlay_batches);
@@ -676,123 +731,6 @@ impl GpuCompositor {
         let _ = self.surface.render()?;
         Ok(())
     }
-}
-
-fn build_surface_config(
-    shared: &GpuSharedContext,
-    surface: &wgpu::Surface<'_>,
-    width: u32,
-    height: u32,
-) -> Result<wgpu::SurfaceConfiguration, ShellError> {
-    let caps = surface.get_capabilities(&shared.adapter);
-    let format = if caps.formats.contains(&shared.surface_format) {
-        shared.surface_format
-    } else {
-        select_surface_format(&caps.formats)
-            .ok_or_else(|| ShellError::Surface("no supported surface formats".to_owned()))?
-    };
-    Ok(wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format,
-        color_space: wgpu::SurfaceColorSpace::Auto,
-        width,
-        height,
-        present_mode: select_present_mode(&caps.present_modes),
-        alpha_mode: select_alpha_mode(&caps.alpha_modes),
-        view_formats: Vec::new(),
-        desired_maximum_frame_latency: 1,
-    })
-}
-
-fn build_window_uniforms(
-    shared: &GpuSharedContext,
-    width: u32,
-    height: u32,
-) -> (
-    wgpu::Buffer,
-    Arc<wgpu::Buffer>,
-    wgpu::BindGroup,
-    wgpu::BindGroup,
-    wgpu::BindGroup,
-) {
-    let viewport_buffer = shared.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("axp-shell-viewport-uniform"),
-        size: 16,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    shared
-        .queue
-        .write_buffer(&viewport_buffer, 0, &viewport_uniform_bytes(width, height));
-
-    let clip_uniform_buffer = Arc::new(shared.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("axp-shell-content-clip-uniform"),
-        size: 32,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    }));
-    shared
-        .queue
-        .write_buffer(&clip_uniform_buffer, 0, &[0u8; 32]);
-
-    let sdf_viewport_bg = shared
-        .sdf_pipeline
-        .create_viewport_bind_group(&shared.device, &viewport_buffer);
-    let glyph_bg = {
-        let atlas = shared
-            .glyph_atlas
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        shared.glyph_pipeline.create_bind_group(
-            &shared.device,
-            &viewport_buffer,
-            atlas.texture_view(),
-        )
-    };
-    let rgba_icon_bg = {
-        let atlas = shared
-            .rgba_icon_atlas
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        shared.rgba_icon_pipeline.create_bind_group(
-            &shared.device,
-            &viewport_buffer,
-            atlas.texture_view(),
-        )
-    };
-    (
-        viewport_buffer,
-        clip_uniform_buffer,
-        sdf_viewport_bg,
-        glyph_bg,
-        rgba_icon_bg,
-    )
-}
-
-fn create_pane_texture(
-    device: &wgpu::Device,
-    content_pipeline: &ContentLayerPipeline,
-    clip_uniform_buffer: &wgpu::Buffer,
-    width: u32,
-    height: u32,
-) -> (wgpu::Texture, wgpu::BindGroup) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("axp-shell-pane-texture"),
-        size: wgpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let bind_group = content_pipeline.create_bind_group(device, &view, clip_uniform_buffer);
-    (texture, bind_group)
 }
 
 #[cfg(test)]

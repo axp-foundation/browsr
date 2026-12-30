@@ -160,6 +160,8 @@ pub struct WindowCtx {
     pub last_home_search_click: Option<(Instant, (f32, f32), u8)>,
     /// Whether the user is actively dragging a text selection inside the `browsr://home` search box.
     pub home_search_dragging: bool,
+    /// Whether the user is actively dragging the split-pane divider handle.
+    pub split_dragging: bool,
     /// Accumulated pinch gesture scale delta while a pinch is active.
     pub pinch_delta_accum: f64,
     /// Retained GPU [`SceneDrawList`] reused across web-pane-only frames.

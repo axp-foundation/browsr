@@ -513,17 +513,20 @@ fn paint_split_content_panes(
     fill_rect(buf, phys_w, phys_h, content_phys, palette.bg);
     for (pane_tab_id, pane_rect) in &layout.panes {
         let pane_phys = scale_rect(*pane_rect, s);
-        let pane_url = ctx
-            .state
-            .active_workspace()
-            .and_then(|ws| ws.tabs.iter().find(|t| t.tab_id == *pane_tab_id))
-            .map(crate::model::TabItem::shown_url);
-        if include_content
-            && let Some(url) = pane_url
-            && is_internal_url(url)
+        let pane_presentations =
+            super::pane_presentation::resolve_pane_presentations(ctx.state, layout, |id| {
+                web_panes.iter().any(|(wid, _, _, _)| *wid == id)
+            });
+        let Some(pres) = pane_presentations.iter().find(|p| p.tab_id == *pane_tab_id) else {
+            fill_rect(buf, phys_w, phys_h, pane_phys, palette.content_bg);
+            continue;
+        };
+        if let super::pane_presentation::PaneContent::Internal { ref url } = pres.content
+            && include_content
         {
             fill_rect(buf, phys_w, phys_h, pane_phys, palette.content_bg);
             let target = InternalPageTarget {
+                tab_id: *pane_tab_id,
                 url,
                 rect: *pane_rect,
                 palette,

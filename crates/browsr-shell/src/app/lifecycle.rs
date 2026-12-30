@@ -102,6 +102,7 @@ impl ShellApp {
                     ctx.focused = *focused;
                     if !focused {
                         ctx.omnibox_dragging = false;
+                        ctx.split_dragging = false;
                         ctx.home_search_dragging = false;
                         let _ = ctx.interaction.clear_hover();
                         let _ = ctx.interaction.clear_press();
@@ -210,6 +211,7 @@ impl ShellApp {
             &mut ctx,
             self.system_dark,
             self.latest_web_frame.as_ref(),
+            &mut self.pane_frames,
             &mut self.web_pane_valid,
             self.sideband.as_ref(),
             &mut self.last_a11y_tree,

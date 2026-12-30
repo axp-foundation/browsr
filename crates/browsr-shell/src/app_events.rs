@@ -93,9 +93,7 @@ pub(crate) fn apply_user_event(
             rgba,
             devtools: snapshot,
         } => {
-            let active_is_web = state
-                .active_tab()
-                .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()));
+            let active_is_web = crate::app_render::should_draw_web_pane(state, true);
             if !rgba.is_empty() && active_is_web {
                 let was_invalid = !*web_pane_valid;
                 *latest_web_frame = Some((width, height, damage, rgba));

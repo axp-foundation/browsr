@@ -193,6 +193,7 @@ impl ShellApp {
         if button_state == ElementState::Released && button == MouseButton::Left {
             ctx.omnibox_dragging = false;
             ctx.home_search_dragging = false;
+            ctx.split_dragging = false;
         }
         let (cx, cy) = ctx.transform.physical_to_css(
             ctx.last_pointer_phys.0 as f32,
@@ -201,6 +202,14 @@ impl ShellApp {
         let is_left = button_state == ElementState::Pressed && button == MouseButton::Left;
         let is_right = button_state == ElementState::Pressed && button == MouseButton::Right;
         let is_middle = button_state == ElementState::Pressed && button == MouseButton::Middle;
+        if is_left
+            && let Some(layout) = ctx.last_layout.as_ref()
+            && crate::shell::pane_presentation::hit_test_split_handle(layout, cx, cy)
+        {
+            ctx.split_dragging = true;
+            self.windows.insert(window_id, ctx);
+            return;
+        }
 
         if button_state == ElementState::Released
             && self.release_over_page(&mut ctx, button, (cx, cy))
@@ -612,6 +621,18 @@ impl ShellApp {
                 home_search_byte_index_at_x(&self.state.home_search.input, cx, layout.content);
             self.state.home_search.input.set_caret(byte_idx, true);
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME);
+            return;
+        }
+        if ctx.split_dragging
+            && let Some(layout) = ctx.last_layout.as_ref()
+            && let Some(ratio_milli) =
+                crate::shell::pane_presentation::split_ratio_milli_at_x(layout, cx)
+        {
+            let wid = ctx.shell_window_id.0.max(1);
+            self.send_control_command(browsr_proto::ShellControlCommand::SetSplitRatio {
+                window_id: wid,
+                ratio_milli,
+            });
             return;
         }
         if ctx.omnibox_dragging

@@ -21,6 +21,7 @@ pub mod layout;
 pub(crate) mod overlays;
 pub(crate) mod overlays_extra;
 pub mod paint;
+pub mod pane_presentation;
 pub mod permissions;
 pub(crate) mod sidebar;
 pub(crate) mod tabs;

@@ -1,6 +1,7 @@
 //! Frame preparation, GPU SDF + `R8Unorm` atlas rendering, direct web-pane damage upload,
 //! and headless software fallback compositing for [`WindowCtx`].
 
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use browsr_present::{DamageRect, ViewportTransform};
@@ -142,13 +143,38 @@ pub(crate) fn prepare_window_frame(state: &mut ShellState, ctx: &mut WindowCtx) 
     }
 }
 
-/// Return `true` only when the active tab is a live web page with a fresh frame ready to draw.
+/// Return `true` only when at least one visible tab is a live web page with a fresh frame.
 #[must_use]
 pub(crate) fn should_draw_web_pane(state: &ShellState, web_pane_valid: bool) -> bool {
-    web_pane_valid
-        && state
-            .active_tab()
-            .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()))
+    if !web_pane_valid {
+        return false;
+    }
+    let Some(ws) = state.active_workspace() else {
+        return false;
+    };
+    if let Some(ref split) = ws.split_layout {
+        let mut ids = Vec::new();
+        collect_shell_split_ids(split, &mut ids);
+        return ids.into_iter().any(|id| {
+            ws.tabs
+                .iter()
+                .find(|t| t.tab_id == id)
+                .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()))
+        });
+    }
+    state
+        .active_tab()
+        .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()))
+}
+
+fn collect_shell_split_ids(node: &crate::split_layout::SplitNode, out: &mut Vec<u64>) {
+    match node {
+        crate::split_layout::SplitNode::Leaf { tab_id } => out.push(*tab_id),
+        crate::split_layout::SplitNode::Split { first, second, .. } => {
+            collect_shell_split_ids(first, out);
+            collect_shell_split_ids(second, out);
+        }
+    }
 }
 
 /// Render dirty layers via GPU SDF + `R8Unorm` glyph/icon atlas, upload only web-pane damage
@@ -159,6 +185,7 @@ pub(crate) fn render_window_frame(
     ctx: &mut WindowCtx,
     system_dark: bool,
     latest_web_frame: Option<&(u32, u32, DamageRect, Vec<u8>)>,
+    pane_frames: &mut HashMap<u64, (u32, u32, DamageRect, Vec<u8>)>,
     web_pane_valid: &mut bool,
     sideband: Option<&crate::sideband_bridge::SidebandBridgeHandle>,
     last_a11y_tree: &mut Option<(u64, accesskit::TreeUpdate)>,
@@ -178,10 +205,19 @@ pub(crate) fn render_window_frame(
             state.devtools.apply_snapshot((**dt).clone());
             ctx.dirty.insert(DirtyFlags::CHROME);
         }
-        let active_is_web = state
-            .active_tab()
-            .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()));
-        if active_is_web {
+        let key = if mf.tab_id == 0 {
+            state.active_tab().map_or(0, |t| t.tab_id)
+        } else {
+            mf.tab_id
+        };
+        if !mf.as_rgba_slice().is_empty() {
+            pane_frames.insert(
+                key,
+                (mf.width, mf.height, mf.damage, mf.as_rgba_slice().to_vec()),
+            );
+        }
+        let any_web = should_draw_web_pane(state, true);
+        if any_web {
             if !*web_pane_valid {
                 *web_pane_valid = true;
                 ctx.dirty.insert(DirtyFlags::CHROME);
@@ -190,7 +226,7 @@ pub(crate) fn render_window_frame(
         }
     }
 
-    let draw_web = should_draw_web_pane(state, *web_pane_valid);
+    let draw_web = should_draw_web_pane(state, *web_pane_valid || !pane_frames.is_empty());
     let web_upload: Option<(u32, u32, DamageRect, &[u8])> = if draw_web {
         #[cfg(target_os = "linux")]
         {
@@ -210,21 +246,30 @@ pub(crate) fn render_window_frame(
     };
 
     if ctx.gpu.is_some() {
+        let gpu_input = GpuFrameInput {
+            draw_web,
+            web_upload,
+            pane_frames,
+        };
         render_window_frame_gpu(
             state,
             ctx,
             system_dark,
-            draw_web,
-            web_upload,
+            gpu_input,
             render_pass_count,
             skipped_present_retry,
         )?;
     } else if ctx.dirty.any_visual() || ctx.last_layout.is_none() {
+        let web_panes: Vec<(u64, u32, u32, &[u8])> = pane_frames
+            .iter()
+            .map(|(&id, (w, h, _, rgba))| (id, *w, *h, rgba.as_slice()))
+            .collect();
         render_window_frame_headless_fallback(
             state,
             ctx,
             system_dark,
             web_upload.map(|(w, h, _, rgba)| (w, h, rgba)),
+            &web_panes,
             render_pass_count,
         )?;
     }
@@ -238,6 +283,7 @@ fn render_window_frame_headless_fallback(
     ctx: &mut WindowCtx,
     system_dark: bool,
     web_slice: Option<(u32, u32, &[u8])>,
+    web_panes: &[(u64, u32, u32, &[u8])],
     render_pass_count: &mut u64,
 ) -> Result<(), ShellError> {
     let web_pane_only = !ctx.dirty.contains(DirtyFlags::CHROME)
@@ -252,7 +298,7 @@ fn render_window_frame_headless_fallback(
         layout_revision: ctx.layout_revision,
         system_dark,
         latest_web_frame: web_slice,
-        web_panes: &[],
+        web_panes,
         last_layout: &mut ctx.last_layout,
         gpu: None,
         web_pane_only,
@@ -301,15 +347,25 @@ fn finish_window_frame_sync(
     }
 }
 
+struct GpuFrameInput<'a> {
+    draw_web: bool,
+    web_upload: Option<(u32, u32, DamageRect, &'a [u8])>,
+    pane_frames: &'a HashMap<u64, (u32, u32, DamageRect, Vec<u8>)>,
+}
+
 fn render_window_frame_gpu(
     state: &mut ShellState,
     ctx: &mut WindowCtx,
     system_dark: bool,
-    draw_web: bool,
-    web_upload: Option<(u32, u32, DamageRect, &[u8])>,
+    input: GpuFrameInput<'_>,
     render_pass_count: &mut u64,
     skipped_present_retry: &mut bool,
 ) -> Result<(), ShellError> {
+    let GpuFrameInput {
+        draw_web,
+        web_upload,
+        pane_frames,
+    } = input;
     let Some(gpu) = ctx.gpu.as_mut() else {
         return Ok(());
     };
@@ -319,11 +375,17 @@ fn render_window_frame_gpu(
             || ctx.dirty.contains(DirtyFlags::CHROME)
             || ctx.dirty.contains(DirtyFlags::OVERLAY)
             || ctx.dirty.contains(DirtyFlags::SURFACE_RESIZE);
-        if ctx.dirty.contains(DirtyFlags::CONTENT)
-            && draw_web
-            && let Some((w, h, dmg, rgba)) = web_upload
-        {
-            gpu.upload_damage(w, h, rgba, dmg)?;
+        if ctx.dirty.contains(DirtyFlags::CONTENT) && draw_web {
+            for (&tab_id, (w, h, dmg, rgba)) in pane_frames {
+                gpu.upload_pane_damage(tab_id, *w, *h, rgba, *dmg)?;
+            }
+            if let Some((w, h, dmg, rgba)) = web_upload {
+                gpu.upload_damage(w, h, rgba, dmg)?;
+            }
+        }
+        if let Some(ws) = state.active_workspace() {
+            let live: HashSet<u64> = ws.tabs.iter().map(|t| t.tab_id).collect();
+            gpu.prune_pane_textures(&live);
         }
         if rebuild_scene {
             let logical_w = ctx.transform.width.max(1);

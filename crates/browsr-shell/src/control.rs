@@ -198,7 +198,8 @@ impl CanceledTargets {
                 tab_id: Some(tab_id),
                 ..
             } => self.closed_tabs.contains(tab_id),
-            ShellControlCommand::ToggleSplitPane { window_id } => {
+            ShellControlCommand::ToggleSplitPane { window_id }
+            | ShellControlCommand::SetSplitRatio { window_id, .. } => {
                 self.closed_windows.contains(window_id)
             }
             _ => false,

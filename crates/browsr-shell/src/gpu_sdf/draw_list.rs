@@ -355,6 +355,15 @@ impl LayerDrawList {
     }
 }
 
+/// Draw descriptor for one visible web pane texture in [`SceneDrawList`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WebPaneDraw {
+    /// Owning tab identifier whose GPU texture should be sampled.
+    pub tab_id: u64,
+    /// Physical-pixel rounded-corner clip rectangle for this pane.
+    pub clip: ContentClipRect,
+}
+
 /// Unified GPU draw list emitted once per frame for single-pass compositing
 /// (`ChromeLayer` -> `ContentLayer` with SDF clip -> `OverlayLayer`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -371,6 +380,8 @@ pub struct SceneDrawList {
     pub chrome_batches: Vec<LayerBatch>,
     /// Rounded-corner SDF clip rectangle for the web content pane and video plane.
     pub content_clip: ContentClipRect,
+    /// Visible web panes to composite in `ContentLayer` with independent textures and clips.
+    pub web_panes: Vec<WebPaneDraw>,
     /// Whether the web content pane texture should be composited in this frame.
     pub draw_content: bool,
     /// Floating overlays (popovers, context menus, dialogs, toasts) rendered above content.
@@ -392,6 +403,7 @@ impl SceneDrawList {
             chrome: LayerDrawList::default(),
             chrome_batches: Vec::new(),
             content_clip: ContentClipRect::default(),
+            web_panes: Vec::new(),
             draw_content: true,
             overlay: LayerDrawList::default(),
             overlay_batches: Vec::new(),
@@ -408,6 +420,7 @@ impl SceneDrawList {
         self.overlay.clear();
         self.overlay_batches.clear();
         self.content_clip = ContentClipRect::default();
+        self.web_panes.clear();
         self.draw_content = true;
         self.active_clip = [0.0; 4];
     }

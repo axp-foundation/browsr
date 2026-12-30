@@ -9,7 +9,7 @@ use crate::gpu::sdf::{
     flush_vector_recorder_to_scene, srgb_rgba_to_linear,
 };
 use crate::interaction::{FrameHitMap, InternalPageHit, UiInteractionState};
-use crate::model::{ShellState, TabItem};
+use crate::model::ShellState;
 use crate::shell::font_bitmap::draw_text_rgba_scaled;
 use crate::shell::font_vector::{UiFont, draw_text_styled};
 use crate::shell::layout::PixelRect;
@@ -34,6 +34,7 @@ struct RenderedInternalPage {
 }
 
 pub(crate) struct InternalPageTarget<'a> {
+    pub(crate) tab_id: u64,
     pub(crate) url: &'a str,
     pub(crate) rect: PixelRect,
     pub(crate) palette: &'a ShellPalette,
@@ -55,11 +56,12 @@ pub(crate) fn render_internal_page_with_interaction(
     interaction: Option<&UiInteractionState>,
     hit_map: Option<&mut FrameHitMap>,
 ) {
-    let Some(url) = state.active_tab().map(TabItem::shown_url) else {
+    let Some(tab) = state.active_tab() else {
         return;
     };
     let target = InternalPageTarget {
-        url,
+        tab_id: tab.tab_id,
+        url: tab.shown_url(),
         rect: content_rect,
         palette,
         accent,
@@ -93,7 +95,12 @@ pub(crate) fn render_internal_page_for_url(
         let leave = leave_label(state);
         paint_exception_page(buf, cw, ch, content_rect, s, spec, leave, palette, accent);
         if let Some(hm) = hit_map {
-            let hits = super::actions::build_internal_page_hits_for_url(state, url, content_rect);
+            let hits = super::actions::build_internal_page_hits_for_tab(
+                state,
+                target.tab_id,
+                url,
+                content_rect,
+            );
             hm.push_internal_hits(hits);
         }
         return;
@@ -130,15 +137,16 @@ pub(crate) fn emit_internal_page_to_gpu_scene(
     scene: &mut SceneDrawList,
     shared_gpu: &GpuSharedContext,
     state: &ShellState,
-    content_rect: PixelRect,
-    palette: &ShellPalette,
-    accent: [u8; 4],
-    scale: f32,
+    target: &InternalPageTarget<'_>,
     interaction: &UiInteractionState,
 ) -> Vec<InternalPageHit> {
-    let Some(url) = state.active_tab().map(TabItem::shown_url) else {
-        return Vec::new();
-    };
+    let (url, content_rect, palette, accent, scale) = (
+        target.url,
+        target.rect,
+        target.palette,
+        target.accent,
+        target.scale,
+    );
     let s = clamp_scale_factor(scale);
     let content_phys = scale_rect(content_rect, s);
     scene.push_sdf_rect(
@@ -168,7 +176,12 @@ pub(crate) fn emit_internal_page_to_gpu_scene(
             palette,
             accent,
         );
-        return super::actions::build_internal_page_hits(state, content_rect);
+        return super::actions::build_internal_page_hits_for_tab(
+            state,
+            target.tab_id,
+            url,
+            content_rect,
+        );
     }
     let mut painter = VectorPainter::new_sdf_recorder(s);
     let Some(page) = dispatch_internal_route(

@@ -83,6 +83,8 @@ pub enum ShellUserEvent {
 pub struct LatestMemfdFrame {
     /// Monotonic frame identifier from the host presentation sideband.
     pub frame_id: u64,
+    /// Owning tab identifier (`0` = default/active tab).
+    pub tab_id: u64,
     /// Frame width in physical pixels.
     pub width: u32,
     /// Frame height in physical pixels.
@@ -311,6 +313,7 @@ impl ConnectedReader {
                         latest_memfd,
                         LatestMemfdFrame {
                             frame_id: meta.frame_id,
+                            tab_id: meta.tab_id,
                             width: meta.width,
                             height: meta.height,
                             damage: meta.damage,
@@ -547,6 +550,7 @@ mod tests {
         let map1 = Arc::new(SealedMemfdMap::from_fd(fd1, 4).expect("map 1"));
         let frame1 = LatestMemfdFrame {
             frame_id: 1,
+            tab_id: 0,
             width: 1,
             height: 1,
             damage: DamageRect {
@@ -564,6 +568,7 @@ mod tests {
         let map2 = Arc::new(SealedMemfdMap::from_fd(fd2, 4).expect("map 2"));
         let frame2 = LatestMemfdFrame {
             frame_id: 2,
+            tab_id: 0,
             width: 1,
             height: 1,
             damage: DamageRect {

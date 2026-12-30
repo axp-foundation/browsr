@@ -4,7 +4,7 @@
 use browsr_ui::sidebar_space_switcher_rect;
 
 use crate::interaction::{FrameHitMap, InternalPageHit, UiInteractionState};
-use crate::internal_pages::{emit_internal_page_to_gpu_scene, is_internal_url};
+use crate::internal_pages::{InternalPageTarget, emit_internal_page_to_gpu_scene};
 use crate::model::{ShellState, SidebarMode};
 use crate::shell::font_vector::{UiFont, measure_text_styled};
 use crate::shell::layout::{PixelRect, ShellLayout, compute_shell_layout};
@@ -12,6 +12,7 @@ use crate::shell::paint::{
     ShellPalette, centered_text_top_y, paint_takeover_banner_vector, resolve_palette,
     takeover_action_rects, takeover_bar_rect,
 };
+use crate::shell::pane_presentation::{PaneContent, resolve_pane_presentations};
 use crate::shell::sidebar::paint_sidebar_chrome_vector;
 use crate::shell::tabs::paint_tabs_vector;
 use crate::shell::toolbar::{paint_omnibox_vector, paint_split_handle_vector};
@@ -20,7 +21,7 @@ use crate::tokens::{RADIUS_PANEL_PX, tokens_for_theme};
 
 use super::context::GpuSharedContext;
 use super::draw_list::{
-    ContentClipRect, DrawLayer, SceneDrawList, SdfRectInstance, srgb_rgba_to_linear,
+    ContentClipRect, DrawLayer, SceneDrawList, SdfRectInstance, WebPaneDraw, srgb_rgba_to_linear,
 };
 use super::scene_overlays::emit_overlays_gpu;
 use super::scene_text::{
@@ -215,6 +216,51 @@ fn emit_chrome_controls_gpu(
     omnibox_inner
 }
 
+enum GpuPanePlan {
+    Internal(u64, String, PixelRect, PixelRect),
+    Web(WebPaneDraw, PixelRect),
+    Loading(PixelRect),
+}
+
+fn plan_gpu_pane_draws(state: &ShellState, layout: &ShellLayout, s: f32) -> Vec<GpuPanePlan> {
+    let panes = resolve_pane_presentations(state, layout, |_| true);
+    let is_split = layout.panes.len() > 1;
+    let content_phys = scale_rect(layout.content, s);
+    let single_radius =
+        (RADIUS_PANEL_PX * s).min(content_phys.width.min(content_phys.height) as f32 * 0.5);
+    let mut out = Vec::with_capacity(panes.len());
+    for pane in panes {
+        let phys = scale_rect(pane.rect, s);
+        if phys.width == 0 || phys.height == 0 {
+            continue;
+        }
+        match pane.content {
+            PaneContent::Internal { url } => {
+                out.push(GpuPanePlan::Internal(pane.tab_id, url, pane.rect, phys));
+            }
+            PaneContent::Web => {
+                let radius = if is_split { 0.0 } else { single_radius };
+                let clip = ContentClipRect::new(
+                    phys.x as f32,
+                    phys.y as f32,
+                    phys.width as f32,
+                    phys.height as f32,
+                    radius,
+                );
+                out.push(GpuPanePlan::Web(
+                    WebPaneDraw {
+                        tab_id: pane.tab_id,
+                        clip,
+                    },
+                    phys,
+                ));
+            }
+            PaneContent::Loading => out.push(GpuPanePlan::Loading(phys)),
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_content_or_internal_gpu(
     scene: &mut SceneDrawList,
@@ -226,78 +272,59 @@ fn emit_content_or_internal_gpu(
     interaction: &UiInteractionState,
     s: f32,
 ) -> Vec<InternalPageHit> {
-    let content_phys = scale_rect(layout.content, s);
-    let active_is_internal = state
-        .active_tab()
-        .is_some_and(|t| is_internal_url(t.shown_url()));
-    if active_is_internal {
-        scene.draw_content = false;
-        let mut hits = Vec::new();
-        if layout.panes.len() > 1 {
-            for (_, pane_rect) in &layout.panes {
-                let pane_phys = scale_rect(*pane_rect, s);
+    let plans = plan_gpu_pane_draws(state, layout, s);
+    let mut hits = Vec::new();
+    let mut any_web = false;
+    let is_split = layout.panes.len() > 1;
+
+    for plan in plans {
+        match plan {
+            GpuPanePlan::Internal(tab_id, url, rect, phys) => {
                 scene.set_active_clip([
-                    pane_phys.x as f32,
-                    pane_phys.y as f32,
-                    pane_phys.width as f32,
-                    pane_phys.height as f32,
+                    phys.x as f32,
+                    phys.y as f32,
+                    phys.width as f32,
+                    phys.height as f32,
                 ]);
+                let target = InternalPageTarget {
+                    tab_id,
+                    url: &url,
+                    rect,
+                    palette,
+                    accent,
+                    scale: s,
+                };
                 hits.extend(emit_internal_page_to_gpu_scene(
                     scene,
                     shared_gpu,
                     state,
-                    *pane_rect,
-                    palette,
-                    accent,
-                    s,
+                    &target,
                     interaction,
                 ));
                 scene.clear_active_clip();
             }
-            let mut split_rec = VectorPainter::new_sdf_recorder(1.0);
-            paint_split_handle_vector(&mut split_rec, &layout.panes, palette, s);
-            flush_vector_recorder_to_scene(split_rec, scene, DrawLayer::Chrome, shared_gpu, s);
-        } else {
-            scene.set_active_clip([
-                content_phys.x as f32,
-                content_phys.y as f32,
-                content_phys.width as f32,
-                content_phys.height as f32,
-            ]);
-            hits = emit_internal_page_to_gpu_scene(
-                scene,
-                shared_gpu,
-                state,
-                layout.content,
-                palette,
-                accent,
-                s,
-                interaction,
-            );
-            scene.clear_active_clip();
+            GpuPanePlan::Web(draw, phys) => {
+                push_solid_rect(scene, DrawLayer::Chrome, phys, palette.content_bg);
+                if !any_web {
+                    scene.set_content_clip(draw.clip);
+                }
+                scene.web_panes.push(draw);
+                any_web = true;
+            }
+            GpuPanePlan::Loading(phys) => {
+                push_solid_rect(scene, DrawLayer::Chrome, phys, palette.content_bg);
+            }
         }
-        return hits;
     }
-
-    push_solid_rect(scene, DrawLayer::Chrome, content_phys, palette.content_bg);
-    scene.draw_content = content_phys.width > 0 && content_phys.height > 0;
-    let clip_radius =
-        (RADIUS_PANEL_PX * s).min(content_phys.width.min(content_phys.height) as f32 * 0.5);
-    scene.set_content_clip(ContentClipRect::new(
-        content_phys.x as f32,
-        content_phys.y as f32,
-        content_phys.width as f32,
-        content_phys.height as f32,
-        clip_radius,
-    ));
-    if layout.panes.len() > 1 {
+    scene.draw_content = any_web;
+    if is_split {
         let split_batch = scene.begin_overlay_batch();
         let mut split_rec = VectorPainter::new_sdf_recorder(1.0);
         paint_split_handle_vector(&mut split_rec, &layout.panes, palette, s);
         flush_vector_recorder_to_scene(split_rec, scene, DrawLayer::Overlay, shared_gpu, s);
         scene.finish_overlay_batch(split_batch);
     }
-    Vec::new()
+    hits
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -751,5 +778,85 @@ fn emit_takeover_labels_gpu(
                 s,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::split_layout::{SplitAxis, SplitNode};
+
+    fn make_split_state(tab1: (u64, &str), tab2: (u64, &str), active: u64) -> ShellState {
+        let mut state = ShellState::new("default", Some(tab1.1));
+        state.apply_host_tab_sync(
+            &[
+                (tab1.0, "One".to_owned(), tab1.1.to_owned()),
+                (tab2.0, "Two".to_owned(), tab2.1.to_owned()),
+            ],
+            Some(active),
+        );
+        if let Some(ws) = state.active_workspace_mut() {
+            ws.split_layout = Some(SplitNode::Split {
+                axis: SplitAxis::Horizontal,
+                ratio: 0.5,
+                first: Box::new(SplitNode::Leaf { tab_id: tab1.0 }),
+                second: Box::new(SplitNode::Leaf { tab_id: tab2.0 }),
+            });
+        }
+        state
+    }
+
+    #[test]
+    fn gpu_pane_plan_mixed_internal_and_web_either_active() {
+        for active in [1, 2] {
+            let state = make_split_state(
+                (1, "browsr://settings"),
+                (2, "https://example.com/"),
+                active,
+            );
+            let layout = compute_shell_layout(&state, 1000, 600);
+            let plans = plan_gpu_pane_draws(&state, &layout, 1.0);
+            assert_eq!(plans.len(), 2);
+            let internal_ids: Vec<(u64, &str)> = plans
+                .iter()
+                .filter_map(|p| match p {
+                    GpuPanePlan::Internal(tab_id, url, ..) => Some((*tab_id, url.as_str())),
+                    _ => None,
+                })
+                .collect();
+            let web_ids: Vec<u64> = plans
+                .iter()
+                .filter_map(|p| match p {
+                    GpuPanePlan::Web(draw, _) => Some(draw.tab_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(internal_ids, vec![(1, "browsr://settings")]);
+            assert_eq!(web_ids, vec![2]);
+        }
+    }
+
+    #[test]
+    fn gpu_pane_plan_two_web_panes_have_distinct_ids_and_disjoint_clips() {
+        let state = make_split_state((10, "https://a.example/"), (20, "https://b.example/"), 10);
+        let layout = compute_shell_layout(&state, 1000, 600);
+        let plans = plan_gpu_pane_draws(&state, &layout, 2.0);
+        let draws: Vec<WebPaneDraw> = plans
+            .into_iter()
+            .filter_map(|p| match p {
+                GpuPanePlan::Web(draw, _) => Some(draw),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(draws.len(), 2);
+        assert_eq!(draws[0].tab_id, 10);
+        assert_eq!(draws[1].tab_id, 20);
+        let c0 = draws[0].clip;
+        let c1 = draws[1].clip;
+        let disjoint = c0.x_px + c0.width_px <= c1.x_px
+            || c1.x_px + c1.width_px <= c0.x_px
+            || c0.y_px + c0.height_px <= c1.y_px
+            || c1.y_px + c1.height_px <= c0.y_px;
+        assert!(disjoint, "expected disjoint clips: {c0:?} vs {c1:?}");
     }
 }

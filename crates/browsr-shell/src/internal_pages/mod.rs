@@ -26,7 +26,9 @@ pub use actions::{
     hit_test_internal_page, is_internal_url,
 };
 #[allow(unused_imports)]
-pub use actions::{build_internal_page_hits, control_command_for_internal_target};
+pub use actions::{
+    build_internal_page_hits, build_internal_page_hits_for_tab, control_command_for_internal_target,
+};
 pub(crate) use actions::{open_or_focus_settings, toggle_theme_mode};
 pub use extra_settings::DesktopExtraSettings;
 pub(crate) use extra_settings::{
