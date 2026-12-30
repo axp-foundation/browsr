@@ -299,6 +299,9 @@ pub(crate) fn wire_to_realtime_event(event: browsr_proto::WireRealtimeEvent) -> 
         }
         media @ (browsr_proto::WireRealtimeEvent::MediaOpened { .. }
         | browsr_proto::WireRealtimeEvent::MediaPicture { .. }
+        | browsr_proto::WireRealtimeEvent::MediaNoPicture { .. }
+        | browsr_proto::WireRealtimeEvent::MediaStream { .. }
+        | browsr_proto::WireRealtimeEvent::MediaSound { .. }
         | browsr_proto::WireRealtimeEvent::MediaFailed { .. }) => RealtimeEvent::Media(media),
     }
 }

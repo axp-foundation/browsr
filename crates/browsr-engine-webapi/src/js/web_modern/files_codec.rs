@@ -13,13 +13,15 @@ use crate::js::ecmar_rt::{
     js_bool, js_null, js_num, js_str, js_undef, make_resolved_promise, pin_internal_gc_root,
     range_error, set_prop, set_vm_data, type_error,
 };
+use crate::js::events_plain::fire_plain_event;
 use crate::js::fetch_response::{alloc_array_buffer, alloc_uint8_array};
+use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
+use crate::js::idl_core_ctors::core_iface_proto;
 use crate::js::iframe::with_target_dom;
 use crate::js::iframe_lifecycle::active_doc_id;
 use crate::js::streams::make_byte_readable_stream;
-use crate::js::uncaught::call_listener;
 
-use super::install::{extract_bytes_from_val, is_callable};
+use super::install::extract_bytes_from_val;
 
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -180,9 +182,19 @@ pub(super) fn file_reader_ctor(
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = active_doc_id(vm);
-    let obj = install_host_data_object(vm, vm.object_proto(), FileReaderData { doc_id })?;
+    let proto = core_iface_proto(vm, "FileReader").or_else(|| vm.object_proto());
+    let obj = install_host_data_object(vm, proto, FileReaderData { doc_id })?;
     set_prop(vm, obj, "readyState", js_num(0.0))?;
-    for k in ["result", "onload", "onerror", "onloadend"] {
+    for k in [
+        "result",
+        "error",
+        "onloadstart",
+        "onprogress",
+        "onload",
+        "onabort",
+        "onerror",
+        "onloadend",
+    ] {
         set_prop(vm, obj, k, js_null())?;
     }
     define_method(
@@ -193,13 +205,9 @@ pub(super) fn file_reader_ctor(
             let obj = this
                 .as_handle()
                 .ok_or_else(|| type_error("invalid FileReader"))?;
-            let v = js_str(
-                vm,
-                &String::from_utf8_lossy(
-                    &extract_bytes_from_val(vm, arg(args, 0)).unwrap_or_default(),
-                ),
-            )?;
-            finish_fr(vm, obj, v)
+            let bytes = extract_bytes_from_val(vm, arg(args, 0)).unwrap_or_default();
+            let v = js_str(vm, &String::from_utf8_lossy(&bytes))?;
+            finish_fr(vm, obj, v, bytes.len())
         }),
     )?;
     define_method(
@@ -210,11 +218,10 @@ pub(super) fn file_reader_ctor(
             let obj = this
                 .as_handle()
                 .ok_or_else(|| type_error("invalid FileReader"))?;
-            let ab = alloc_array_buffer(
-                vm,
-                extract_bytes_from_val(vm, arg(args, 0)).unwrap_or_default(),
-            )?;
-            finish_fr(vm, obj, JsValue::from_handle(ab))
+            let bytes = extract_bytes_from_val(vm, arg(args, 0)).unwrap_or_default();
+            let size = bytes.len();
+            let ab = alloc_array_buffer(vm, bytes)?;
+            finish_fr(vm, obj, JsValue::from_handle(ab), size)
         }),
     )?;
     define_method(vm, obj, "readAsDataURL", Box::new(fr_read_as_data_url))?;
@@ -223,10 +230,19 @@ pub(super) fn file_reader_ctor(
         obj,
         "abort",
         Box::new(|vm, this, _| {
-            if let Some(obj) = this.as_handle() {
+            let obj = this
+                .as_handle()
+                .ok_or_else(|| type_error("invalid FileReader"))?;
+            let state = get_prop(vm, obj, "readyState")?;
+            set_prop(vm, obj, "result", js_null())?;
+            if vm.to_number(state) == 1.0 {
+                let root = ensure_file_reader_queue(vm)?;
+                if let Some(queue) = vm.host_data_mut::<FileReaderQueue>(root) {
+                    queue.entries.retain(|entry| entry.obj != obj);
+                }
                 set_prop(vm, obj, "readyState", js_num(2.0))?;
-                set_prop(vm, obj, "result", js_null())?;
-                fire_fr_event(vm, obj, "onloadend")?;
+                fire_fr_event(vm, obj, "abort", 0)?;
+                fire_fr_event(vm, obj, "loadend", 0)?;
             }
             Ok(js_undef())
         }),
@@ -234,26 +250,27 @@ pub(super) fn file_reader_ctor(
     Ok(JsValue::from_handle(obj))
 }
 
-fn fire_fr_event(vm: &mut Vm, obj: Handle, prop: &str) -> EcmaResult<()> {
-    let cb = get_prop(vm, obj, prop)?;
-    if is_callable(cb) {
-        let doc_id = vm.host_data::<FileReaderData>(obj).and_then(|d| d.doc_id);
-        let ev = alloc_object(vm)?;
-        set_prop(vm, ev, "target", JsValue::from_handle(obj))?;
-        call_listener(
-            vm,
-            doc_id,
-            cb,
-            JsValue::from_handle(obj),
-            &[JsValue::from_handle(ev)],
-        )?;
-    }
-    Ok(())
+/// Fire a progress event about `size` bytes that are all there.
+fn fire_fr_event(vm: &mut Vm, obj: Handle, event: &str, size: usize) -> EcmaResult<()> {
+    let doc_id = vm.host_data::<FileReaderData>(obj).and_then(|d| d.doc_id);
+    let size = js_num(size as f64);
+    let extra = [
+        ("lengthComputable", js_bool(true)),
+        ("loaded", size),
+        ("total", size),
+    ];
+    fire_plain_event(vm, obj, doc_id, event, &extra)
 }
 
 #[derive(Default)]
 struct FileReaderQueue {
-    entries: Vec<(Handle, JsValue)>,
+    entries: Vec<FinishedRead>,
+}
+
+struct FinishedRead {
+    obj: Handle,
+    result: JsValue,
+    size: usize,
 }
 
 impl HostData for FileReaderQueue {
@@ -264,9 +281,9 @@ impl HostData for FileReaderQueue {
         self
     }
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        for &(obj, result) in &self.entries {
-            visitor(JsValue::from_handle(obj));
-            visitor(result);
+        for read in &self.entries {
+            visitor(JsValue::from_handle(read.obj));
+            visitor(read.result);
         }
     }
 }
@@ -296,21 +313,35 @@ fn deliver_next_file_reader(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> E
                 Some(q.entries.remove(0))
             }
         });
-    let Some((obj, result)) = next else {
+    let Some(FinishedRead { obj, result, size }) = next else {
         return Ok(js_undef());
     };
-    set_prop(vm, obj, "readyState", js_num(2.0))?;
-    set_prop(vm, obj, "result", result)?;
-    fire_fr_event(vm, obj, "onload")?;
-    fire_fr_event(vm, obj, "onloadend")?;
+    let mark = save_gc_roots(vm);
+    push_gc_root(vm, JsValue::from_handle(obj));
+    push_gc_root(vm, result);
+    let fired = (|| {
+        fire_fr_event(vm, obj, "loadstart", size)?;
+        fire_fr_event(vm, obj, "progress", size)?;
+        set_prop(vm, obj, "readyState", js_num(2.0))?;
+        set_prop(vm, obj, "result", result)?;
+        fire_fr_event(vm, obj, "load", size)?;
+        // A `load` listener can start the next read, which has its own `loadend`.
+        let state = get_prop(vm, obj, "readyState")?;
+        if vm.to_number(state) == 1.0 {
+            return Ok(());
+        }
+        fire_fr_event(vm, obj, "loadend", size)
+    })();
+    restore_gc_roots(vm, mark);
+    fired?;
     Ok(js_undef())
 }
 
-fn finish_fr(vm: &mut Vm, obj: Handle, result: JsValue) -> EcmaResult<JsValue> {
+fn finish_fr(vm: &mut Vm, obj: Handle, result: JsValue, size: usize) -> EcmaResult<JsValue> {
     set_prop(vm, obj, "readyState", js_num(1.0))?;
     let root = ensure_file_reader_queue(vm)?;
     if let Some(q) = vm.host_data_mut::<FileReaderQueue>(root) {
-        q.entries.push((obj, result));
+        q.entries.push(FinishedRead { obj, result, size });
     }
     let cb = vm.alloc_host_method(Box::new(deliver_next_file_reader))?;
     crate::js::web_apis::push_zero_delay_task(vm, cb, None)?;
@@ -329,7 +360,7 @@ fn fr_read_as_data_url(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
         .filter(|m| !m.is_empty())
         .unwrap_or("application/octet-stream");
     let v = js_str(vm, &format!("data:{mime};base64,{}", base64_encode(&bytes)))?;
-    finish_fr(vm, obj, v)
+    finish_fr(vm, obj, v, bytes.len())
 }
 
 fn base64_encode(input: &[u8]) -> String {

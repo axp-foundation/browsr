@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use browsr_ipc::{WireRealtimeCommand, WireRealtimeEvent};
+use browsr_ipc::{WireMediaSource, WireRealtimeCommand, WireRealtimeEvent, WireStreamWork};
 
 use crate::error::CoreEngineError;
 use crate::js::{JsRunOutcome, MediaShowRequest, MediaTurnOutput, VideoBoxUpdate};
@@ -13,6 +13,8 @@ use super::agent_pool::AgentKey;
 use super::child_frames::{ChildRef, ChildStore};
 use super::frame_state::FrameState;
 
+/// Payload of the commands in one message, below the size limit of a message.
+const MAX_COMMAND_BYTES_PER_MESSAGE: usize = 13 * 1024 * 1024;
 const MAX_VIDEO_FRAME_SLOTS: usize = 16;
 const MAX_VIDEO_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_VIDEO_FRAMES_TOTAL_BYTES: usize = 64 * 1024 * 1024;
@@ -130,6 +132,39 @@ pub(super) fn apply_media_output(frame: &mut FrameState, media: &MediaTurnOutput
     mark_repaint(frame, changed);
 }
 
+/// Take the commands of `waiting` that fit into one message to the host.
+pub(super) fn take_commands_for_message(
+    waiting: &mut Vec<WireRealtimeCommand>,
+) -> Vec<WireRealtimeCommand> {
+    let mut bytes = 0usize;
+    let count = waiting
+        .iter()
+        .take(browsr_ipc::MAX_REALTIME_COMMANDS_PER_TICK)
+        .take_while(|command| {
+            let first = bytes == 0;
+            bytes = bytes.saturating_add(payload_bytes(command)).max(1);
+            first || bytes <= MAX_COMMAND_BYTES_PER_MESSAGE
+        })
+        .count();
+    waiting.drain(..count).collect()
+}
+
+fn payload_bytes(command: &WireRealtimeCommand) -> usize {
+    match command {
+        WireRealtimeCommand::MediaOpen {
+            source: WireMediaSource::Bytes(bytes),
+            ..
+        } => bytes.len(),
+        WireRealtimeCommand::MediaStream { order, .. } => match &order.work {
+            WireStreamWork::Append { bytes, .. } => bytes.len(),
+            _ => 0,
+        },
+        WireRealtimeCommand::WsSendText { text, .. } => text.len(),
+        WireRealtimeCommand::WsSendBinary { data, .. } => data.len(),
+        _ => 0,
+    }
+}
+
 /// Do the same for a turn of an iframe that runs in the agent of another origin.
 pub(super) fn apply_agent_media(frame: &mut FrameState, outcome: &JsRunOutcome) {
     let Some(key) = frame
@@ -147,6 +182,8 @@ pub(super) fn apply_agent_media(frame: &mut FrameState, outcome: &JsRunOutcome) 
             browsr_proto::WireRealtimeCommand::MediaClose { player_id } => {
                 frame.media.agent_players.remove(player_id);
             }
+            browsr_proto::WireRealtimeCommand::MediaSound { .. }
+            | browsr_proto::WireRealtimeCommand::MediaStream { .. } => {}
             _ => continue,
         }
         frame.pending_realtime_commands.push(command.clone().into());
@@ -245,6 +282,9 @@ fn media_player_of(event: &WireRealtimeEvent) -> Option<u64> {
     match event {
         WireRealtimeEvent::MediaOpened { player_id, .. }
         | WireRealtimeEvent::MediaPicture { player_id, .. }
+        | WireRealtimeEvent::MediaNoPicture { player_id }
+        | WireRealtimeEvent::MediaStream { player_id, .. }
+        | WireRealtimeEvent::MediaSound { player_id, .. }
         | WireRealtimeEvent::MediaFailed { player_id, .. } => Some(*player_id),
         _ => None,
     }

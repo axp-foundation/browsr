@@ -339,8 +339,9 @@ impl CoreRenderer {
             max_hints,
         );
         super::request_referrer::stamp_referrers(frame, &mut pending_subresources);
-        let commands_wait =
-            frame.pending_realtime_commands.len() > browsr_ipc::MAX_REALTIME_COMMANDS_PER_TICK;
+        let realtime_commands =
+            super::media_frames::take_commands_for_message(&mut frame.pending_realtime_commands);
+        let commands_wait = !frame.pending_realtime_commands.is_empty();
         let next_due_ms = if commands_wait || !frame.pending_tick_subresources.is_empty() {
             Some(0)
         } else {
@@ -364,13 +365,6 @@ impl CoreRenderer {
                 .len()
                 .min(browsr_ipc::MAX_IDB_OPS_PER_REPLY);
             frame.pending_idb_ops.drain(..n).collect()
-        };
-        let realtime_commands = {
-            let n = frame
-                .pending_realtime_commands
-                .len()
-                .min(browsr_ipc::MAX_REALTIME_COMMANDS_PER_TICK);
-            frame.pending_realtime_commands.drain(..n).collect()
         };
         let mutation_seq = frame.mutation_seq;
         let last_script_error = frame.last_script_error.clone();

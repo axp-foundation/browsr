@@ -13,6 +13,7 @@ use crate::js::window_events::{
 };
 use crate::js::window_named_index::{collect_all_named_elements, is_named_element_tag};
 
+use crate::js::blob::install_blob_api;
 use crate::js::crypto::install_crypto_api;
 use crate::js::dom_bridge_doc::build_document_object_for;
 use crate::js::dom_constructors::install_dom_constructors;
@@ -26,7 +27,6 @@ use crate::js::events::{ListenerStore, install_event_constructors};
 use crate::js::location::{
     install_dom_parser_api, install_post_message_queue, window_post_message,
 };
-use crate::js::media_mse::install_blob_api;
 use crate::js::observer::{install_mutation_observer, install_resize_observer};
 use crate::js::shadow::install_custom_elements_api;
 use crate::js::web_apis::install_window_web_apis;
@@ -310,6 +310,9 @@ fn install_specialized_interface_protos(vm: &mut Vm) -> EcmaResult<()> {
     }
     if let Some(proto) = html_proto_for_ctor(vm, "HTMLMediaElement") {
         crate::js::media_api::attach_media_element_api(vm, proto)?;
+    }
+    if let Some(proto) = html_proto_for_ctor(vm, "HTMLVideoElement") {
+        crate::js::media_frame_callbacks::attach_video_frame_api(vm, proto)?;
     }
     for ctor in ["HTMLAnchorElement", "HTMLAreaElement"] {
         if let Some(proto) = html_proto_for_ctor(vm, ctor) {

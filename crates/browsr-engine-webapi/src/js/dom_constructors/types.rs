@@ -187,6 +187,8 @@ pub(crate) fn install_dom_constructors(vm: &mut Vm, window: Handle) -> EcmaResul
     set_prop(vm, window, "Image", img_ctor_val)?;
     vm.set_global("Image", img_ctor_val);
     super::option_ctor::install_option_ctor(vm, window, &protos)?;
+    let audio_proto = protos.get("HTMLAudioElement").copied();
+    super::audio_ctor::install_audio_ctor(vm, window, audio_proto)?;
     Ok(())
 }
 

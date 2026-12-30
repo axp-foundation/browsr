@@ -10,7 +10,7 @@ use crate::video_frame::ColorMatrix;
 
 /// Codec of a video track, with the data a new decoder needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum VideoCodec {
+pub(crate) enum VideoCodec {
     /// H.264 with its `avcC` record.
     H264(Vec<u8>),
     /// VP9. Its bitstream carries all decoder data.
@@ -19,7 +19,7 @@ pub(super) enum VideoCodec {
 
 impl VideoCodec {
     /// Name the codec of `track`, or refuse a codec without a decoder.
-    pub(super) fn of_track(track: &Track) -> Result<Self, MediaError> {
+    pub(crate) fn of_track(track: &Track) -> Result<Self, MediaError> {
         if let Some(matroska) = &track.matroska {
             return match (matroska.codec_id.as_str(), &matroska.codec_private) {
                 ("V_VP9", _) => Ok(Self::Vp9),
@@ -38,7 +38,7 @@ impl VideoCodec {
     }
 
     /// Create a decoder that waits for a key frame.
-    pub(super) fn decoder(&self) -> Result<PictureDecoder, MediaError> {
+    pub(crate) fn decoder(&self) -> Result<PictureDecoder, MediaError> {
         match self {
             Self::H264(avcc) => Ok(PictureDecoder::H264 {
                 decoder: Box::new(h264r::Decoder::from_avcc(avcc).map_err(broken)?),
@@ -52,13 +52,13 @@ impl VideoCodec {
 }
 
 /// A decoded picture and the time stamp of its packet, in track ticks.
-pub(super) struct TimedPicture {
-    pub(super) pts: i64,
-    pub(super) picture: YuvPicture,
+pub(crate) struct TimedPicture {
+    pub(crate) pts: i64,
+    pub(crate) picture: YuvPicture,
 }
 
 /// A running decoder.
-pub(super) enum PictureDecoder {
+pub(crate) enum PictureDecoder {
     H264 {
         decoder: Box<h264r::Decoder>,
         /// Size of the length field before each unit of a packet.
@@ -73,7 +73,7 @@ pub(super) enum PictureDecoder {
 
 impl PictureDecoder {
     /// Decode one packet.
-    pub(super) fn send(&mut self, packet: &[u8], pts: i64) -> Result<(), MediaError> {
+    pub(crate) fn send(&mut self, packet: &[u8], pts: i64) -> Result<(), MediaError> {
         match self {
             Self::H264 {
                 decoder,
@@ -93,7 +93,7 @@ impl PictureDecoder {
     }
 
     /// Mark the end of the packets, which releases every held picture.
-    pub(super) fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         match self {
             Self::H264 { decoder, .. } => decoder.flush(),
             Self::Vp9(decoder) => decoder.flush(),
@@ -101,7 +101,7 @@ impl PictureDecoder {
     }
 
     /// Smallest time stamp among the pictures that the decoder still holds.
-    pub(super) fn earliest_awaited(&self) -> Option<i64> {
+    pub(crate) fn earliest_awaited(&self) -> Option<i64> {
         match self {
             Self::H264 { awaited, .. } => awaited.first().copied(),
             Self::Vp9(_) => None,
@@ -109,7 +109,7 @@ impl PictureDecoder {
     }
 
     /// Take a decoded picture, in no fixed order. `None` asks for another packet.
-    pub(super) fn receive(&mut self) -> Result<Option<TimedPicture>, MediaError> {
+    pub(crate) fn receive(&mut self) -> Result<Option<TimedPicture>, MediaError> {
         match self {
             Self::H264 {
                 decoder,

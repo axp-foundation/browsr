@@ -332,8 +332,10 @@ pub use webapi_wire::{
     WireWindowMessage, is_window_id, window_id,
 };
 pub use webapi_wire_media::{
-    WireIdbDbSeed, WireIdbOp, WireMediaInfo, WireMediaPicture, WireMediaSource,
-    WireRealtimeCommand, WireRealtimeEvent,
+    MAX_SOUND_BLOCK_FRAMES, MAX_STREAM_RANGES, NO_APPEND_LIMIT_US, WireAppendRules, WireIdbDbSeed,
+    WireIdbOp, WireMediaInfo, WireMediaPicture, WireMediaSound, WireMediaSource,
+    WireRealtimeCommand, WireRealtimeEvent, WireSoundBlock, WireSoundStart, WireStreamInit,
+    WireStreamOrder, WireStreamState, WireStreamWork,
 };
 pub use zoom::{
     DEFAULT_PAGE_ZOOM_MILLI, MAX_PAGE_ZOOM_MILLI, MIN_PAGE_ZOOM_MILLI, ZoomMilli,

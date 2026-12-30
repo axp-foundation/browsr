@@ -309,12 +309,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arraydeque"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -802,19 +796,20 @@ dependencies = [
 
 [[package]]
 name = "boostr"
-version = "0.15.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f2d1961f026ba8180dcd3d00b1a2578a448b59d249b6b26e5f93faff98c617e"
+checksum = "bc4f75b72478ff14710b24305a167525a91f5f779ce380230a07171b8b381f3f"
 dependencies = [
  "blake3",
+ "bytemuck",
  "chacha20",
  "half",
  "image",
  "memmap2",
- "numr",
+ "numr 3.0.0",
  "rand 0.10.5",
  "rayon",
- "regexr 0.6.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "regexr 0.7.1",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1066,6 +1061,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "voxr",
  "zeroize",
  "zip",
 ]
@@ -1095,7 +1091,7 @@ name = "browsr-media"
 version = "0.0.0-alpha.1"
 dependencies = [
  "browsr-ipc",
- "containr 0.1.2 (git+https://github.com/ml-rust/containr.git?rev=2fd9b83)",
+ "containr",
  "h264r",
  "rusty_vp9",
  "thiserror 2.0.21",
@@ -1517,18 +1513,9 @@ dependencies = [
 
 [[package]]
 name = "containr"
-version = "0.1.2"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "834126aacfefb9a6acb64cfe38551c9043ef21f3b352b1b37b0d6c27e9ac0b88"
-dependencies = [
- "miniz_oxide 0.9.1",
- "mp4-atom",
-]
-
-[[package]]
-name = "containr"
-version = "0.1.2"
-source = "git+https://github.com/ml-rust/containr.git?rev=2fd9b83#2fd9b837c275d50a1a4f075e52d980eb17983e2f"
+checksum = "3e849206e9694744483b059db8d6b42f3b0fd4904f8698df9f68ed1b17adee82"
 dependencies = [
  "miniz_oxide 0.9.1",
  "mp4-atom",
@@ -2684,11 +2671,10 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "2.2.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bd04d0d9c7079b416b458d2317aea4aa964c81938cb7c20f559758c4f422dc8"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
- "arraydeque",
  "smallvec",
 ]
 
@@ -3824,6 +3810,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "numr"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "664e33807766afaf818327f6d2c2c128db6c3e6f9f7581b39993d8d1b277ebba"
+dependencies = [
+ "bytemuck",
+ "num-traits",
+ "pastey",
+ "rayon",
+ "rkyv",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "objc-sys"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4925,6 +4926,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "regexr"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fafca91affd1750b0e2fbcd2527a7f2317e90d77721e10c6e8efecbd1a927ce0"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+]
+
+[[package]]
 name = "rend"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5014,15 +5025,13 @@ source = "git+https://github.com/ml-rust/rtcr.git?rev=a816de7#a816de7c0879400ac8
 
 [[package]]
 name = "rubato"
-version = "5.1.1"
+version = "5.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bea0c5a5abf647b38a9b1965cc00189af6a9988721a04e87a71c1721ea2ebff1"
+checksum = "ceb72856829300f8236039d8cd21e962c88b03a01e3ad4dfd542f197a3c04f08"
 dependencies = [
  "audioadapter",
  "audioadapter-buffers",
- "num-integer",
  "num-traits",
- "visibility",
  "windowfunctions",
 ]
 
@@ -5225,9 +5234,9 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "2.2.0"
+version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
+checksum = "34d6267b8456f3b735f8b11b9ac358f269f18fddcc948ec588f0fa64cfc230fe"
 dependencies = [
  "annotate-snippets",
  "base64 0.23.1",
@@ -5580,6 +5589,7 @@ dependencies = [
  "symphonia-codec-pcm",
  "symphonia-codec-vorbis",
  "symphonia-core",
+ "symphonia-format-caf",
  "symphonia-format-isomp4",
  "symphonia-format-mkv",
  "symphonia-format-ogg",
@@ -5687,6 +5697,17 @@ dependencies = [
  "log",
  "num-complex",
  "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-caf"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab64327ee1920531c5bf86cf7e9cd1a599d57013ddc30691da62683cefc65191"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
 ]
 
 [[package]]
@@ -6276,31 +6297,20 @@ version = "0.1.3"
 source = "git+https://github.com/ml-rust/vidr.git?rev=80991bd#80991bd70e9079451631d93e81dd6947019c1381"
 dependencies = [
  "libloading 0.9.1",
- "numr",
-]
-
-[[package]]
-name = "visibility"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d674d135b4a8c1d7e813e2f8d1c9a58308aee4a680323066025e53132218bd91"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "numr 1.2.0",
 ]
 
 [[package]]
 name = "voxr"
-version = "0.13.0"
-source = "git+https://github.com/ml-rust/voxr.git?rev=c787e35#c787e3517458d1ca30059a70f92d140148e22450"
+version = "0.16.0"
+source = "git+https://github.com/ml-rust/voxr.git?rev=7800416#78004168a09e8b24c6bb017b9be7a0f39831033f"
 dependencies = [
  "biquad",
  "boostr",
- "containr 0.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "containr",
  "hound",
  "libloading 0.9.1",
- "numr",
+ "numr 3.0.0",
  "opus-rs",
  "rubato",
  "serde",

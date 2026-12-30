@@ -1,7 +1,8 @@
 //! Bounded `rkyv` + `bytecheck` wire types for WebSocket realtime messaging and
 //! IndexedDB persistence across the host/renderer IPC boundary.
 
-use crate::media_wire::{WireMediaInfo, WireMediaPicture};
+use crate::media_stream_wire::{WireStreamOrder, WireStreamState};
+use crate::media_wire::{WireMediaInfo, WireMediaPicture, WireSoundStart};
 
 /// Maximum number of outbound WebSocket/realtime commands emitted in a single `TickFrameResult`.
 pub const MAX_REALTIME_COMMANDS_PER_TICK: usize = 64;
@@ -71,6 +72,28 @@ pub enum WireRealtimeEvent {
         /// Picture on screen at the requested time.
         picture: WireMediaPicture,
     },
+    /// The page did not append the picture that it asked for yet.
+    MediaNoPicture {
+        /// Player identifier.
+        player_id: u64,
+    },
+    /// Answer to [`WireRealtimeCommand::MediaStream`].
+    MediaStream {
+        /// Player identifier.
+        player_id: u64,
+        /// State of the buffer after the order.
+        state: WireStreamState,
+    },
+    /// Where the sound of a player is.
+    MediaSound {
+        /// Player identifier.
+        player_id: u64,
+        /// [`WireMediaSound::run`] of the sound.
+        run: u32,
+        /// Position on the timeline that a person hears now, in microseconds. `None` when the
+        /// player has no sound to follow: it ended, cannot play, or no sound device is there.
+        time_us: Option<u64>,
+    },
     /// The player ended because its file cannot load or decode.
     MediaFailed {
         /// Player identifier.
@@ -92,6 +115,25 @@ pub enum WireMediaSource {
     Url(String),
     /// Whole file, for `blob:` and `data:` addresses.
     Bytes(Vec<u8>),
+    /// Data that the page appends with [`WireRealtimeCommand::MediaStream`].
+    Stream,
+}
+
+/// How the sound of a media player plays.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct WireMediaSound {
+    /// Number of the start. Reports about this sound repeat it.
+    pub run: u32,
+    /// Begin at this position and speed. `None` changes only the volume.
+    pub start: Option<WireSoundStart>,
+    /// `true` when the page's clock waits for the first sound. Otherwise the clock runs already,
+    /// and the sound joins it.
+    pub clock_waits: bool,
+    /// Volume in thousandths of the full one.
+    pub volume_milli: u32,
 }
 
 /// Renderer-to-host command requesting a WebSocket lifecycle or send action.
@@ -139,6 +181,13 @@ pub enum WireRealtimeCommand {
         /// File to play.
         source: WireMediaSource,
     },
+    /// Change the stream of a player that plays [`WireMediaSource::Stream`].
+    MediaStream {
+        /// Player identifier.
+        player_id: u64,
+        /// What to do with which buffer.
+        order: WireStreamOrder,
+    },
     /// Decode the picture on screen at `time_us`.
     MediaShow {
         /// Player identifier.
@@ -149,6 +198,13 @@ pub enum WireRealtimeCommand {
         max_width: u32,
         /// Largest useful picture height in pixels.
         max_height: u32,
+    },
+    /// Play, change, or stop the sound of a media player.
+    MediaSound {
+        /// Player identifier.
+        player_id: u64,
+        /// `None` stops the sound.
+        sound: Option<WireMediaSound>,
     },
     /// End a media player.
     MediaClose {

@@ -48,6 +48,7 @@ tar = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
+voxr = { workspace = true }
 zeroize = { workspace = true }
 zip = { workspace = true }
 

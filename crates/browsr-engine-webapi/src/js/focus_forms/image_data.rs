@@ -1,12 +1,14 @@
 //! Asynchronous `load`/`error` dispatch and dimension state for `<img src="data:...">`.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::data_url::{MAX_INLINE_DATA_SCRIPT_BYTES, decode_data_url};
-use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, js_undef, set_vm_data};
+use crate::js::ecmar_rt::{
+    get_vm_data, get_vm_data_mut, js_undef, pin_internal_gc_root, set_vm_data,
+};
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::events::dispatch_event_with_options;
 use crate::js::web_apis::push_zero_delay_task;
@@ -167,11 +169,90 @@ fn run_image_data_load(
     Ok(js_undef())
 }
 
+/// Detached images that load. A page can drop its last reference to them before their event.
+#[derive(Default)]
+struct LoadingImages {
+    /// In the order of their requests. The page can load the same image again.
+    images: VecDeque<(ElementKey, JsValue)>,
+}
+
+#[derive(Clone, Copy)]
+struct LoadingImagesRoot(Handle);
+
+impl HostData for LoadingImages {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
+        for &(_, image) in &self.images {
+            visitor(image);
+        }
+    }
+}
+
+/// Keep `image` alive until [`release_image`]. A request without an answer ages out.
+fn hold_image(vm: &mut Vm, image: JsValue, handle: &ElementHandle) -> EcmaResult<()> {
+    const MAX_HELD_IMAGES: usize = 4_096;
+    let root = match get_vm_data::<LoadingImagesRoot>(vm).copied() {
+        Some(root) => root.0,
+        None => {
+            let holder = vm.heap.alloc_object(None)?;
+            vm.set_host_data(holder, Box::new(LoadingImages::default()))?;
+            pin_internal_gc_root(vm, holder);
+            set_vm_data(vm, LoadingImagesRoot(holder));
+            holder
+        }
+    };
+    if let Some(loading) = vm.host_data_mut::<LoadingImages>(root) {
+        let key = key_of(handle);
+        loading.images.retain(|(other, _)| *other != key);
+        if loading.images.len() >= MAX_HELD_IMAGES {
+            loading.images.pop_front();
+        }
+        loading.images.push_back((key, image));
+    }
+    Ok(())
+}
+
+/// The image at `handle` got its `load` or `error` event.
+pub(crate) fn release_image(vm: &mut Vm, handle: &ElementHandle) {
+    let Some(root) = get_vm_data::<LoadingImagesRoot>(vm).copied() else {
+        return;
+    };
+    if let Some(loading) = vm.host_data_mut::<LoadingImages>(root.0) {
+        let key = key_of(handle);
+        loading.images.retain(|(other, _)| *other != key);
+    }
+}
+
+/// Script set the `src` attribute of the `<img>` at `handle` to `url`.
+pub(crate) fn image_src_set(
+    vm: &mut Vm,
+    image: JsValue,
+    handle: &ElementHandle,
+    url: &str,
+) -> EcmaResult<()> {
+    if !is_data_url_prefix(url) && !url.trim().is_empty() {
+        let connected = crate::js::iframe::read_doc_dom(vm, handle.doc_id, |state| {
+            state.dom.is_connected(handle.slot)
+        })?;
+        if !connected {
+            hold_image(vm, image, handle)?;
+        }
+    }
+    schedule_image_data_url_load(vm, image, handle, url)
+}
+
 /// Schedule a zero-delay `load` or `error` event task when `img.src` is set to a `data:` URL.
 ///
 /// The JS `<img>` object handle is rooted inside the task closure data so detached `new Image()`
 /// instances stay alive until their event handler fires.
-pub(crate) fn schedule_image_data_url_load(
+fn schedule_image_data_url_load(
     vm: &mut Vm,
     img_val: JsValue,
     handle: &ElementHandle,

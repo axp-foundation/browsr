@@ -709,12 +709,11 @@ fn place_single_line(
                 let advance = width + if is_space { justify_extra } else { 0.0 };
                 if !text.is_empty() {
                     tracker.mark_content();
-                    let run_y = baseline_y + baseline_shift - font_ascent;
                     inline_runs.push(InlineRun {
                         slot_index: dom_slot,
                         text,
                         x: x + rel_offset.0,
-                        y: run_y + rel_offset.1,
+                        y: baseline_y + baseline_shift - font_ascent + rel_offset.1,
                         width: advance,
                         height: line_height.max(strut.line_height),
                         background: paint.background,

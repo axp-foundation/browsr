@@ -24,7 +24,7 @@ use super::{
     DatabaseState, DbHandle, IndexedDbStore, build_request_object, db_close,
     db_create_object_store, db_transaction, ext, idb_delete_database, idb_open, is_callable,
     require_store, schedule_request_resolution, store_clear, store_delete, store_get,
-    store_get_all, store_put, tx_object_store,
+    store_get_all, store_put, tx, tx_object_store,
 };
 
 pub(super) fn stringify_value(vm: &mut Vm, value: JsValue) -> EcmaResult<String> {
@@ -242,7 +242,7 @@ pub(super) fn build_versionchange_tx(
         set_prop(vm, tx_obj, name, js_null())?;
     }
     define_method(vm, tx_obj, "objectStore", Box::new(tx_object_store))?;
-    define_method(vm, tx_obj, "abort", Box::new(ext::tx_abort))?;
+    define_method(vm, tx_obj, "abort", Box::new(tx::tx_abort))?;
     Ok(tx_obj)
 }
 
@@ -313,7 +313,7 @@ fn idb_ctor_specs() -> &'static [IdbCtorSpec<'static>] {
         (
             "IDBTransaction",
             Some("EventTarget"),
-            &[("objectStore", tx_object_store), ("abort", ext::tx_abort)],
+            &[("objectStore", tx_object_store), ("abort", tx::tx_abort)],
         ),
         (
             "IDBObjectStore",

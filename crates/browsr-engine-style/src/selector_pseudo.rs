@@ -445,3 +445,15 @@ fn is_known_functional_pseudo_class(name: &str) -> bool {
         "dir" | "state" | "host" | "host-context" | "nth-col" | "nth-last-col" | "heading"
     )
 }
+
+/// Whether `index` is a member of `an+b`.
+pub(super) fn matches_an_plus_b(index: i32, a: i32, b: i32) -> bool {
+    if a == 0 {
+        return index == b;
+    }
+    let diff = index.saturating_sub(b);
+    if diff == 0 {
+        return true;
+    }
+    (diff % a == 0) && ((diff > 0) == (a > 0))
+}

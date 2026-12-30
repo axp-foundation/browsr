@@ -39,7 +39,7 @@ pub(crate) use collections::{extract_headers_entries, validate_submitter};
 pub(crate) use eme::is_media_keys_object;
 pub(crate) use helpers::{
     alloc_typed_array, collect_pairs_from_object, install_web_std_apis, is_callable,
-    object_own_keys,
+    object_own_keys, register_ctor,
 };
 pub use structured_clone::SerializedValue;
 pub(crate) use structured_clone_de::deserialize_value;

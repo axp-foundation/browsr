@@ -159,6 +159,8 @@ impl CarriesPixels for crate::media_wire::WireMediaPicture {
         let message = Self {
             start_us: self.start_us,
             next_us: self.next_us,
+            natural_width: self.natural_width,
+            natural_height: self.natural_height,
             width: self.width,
             height: self.height,
             rgba: Vec::new(),
@@ -200,6 +202,8 @@ mod tests {
         WireMediaPicture {
             start_us: 1,
             next_us: Some(2),
+            natural_width: 4,
+            natural_height: 2,
             width: 2,
             height: 1,
             rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],

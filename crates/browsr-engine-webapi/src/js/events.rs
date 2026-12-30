@@ -1,98 +1,28 @@
 //! W3C 3-phase DOM event propagation (capture -> target -> bubble) and `contentEditable`.
 
-use std::any::Any;
+use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
 
-use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
-
-use crate::js::dom_bridge::{check_string_limit, with_bridge};
-use crate::js::dom_index::FxHashMap;
-use crate::js::ecmar_rt::{
-    arg, get_prop, get_vm_data, get_vm_data_mut, js_undef, pin_internal_gc_root, range_error,
-    type_error,
-};
+use crate::js::dom_bridge::with_bridge;
+use crate::js::ecmar_rt::{arg, get_prop, range_error, type_error};
 use crate::js::element::{ElementHandle, read_element_handle, require_live_handle};
 pub(crate) use crate::js::event_legacy::document_create_event;
-use crate::js::events_dispatch::{current_handler, event_on_prop};
 pub(crate) use crate::js::events_dispatch::{
     dispatch_event_args_on_handle, dispatch_event_on_handle, dispatch_event_with_key,
     dispatch_event_with_options, element_dispatch_event,
 };
 use crate::js::events_plain::{plain_add_event_listener, plain_remove_event_listener};
+pub(super) use crate::js::listener_store::remove_listener_by_id;
+pub(crate) use crate::js::listener_store::{
+    ListenerStore, add_handle_listener, remove_doc_listeners, remove_handle_listener,
+};
 use crate::js::uncaught::or_report;
-use crate::js::web_apis::{arg_str_cow, string_args};
 use crate::js::window_events::{
     window_add_event_listener, window_remove_event_listener, window_target,
 };
 
 pub(super) const EVENT_PHASE_AT_TARGET: u8 = 2;
 
-type HandleKey = (Option<u32>, u32, u32);
-
-#[inline]
-pub(super) fn handle_key(h: &ElementHandle) -> HandleKey {
-    (h.doc_id, h.slot, h.generation)
-}
-
-/// One registered JS event listener tied to a generational DOM slot.
-#[derive(Clone)]
-pub(crate) struct ListenerEntry {
-    pub(crate) id: u64,
-    pub(crate) event_type: String,
-    pub(crate) capture: bool,
-    pub(crate) once: bool,
-    pub(crate) passive: bool,
-    /// The target had an `on<event>` handler already, and that one runs first.
-    pub(super) is_after_handler: bool,
-    pub(crate) callback: JsValue,
-}
-
-/// GC-traced backing table keeping registered listener callbacks alive across sweeps.
-#[derive(Default)]
-struct ListenerGcRoots {
-    callbacks: FxHashMap<u64, JsValue>,
-}
-
-impl HostData for ListenerGcRoots {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
-    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        for &cb in self.callbacks.values() {
-            visitor(cb);
-        }
-    }
-}
-
-/// Event listener registry stored inside `Vm` host state.
-#[derive(Default)]
-pub(crate) struct ListenerStore {
-    pub(crate) next_id: u64,
-    pub(super) by_handle: FxHashMap<HandleKey, Vec<ListenerEntry>>,
-    id_to_handle: FxHashMap<u64, HandleKey>,
-    pub(super) total_count: usize,
-    pub(super) capture_count: usize,
-    gc_root: Option<Handle>,
-}
-
-fn ensure_listener_gc_root(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<ListenerStore>(vm).and_then(|s| s.gc_root) {
-        return Ok(root);
-    }
-    let holder = vm.heap.alloc_object(None)?;
-    vm.set_host_data(holder, Box::new(ListenerGcRoots::default()))?;
-    pin_internal_gc_root(vm, holder);
-    if let Some(store) = get_vm_data_mut::<ListenerStore>(vm) {
-        store.gc_root = Some(holder);
-    }
-    Ok(holder)
-}
-
-pub(super) fn is_callable(val: JsValue) -> bool {
+pub(crate) fn is_callable(val: JsValue) -> bool {
     val.as_handle().is_some_and(|h| {
         matches!(
             h.kind(),
@@ -108,7 +38,7 @@ pub(crate) fn is_default_passive_event(event_type: &str) -> bool {
     )
 }
 
-fn is_default_passive_dom_target(vm: &Vm, handle: &ElementHandle) -> bool {
+pub(super) fn is_default_passive_dom_target(vm: &Vm, handle: &ElementHandle) -> bool {
     if crate::js::window_events::is_window_handle(handle) {
         return true;
     }
@@ -197,169 +127,6 @@ pub(super) fn exit_dispatch(vm: &mut Vm) {
     let _ = with_bridge(vm, |state| {
         state.event_dispatch_depth = state.event_dispatch_depth.saturating_sub(1);
     });
-}
-
-/// Remove every DOM event listener and GC root belonging to child iframe `doc_id`.
-pub(crate) fn remove_doc_listeners(vm: &mut Vm, doc_id: u32) {
-    let (removed_ids, root) = {
-        let Some(store) = get_vm_data_mut::<ListenerStore>(vm) else {
-            return;
-        };
-        let mut ids = Vec::new();
-        let mut removed_capture = 0usize;
-        store.by_handle.retain(|key, list| {
-            if key.0 == Some(doc_id) {
-                removed_capture =
-                    removed_capture.saturating_add(list.iter().filter(|e| e.capture).count());
-                ids.extend(list.iter().map(|e| e.id));
-                false
-            } else {
-                true
-            }
-        });
-        for &id in &ids {
-            store.id_to_handle.remove(&id);
-        }
-        store.total_count = store.total_count.saturating_sub(ids.len());
-        store.capture_count = store.capture_count.saturating_sub(removed_capture);
-        (ids, store.gc_root)
-    };
-    if let Some(root) = root
-        && !removed_ids.is_empty()
-        && let Some(roots) = vm.host_data_mut::<ListenerGcRoots>(root)
-    {
-        for id in removed_ids {
-            roots.callbacks.remove(&id);
-        }
-    }
-}
-
-/// Register a DOM event listener on a resolved `ElementHandle` (including `Document`).
-pub(crate) fn add_handle_listener(
-    vm: &mut Vm,
-    handle: ElementHandle,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let (max_string, max_total, max_per_el) = with_bridge(vm, |state| {
-        (
-            state.limits.max_string_bytes,
-            state.limits.max_event_listeners,
-            state.limits.max_event_listeners_per_element,
-        )
-    })?;
-    let args = &string_args(vm, args, &[0])?;
-    let event_type = arg_str_cow(vm, args, 0);
-    check_string_limit(&event_type, max_string, "event type")?;
-    let callback = arg(args, 1);
-    if callback.is_nullish() {
-        return Ok(js_undef());
-    }
-    if !is_valid_listener(callback) {
-        return Err(type_error("addEventListener requires a callable listener"));
-    }
-    let event_type = event_type.into_owned();
-    let (capture, once, passive_opt) = parse_listener_options_full(vm, arg(args, 2));
-    let passive = passive_opt.unwrap_or_else(|| {
-        is_default_passive_event(&event_type) && is_default_passive_dom_target(vm, &handle)
-    });
-    let on_prop = event_on_prop(&event_type);
-    let is_after_handler = current_handler(vm, &handle, &on_prop).0.is_some();
-    let root = ensure_listener_gc_root(vm)?;
-    let store =
-        get_vm_data_mut::<ListenerStore>(vm).ok_or_else(|| type_error("listener store missing"))?;
-    if store.total_count >= max_total {
-        return Err(range_error("maximum total event listeners exceeded"));
-    }
-    let key = handle_key(&handle);
-    let list = store.by_handle.entry(key).or_default();
-    if list
-        .iter()
-        .any(|e| e.event_type == event_type && e.capture == capture && e.callback == callback)
-    {
-        return Ok(js_undef());
-    }
-    if list.len() >= max_per_el {
-        return Err(range_error("maximum event listeners per element exceeded"));
-    }
-    let id = store.next_id.wrapping_add(1);
-    store.next_id = id;
-    list.push(ListenerEntry {
-        id,
-        event_type,
-        capture,
-        once,
-        passive,
-        is_after_handler,
-        callback,
-    });
-    store.id_to_handle.insert(id, key);
-    store.total_count = store.total_count.saturating_add(1);
-    if capture {
-        store.capture_count = store.capture_count.saturating_add(1);
-    }
-    if let Some(roots) = vm.host_data_mut::<ListenerGcRoots>(root) {
-        roots.callbacks.insert(id, callback);
-    }
-    Ok(js_undef())
-}
-
-/// Remove a DOM event listener registered on a resolved `ElementHandle` (including `Document`).
-pub(crate) fn remove_handle_listener(
-    vm: &mut Vm,
-    handle: ElementHandle,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let callback = arg(args, 1);
-    if callback.as_handle().is_none() {
-        return Ok(js_undef());
-    }
-    let (capture, _) = parse_listener_options(vm, arg(args, 2));
-    let key = handle_key(&handle);
-    let removal = {
-        let event_type = arg_str_cow(vm, args, 0);
-        get_vm_data::<ListenerStore>(vm).and_then(|store| {
-            let list = store.by_handle.get(&key)?;
-            list.iter().position(|e| {
-                e.event_type == event_type.as_ref()
-                    && e.capture == capture
-                    && e.callback == callback
-            })
-        })
-    };
-    let Some(pos) = removal else {
-        return Ok(js_undef());
-    };
-    let (removed_id, root) = {
-        let Some(store) = get_vm_data_mut::<ListenerStore>(vm) else {
-            return Ok(js_undef());
-        };
-        let mut removed = None;
-        let mut remove_bucket = false;
-        if let Some(list) = store.by_handle.get_mut(&key)
-            && pos < list.len()
-        {
-            let entry = list.remove(pos);
-            removed = Some((entry.id, entry.capture));
-            remove_bucket = list.is_empty();
-        }
-        if remove_bucket {
-            store.by_handle.remove(&key);
-        }
-        if let Some((id, was_capture)) = removed {
-            store.id_to_handle.remove(&id);
-            store.total_count = store.total_count.saturating_sub(1);
-            if was_capture {
-                store.capture_count = store.capture_count.saturating_sub(1);
-            }
-        }
-        (removed.map(|(id, _)| id), store.gc_root)
-    };
-    if let (Some(id), Some(root)) = (removed_id, root)
-        && let Some(roots) = vm.host_data_mut::<ListenerGcRoots>(root)
-    {
-        roots.callbacks.remove(&id);
-    }
-    Ok(js_undef())
 }
 
 /// Register a DOM event listener on `this` with optional boolean or `{ capture, once }`.
@@ -455,35 +222,6 @@ pub(crate) fn invoke_event_listener_in_realm(
     crate::js::child_realm::with_doc_realm(vm, doc_id, |vm| {
         invoke_event_listener(vm, doc_id, listener, target, event_val)
     })
-}
-
-pub(super) fn remove_listener_by_id(id: u64, vm: &mut Vm) {
-    let root = if let Some(store) = get_vm_data_mut::<ListenerStore>(vm) {
-        if let Some(key) = store.id_to_handle.remove(&id) {
-            let mut remove_bucket = false;
-            if let Some(list) = store.by_handle.get_mut(&key)
-                && let Some(pos) = list.iter().position(|e| e.id == id)
-            {
-                let entry = list.remove(pos);
-                store.total_count = store.total_count.saturating_sub(1);
-                if entry.capture {
-                    store.capture_count = store.capture_count.saturating_sub(1);
-                }
-                remove_bucket = list.is_empty();
-            }
-            if remove_bucket {
-                store.by_handle.remove(&key);
-            }
-        }
-        store.gc_root
-    } else {
-        None
-    };
-    if let Some(root) = root
-        && let Some(roots) = vm.host_data_mut::<ListenerGcRoots>(root)
-    {
-        roots.callbacks.remove(&id);
-    }
 }
 
 pub(crate) fn install_event_constructors(vm: &mut Vm, window: Handle) -> EcmaResult<()> {

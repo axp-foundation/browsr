@@ -3,16 +3,15 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
 
-use containr::{Packet, Track, TrackKind, mkv, mp4};
+use containr::{Packet, Track, TrackKind};
 
 use super::codec::{PictureDecoder, TimedPicture, VideoCodec};
+use super::container::{Demuxer, Timeline};
 use super::picture::{RgbaPicture, YuvPicture};
 use crate::error::MediaError;
 
 /// Longest picture side that a [`VideoClip`] decodes.
 pub const MAX_VIDEO_SIDE: u32 = 4096;
-/// Most packets one video track holds: over nine hours at 30 pictures per second.
-const MAX_PACKETS: usize = 1_000_000;
 /// Restarts at a key frame without a new picture after which a clip reports an error.
 const MAX_RESTARTS: u32 = 8;
 /// Most pictures that wait for an earlier one. H.264 streams reorder at most 16.
@@ -29,112 +28,8 @@ pub struct ClipInfo {
     pub width: u32,
     /// Height on screen in pixels, with pixel shape and rotation applied.
     pub height: u32,
-    /// `true` when the file also holds an audio track.
+    /// `true` when the file also holds sound that plays.
     pub has_audio: bool,
-}
-
-enum Demuxer<R> {
-    Mp4(mp4::Demuxer<R>),
-    Matroska(mkv::Demuxer<R>),
-}
-
-impl<R: Read + Seek> Demuxer<R> {
-    fn open(mut reader: R) -> Result<Self, MediaError> {
-        let mut magic = [0u8; 4];
-        reader.read_exact(&mut magic).map_err(unreadable)?;
-        reader.rewind().map_err(unreadable)?;
-        if magic == [0x1A, 0x45, 0xDF, 0xA3] {
-            mkv::Demuxer::open(reader)
-                .map(Self::Matroska)
-                .map_err(unreadable)
-        } else {
-            mp4::Demuxer::open(reader)
-                .map(Self::Mp4)
-                .map_err(unreadable)
-        }
-    }
-
-    fn tracks(&self) -> &[Track] {
-        match self {
-            Self::Mp4(demuxer) => demuxer.tracks(),
-            Self::Matroska(demuxer) => demuxer.tracks(),
-        }
-    }
-
-    fn packets_of(&self, track: u32) -> Result<Vec<Packet>, MediaError> {
-        let packets: Result<Vec<Packet>, _> = match self {
-            Self::Mp4(demuxer) => demuxer
-                .track_packets(track)
-                .map_err(unreadable)?
-                .take(MAX_PACKETS + 1)
-                .collect(),
-            Self::Matroska(demuxer) => demuxer
-                .track_packets(track)
-                .map_err(unreadable)?
-                .take(MAX_PACKETS + 1)
-                .collect(),
-        };
-        let packets = packets.map_err(unreadable)?;
-        if packets.len() > MAX_PACKETS {
-            return Err(MediaError::ResourceLimit(format!(
-                "video track holds more than {MAX_PACKETS} packets"
-            )));
-        }
-        Ok(packets)
-    }
-
-    fn read(&mut self, packet: &Packet, bytes: &mut Vec<u8>) -> Result<(), MediaError> {
-        match self {
-            Self::Mp4(demuxer) => demuxer.read_packet_into(packet, bytes),
-            Self::Matroska(demuxer) => demuxer.read_packet_into(packet, bytes),
-        }
-        .map_err(unreadable)
-    }
-}
-
-/// Converts track ticks to microseconds on the page's timeline.
-#[derive(Clone, Copy)]
-struct Timeline {
-    num: i64,
-    den: i64,
-    /// Tick of the track that plays at `delay_us`.
-    start: i64,
-    /// Empty time before the first picture.
-    delay_us: i64,
-}
-
-impl Timeline {
-    fn of(track: &Track) -> Self {
-        let edits = &track.edit_list;
-        let empty_ticks: u64 = edits
-            .entries
-            .iter()
-            .take_while(|edit| edit.is_empty())
-            .map(|edit| edit.segment_duration)
-            .fold(0, u64::saturating_add);
-        let scale = u128::from(edits.movie_timescale.max(1));
-        let delay_us = u128::from(empty_ticks) * 1_000_000 / scale;
-        Self {
-            num: i64::from(track.timebase.num),
-            den: i64::from(track.timebase.den.max(1)),
-            start: edits
-                .entries
-                .iter()
-                .find(|edit| !edit.is_empty())
-                .map_or(0, |edit| edit.media_time),
-            delay_us: i64::try_from(delay_us).unwrap_or(0),
-        }
-    }
-
-    fn span_us(self, ticks: i64) -> i64 {
-        let us = i128::from(ticks) * i128::from(self.num) * 1_000_000 / i128::from(self.den);
-        i64::try_from(us).unwrap_or(i64::MAX / 4)
-    }
-
-    fn us(self, tick: i64) -> i64 {
-        self.span_us(tick.saturating_sub(self.start))
-            .saturating_add(self.delay_us)
-    }
 }
 
 /// A video file opened for playback.
@@ -177,7 +72,7 @@ impl<R: Read + Seek> VideoClip<R> {
         let timeline = Timeline::of(track);
         let quarter_turns = quarter_turns(&track.matrix);
         let (width, height) = display_size(track, quarter_turns)?;
-        let has_audio = tracks.iter().any(|track| track.kind == TrackKind::Audio);
+        let has_audio = crate::sound::first_playable(tracks).is_some();
         let packets = demuxer.packets_of(track.id)?;
         let end_us = packets.iter().map(|packet| {
             let ticks = packet.duration.and_then(|d| i64::try_from(d).ok());
@@ -261,12 +156,12 @@ impl<R: Read + Seek> VideoClip<R> {
             .current
             .as_ref()
             .ok_or_else(|| MediaError::InvalidState("no picture on screen yet".to_owned()))?;
-        let (width, height) = fit_within(
+        scaled_picture(
+            &shown.picture,
             (self.info.width, self.info.height),
-            (max_width.max(1), max_height.max(1)),
-        );
-        let (width, height) = unturned((width, height), self.quarter_turns);
-        shown.picture.to_rgba(width, height, self.quarter_turns)
+            (max_width, max_height),
+            self.quarter_turns,
+        )
     }
 
     /// Restart from a key frame when that is the only or the shorter way to `target`.
@@ -369,8 +264,20 @@ impl<R: Read + Seek> VideoClip<R> {
     }
 }
 
+/// Convert `picture`, which takes `size` pixels on screen, to RGBA no larger than `bounds`.
+pub(crate) fn scaled_picture(
+    picture: &YuvPicture,
+    size: (u32, u32),
+    bounds: (u32, u32),
+    quarter_turns: u8,
+) -> Result<RgbaPicture, MediaError> {
+    let fitted = fit_within(size, (bounds.0.max(1), bounds.1.max(1)));
+    let (width, height) = unturned(fitted, quarter_turns);
+    picture.to_rgba(width, height, quarter_turns)
+}
+
 /// Clockwise quarter turns that the MP4 display matrix asks for.
-fn quarter_turns(matrix: &[i32; 9]) -> u8 {
+pub(crate) fn quarter_turns(matrix: &[i32; 9]) -> u8 {
     match (
         matrix[0].signum(),
         matrix[1].signum(),
@@ -392,7 +299,8 @@ fn unturned(size: (u32, u32), quarter_turns: u8) -> (u32, u32) {
     }
 }
 
-fn display_size(track: &Track, quarter_turns: u8) -> Result<(u32, u32), MediaError> {
+/// Size of the pictures of `track` on screen.
+pub(crate) fn display_size(track: &Track, quarter_turns: u8) -> Result<(u32, u32), MediaError> {
     let (coded, shape) = if let Some(video) = track.matroska.as_ref().and_then(|m| m.video.as_ref())
     {
         let coded = (video.pixel_width, video.pixel_height);
@@ -434,10 +342,6 @@ fn fit_within(size: (u32, u32), bounds: (u32, u32)) -> (u32, u32) {
         .min(1.0);
     let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
     (scaled(size.0), scaled(size.1))
-}
-
-fn unreadable(err: impl std::fmt::Display) -> MediaError {
-    MediaError::InvalidFormat(err.to_string())
 }
 
 #[cfg(test)]

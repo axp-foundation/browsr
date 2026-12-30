@@ -8,6 +8,7 @@ use super::selector::{
     AttrOp, AttrSelector, Combinator, CompoundSelector, MAX_SELECTOR_DEPTH, PseudoClass,
     RelativeSelector, Selector, SelectorList,
 };
+use super::selector_pseudo::matches_an_plus_b;
 use super::selectors_ext::{
     is_empty_element, is_invalid, is_optional, is_read_only, is_read_write, is_required,
     is_root_element, is_valid, match_nth_child_of, matches_lang_ranges,
@@ -781,17 +782,6 @@ fn sibling_element_index(
         cur = step(s);
     }
     Some(index)
-}
-
-fn matches_an_plus_b(index: i32, a: i32, b: i32) -> bool {
-    if a == 0 {
-        return index == b;
-    }
-    let diff = index.saturating_sub(b);
-    if diff == 0 {
-        return true;
-    }
-    (diff % a == 0) && ((diff > 0) == (a > 0))
 }
 
 #[cfg(test)]

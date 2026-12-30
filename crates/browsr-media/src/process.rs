@@ -1,16 +1,17 @@
 //! The loop of a media process: it decodes one file that only the host can read.
 
-use std::cell::RefCell;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use browsr_ipc::{
-    HostToMedia, IpcError, MAX_MEDIA_PICTURE_BYTES, MAX_MEDIA_READ_BYTES, MediaToHost,
-    WireMediaInfo, WireMediaPicture,
+    HostToMedia, IpcError, MAX_MEDIA_PICTURE_BYTES, MAX_MEDIA_READ_BYTES, MAX_SOUND_BLOCK_FRAMES,
+    MediaToHost, WireMediaInfo, WireMediaPicture, WireSoundBlock, WireSoundStart,
 };
 
 use crate::decode::VideoClip;
 use crate::error::MediaError;
+use crate::sound::SoundTrack;
+use crate::stream::StreamMedia;
 
 /// Longest side of a picture sent to the host.
 const MAX_PICTURE_WIDTH: u32 = 1920;
@@ -43,20 +44,46 @@ impl MediaLink for browsr_ipc::SyncFramedTransport {
     }
 }
 
+/// The connection, shared by the pictures and the sound of the file.
+type SharedLink<L> = Arc<Mutex<L>>;
+
+fn locked<L>(link: &Mutex<L>) -> MutexGuard<'_, L> {
+    link.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The media file, read through the host.
 struct HostFile<L> {
-    link: Rc<RefCell<L>>,
+    link: SharedLink<L>,
     len: u64,
     pos: u64,
     chunk: Vec<u8>,
     chunk_start: u64,
 }
 
+impl<L> Clone for HostFile<L> {
+    fn clone(&self) -> Self {
+        Self::new(&self.link, self.len)
+    }
+}
+
+impl<L> HostFile<L> {
+    /// The file from its start.
+    fn new(link: &SharedLink<L>, len: u64) -> Self {
+        Self {
+            link: Arc::clone(link),
+            len,
+            pos: 0,
+            chunk: Vec::new(),
+            chunk_start: 0,
+        }
+    }
+}
+
 impl<L: MediaLink> HostFile<L> {
     fn fetch(&mut self) -> io::Result<()> {
         let left = self.len.saturating_sub(self.pos);
         let len = u32::try_from(left.min(READ_AHEAD_BYTES as u64)).unwrap_or(0);
-        let mut link = self.link.borrow_mut();
+        let mut link = locked(&self.link);
         link.send(&MediaToHost::ReadBytes {
             offset: self.pos,
             len,
@@ -121,37 +148,70 @@ impl<L: MediaLink> Seek for HostFile<L> {
 /// Answer the host until it closes `link`.
 ///
 /// A file that cannot play is reported to the host and ends the loop without an error.
-pub fn serve_media(link: impl MediaLink) -> Result<(), IpcError> {
-    let link = Rc::new(RefCell::new(link));
-    let mut clip = None;
+pub fn serve_media<L: MediaLink + Send + 'static>(link: L) -> Result<(), IpcError> {
+    let link = Arc::new(Mutex::new(link));
+    let mut media: Option<Media<L>> = None;
+    let mut stream: Option<StreamMedia<HostFile<L>>> = None;
     loop {
-        let request = match link.borrow_mut().recv() {
+        let request = match locked(&link).recv() {
             Ok(request) => request,
             Err(IpcError::TransportClosed) => return Ok(()),
             Err(err) => return Err(err),
         };
         let answer = match request {
-            HostToMedia::Open { total_len } => open(&link, total_len).map(|(opened, info)| {
-                clip = Some(opened);
-                MediaToHost::Opened(info)
-            }),
+            HostToMedia::Open { total_len } => {
+                Media::open(HostFile::new(&link, total_len)).map(|(opened, info)| {
+                    media = Some(opened);
+                    MediaToHost::Opened(info)
+                })
+            }
+            HostToMedia::Stream(order) => Ok(MediaToHost::Stream(
+                stream.get_or_insert_with(StreamMedia::new).follow(order),
+            )),
             HostToMedia::Show {
                 time_us,
                 max_width,
                 max_height,
-            } => clip
+            } if stream.is_some() => stream
                 .as_mut()
-                .ok_or_else(|| MediaError::InvalidState("no media file is open".to_owned()))
+                .map_or(Ok(None), |stream| {
+                    stream.show(time_us, picture_bounds(max_width, max_height))
+                })
+                .map(|picture| picture.map_or(MediaToHost::NoPicture, MediaToHost::Picture)),
+            HostToMedia::Show {
+                time_us,
+                max_width,
+                max_height,
+            } => media
+                .as_mut()
+                .and_then(|media| media.clip.as_mut())
+                .ok_or_else(|| MediaError::InvalidState("no video is open".to_owned()))
                 .and_then(|clip| show(clip, time_us, max_width, max_height))
                 .map(MediaToHost::Picture),
+            HostToMedia::Sound { start, frames } => {
+                let frames = frames.min(MAX_SOUND_BLOCK_FRAMES) as usize;
+                let block = match (&mut stream, &mut media) {
+                    (Some(stream), _) => stream.sound(start, frames),
+                    (None, Some(media)) => media.sound(start, frames),
+                    (None, None) => {
+                        Err(MediaError::InvalidState("no media file is open".to_owned()))
+                    }
+                };
+                Ok(match block {
+                    Ok(block) => MediaToHost::Sound(block),
+                    Err(err) => MediaToHost::NoSound {
+                        message: err.to_string(),
+                    },
+                })
+            }
             HostToMedia::Bytes { .. } | HostToMedia::ReadFailed => Err(MediaError::InvalidState(
                 "bytes arrived that nothing asked for".to_owned(),
             )),
         };
         match answer {
-            Ok(message) => link.borrow_mut().send(&message)?,
+            Ok(message) => locked(&link).send(&message)?,
             Err(err) => {
-                return link.borrow_mut().send(&MediaToHost::Failed {
+                return locked(&link).send(&MediaToHost::Failed {
                     message: err.to_string(),
                 });
             }
@@ -161,25 +221,79 @@ pub fn serve_media(link: impl MediaLink) -> Result<(), IpcError> {
 
 type Clip<L> = VideoClip<HostFile<L>>;
 
-fn open<L: MediaLink>(
-    link: &Rc<RefCell<L>>,
-    len: u64,
-) -> Result<(Clip<L>, WireMediaInfo), MediaError> {
-    let clip = VideoClip::open(HostFile {
-        link: Rc::clone(link),
-        len,
-        pos: 0,
-        chunk: Vec::new(),
-        chunk_start: 0,
-    })?;
-    let info = clip.info();
-    let info = WireMediaInfo {
-        duration_us: info.duration_us,
-        width: info.width,
-        height: info.height,
-        has_audio: info.has_audio,
-    };
-    Ok((clip, info))
+/// An opened file.
+struct Media<L> {
+    file: HostFile<L>,
+    /// `None` for a file without pictures.
+    clip: Option<Clip<L>>,
+    /// Opened with the first request for sound, because many videos play muted.
+    sound: Option<SoundTrack<HostFile<L>>>,
+}
+
+impl<L: MediaLink + Send + 'static> Media<L> {
+    fn open(file: HostFile<L>) -> Result<(Self, WireMediaInfo), MediaError> {
+        let video_error = match VideoClip::open(file.clone()) {
+            Ok(clip) => {
+                let info = clip.info();
+                let info = WireMediaInfo {
+                    duration_us: info.duration_us,
+                    width: info.width,
+                    height: info.height,
+                    has_audio: info.has_audio,
+                };
+                let media = Self {
+                    file,
+                    clip: Some(clip),
+                    sound: None,
+                };
+                return Ok((media, info));
+            }
+            Err(err) => err,
+        };
+        // A file whose pictures do not play can still play its sound.
+        let sound = SoundTrack::open(file.clone()).map_err(|sound_error| match video_error {
+            MediaError::UnsupportedCodec(_) => video_error,
+            _ => sound_error,
+        })?;
+        let info = WireMediaInfo {
+            duration_us: sound.duration_us(),
+            width: 0,
+            height: 0,
+            has_audio: true,
+        };
+        let media = Self {
+            file,
+            clip: None,
+            sound: Some(sound),
+        };
+        Ok((media, info))
+    }
+
+    fn sound(
+        &mut self,
+        start: Option<WireSoundStart>,
+        frames: usize,
+    ) -> Result<WireSoundBlock, MediaError> {
+        let track = match &mut self.sound {
+            Some(track) => track,
+            None => self.sound.insert(SoundTrack::open(self.file.clone())?),
+        };
+        if let Some(start) = start {
+            track.start(start.time_us, start.speed_milli, start.keep_pitch)?;
+        }
+        let block = track.read(frames)?;
+        Ok(WireSoundBlock {
+            samples: block.samples,
+            ended: block.ended,
+        })
+    }
+}
+
+fn picture_bounds(max_width: u32, max_height: u32) -> (u32, u32) {
+    (
+        max_width.min(MAX_PICTURE_WIDTH),
+        max_height.min(MAX_PICTURE_HEIGHT),
+    )
 }
 
 fn show<L: MediaLink>(
@@ -189,13 +303,14 @@ fn show<L: MediaLink>(
     max_height: u32,
 ) -> Result<WireMediaPicture, MediaError> {
     let start_us = clip.show(time_us)?;
-    let picture = clip.render(
-        max_width.min(MAX_PICTURE_WIDTH),
-        max_height.min(MAX_PICTURE_HEIGHT),
-    )?;
+    let bounds = picture_bounds(max_width, max_height);
+    let picture = clip.render(bounds.0, bounds.1)?;
+    let info = clip.info();
     Ok(WireMediaPicture {
         start_us,
         next_us: clip.next_change_us(),
+        natural_width: info.width,
+        natural_height: info.height,
         width: picture.width,
         height: picture.height,
         rgba: picture.rgba,
@@ -215,7 +330,7 @@ mod tests {
         file: Vec<u8>,
         script: VecDeque<HostToMedia>,
         reads: VecDeque<HostToMedia>,
-        answers: Rc<RefCell<Vec<MediaToHost>>>,
+        answers: Arc<Mutex<Vec<MediaToHost>>>,
         refuse_reads: bool,
     }
 
@@ -229,7 +344,7 @@ mod tests {
 
         fn send(&mut self, message: &MediaToHost) -> Result<(), IpcError> {
             let MediaToHost::ReadBytes { offset, len } = message else {
-                self.answers.borrow_mut().push(message.clone());
+                locked(&self.answers).push(message.clone());
                 return Ok(());
             };
             let start = usize::try_from(*offset).expect("offset");
@@ -247,16 +362,16 @@ mod tests {
     }
 
     fn run(file: &[u8], refuse_reads: bool, script: Vec<HostToMedia>) -> Vec<MediaToHost> {
-        let answers = Rc::new(RefCell::new(Vec::new()));
+        let answers = Arc::new(Mutex::new(Vec::new()));
         serve_media(ScriptedHost {
             file: file.to_vec(),
             script: script.into(),
             reads: VecDeque::new(),
-            answers: Rc::clone(&answers),
+            answers: Arc::clone(&answers),
             refuse_reads,
         })
         .expect("serve");
-        answers.take()
+        std::mem::take(&mut *locked(&answers))
     }
 
     fn show_at(time_us: u64) -> HostToMedia {
@@ -294,6 +409,92 @@ mod tests {
         assert_eq!(second.start_us, 1_500_000);
         assert!(second.rgba[2] > 200 && second.rgba[0] < 60);
         assert!(first.is_consistent() && second.is_consistent());
+    }
+
+    fn sound(start: Option<u64>) -> HostToMedia {
+        HostToMedia::Sound {
+            start: start.map(|time_us| WireSoundStart {
+                time_us,
+                speed_milli: 1000,
+                keep_pitch: true,
+            }),
+            frames: 4_800,
+        }
+    }
+
+    #[test]
+    fn sound_and_pictures_of_one_file_play_side_by_side() {
+        let file = include_bytes!("../tests/fixtures/red_then_blue_tones.mp4");
+        let answers = run(
+            file,
+            false,
+            vec![
+                HostToMedia::Open {
+                    total_len: file.len() as u64,
+                },
+                show_at(0),
+                sound(Some(1_200_000)),
+                show_at(1_550_000),
+                sound(None),
+            ],
+        );
+        let [
+            MediaToHost::Opened(info),
+            MediaToHost::Picture(_),
+            MediaToHost::Sound(first),
+            MediaToHost::Picture(blue),
+            MediaToHost::Sound(second),
+        ] = &answers[..]
+        else {
+            panic!("unexpected answers: {} of them", answers.len());
+        };
+        assert!(info.has_audio && info.width == 64);
+        assert!(blue.rgba[2] > 200);
+        for block in [first, second] {
+            assert_eq!(block.samples.len(), 9_600);
+            assert!(!block.ended && block.samples.iter().any(|sample| *sample > 10_000));
+        }
+    }
+
+    #[test]
+    fn a_sound_file_opens_without_pictures() {
+        let file = include_bytes!("../tests/fixtures/tones.mp3");
+        let total_len = file.len() as u64;
+        let answers = run(
+            file,
+            false,
+            vec![HostToMedia::Open { total_len }, sound(Some(0)), show_at(0)],
+        );
+        let [
+            MediaToHost::Opened(info),
+            MediaToHost::Sound(_),
+            MediaToHost::Failed { .. },
+        ] = &answers[..]
+        else {
+            panic!("unexpected answers: {} of them", answers.len());
+        };
+        assert_eq!((info.width, info.height, info.has_audio), (0, 0, true));
+    }
+
+    #[test]
+    fn a_video_without_sound_says_so_and_goes_on() {
+        let total_len = MP4.len() as u64;
+        let answers = run(
+            MP4,
+            false,
+            vec![HostToMedia::Open { total_len }, sound(Some(0)), show_at(0)],
+        );
+        assert!(matches!(
+            &answers[..],
+            [
+                MediaToHost::Opened(WireMediaInfo {
+                    has_audio: false,
+                    ..
+                }),
+                MediaToHost::NoSound { .. },
+                MediaToHost::Picture(_)
+            ]
+        ));
     }
 
     #[test]

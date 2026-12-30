@@ -723,17 +723,14 @@ pub(super) fn flush_block_in_inline(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Top edge of an atomic item in a line with `(top, height, baseline)`.
 pub(super) fn atomic_item_y(
     is_block: bool,
     vertical_align: VerticalAlign,
-    line_y: f32,
-    line_height: f32,
-    baseline_y: f32,
-    margin_top: f32,
-    margin_bottom: f32,
-    fragment: &Fragment,
-    resolved_baseline: Option<f32>,
+    (line_y, line_height, baseline_y): (f32, f32, f32),
+    (margin_top, margin_bottom): (f32, f32),
+    item_height: f32,
+    item_baseline: Option<f32>,
     strut: LineStrut,
 ) -> f32 {
     if is_block {
@@ -744,8 +741,8 @@ pub(super) fn atomic_item_y(
         line_y,
         line_height,
         baseline_y,
-        fragment.height + margin_top + margin_bottom,
-        resolved_baseline.map(|b| b + margin_top),
+        item_height + margin_top + margin_bottom,
+        item_baseline.map(|b| b + margin_top),
         strut,
     ) + margin_top
 }
@@ -770,12 +767,9 @@ pub(super) fn push_placed_atomic(
     let y = atomic_item_y(
         is_block,
         vertical_align,
-        line_y,
-        line_height,
-        baseline_y,
-        margin_top,
-        margin_bottom,
-        &fragment,
+        (line_y, line_height, baseline_y),
+        (margin_top, margin_bottom),
+        fragment.height,
         resolved_baseline,
         strut,
     );

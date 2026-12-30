@@ -1,13 +1,11 @@
 //! Live `CSSRuleList`, `CSSStyleRule`, `CSSKeyframesRule`, and rule `CSSStyleDeclaration` proxies.
 
 use std::any::Any;
-use std::borrow::Cow;
 
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
 use crate::js::dom_constructors::dom_interface_protos;
-use crate::js::dom_extras::camel_to_kebab;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
     define_symbol_iterator, get_prop, get_property_with_receiver, install_host_data_object,
@@ -17,7 +15,7 @@ use crate::js::idl_core_ctors::core_iface_proto;
 
 use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_nested_helpers::{
-    is_custom_prop_decl_text, read_rule_nested_css_text, read_rule_nested_items,
+    css_prop_kebab, is_custom_prop_decl_text, read_rule_nested_css_text, read_rule_nested_items,
     rewrite_rule_block_decls, serialize_sheet_rules, split_container_condition,
 };
 use super::cssom_owner_sheet::sync_owner_style_element;
@@ -194,14 +192,6 @@ fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaRes
         sync_owner_style_element(vm, owner, &css)?;
     }
     Ok(())
-}
-
-fn css_prop_kebab(name: &str) -> Cow<'_, str> {
-    if name == "cssFloat" {
-        Cow::Borrowed("float")
-    } else {
-        camel_to_kebab(name)
-    }
 }
 
 type TrapFn = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;

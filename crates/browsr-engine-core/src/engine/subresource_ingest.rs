@@ -180,41 +180,6 @@ impl CoreRenderer {
         Vec::new()
     }
 
-    fn settle_initial_fetch_turn(
-        &mut self,
-        frame_id: u64,
-        top_site: &str,
-        origin: &str,
-    ) -> Vec<(String, Option<String>)> {
-        if let Some(frame) = self.frames.get_mut(&frame_id) {
-            frame.initial_html = None;
-        }
-        let ls_key = (top_site.to_owned(), origin.to_owned());
-        let before_ls = self
-            .local_storage_by_origin
-            .get(&ls_key)
-            .cloned()
-            .unwrap_or_default();
-        if let Ok(browsr_ipc::RendererToHost::TickFrameResult {
-            pending_subresources,
-            navigation,
-            ..
-        }) = self.tick_frame_with_raf(frame_id, 0, false)
-            && let Some(frame) = self.frames.get_mut(&frame_id)
-        {
-            frame.pending_tick_subresources.extend(pending_subresources);
-            if navigation.is_some() {
-                frame.pending_navigation = navigation;
-            }
-        }
-        let after_ls = self
-            .local_storage_by_origin
-            .get(&ls_key)
-            .cloned()
-            .unwrap_or_default();
-        diff_local_storage(&before_ls, &after_ls)
-    }
-
     fn ingest_image_subresource(&mut self, completed: &CompletedSubresource) {
         let key = super::bench_subresources::subresource_url_header(&completed.headers)
             .unwrap_or_else(|| format!("stream:{}", completed.stream_id));

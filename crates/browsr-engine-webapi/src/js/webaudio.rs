@@ -12,9 +12,13 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use crate::js::ecmar_rt::alloc_object;
 use crate::js::ecmar_rt::{
     arg, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
-    get_this_data, install_host_data_object, js_num, js_str, js_undef, make_resolved_promise,
-    range_error, set_prop, type_error,
+    get_this_data, install_host_data_object, js_null, js_num, js_str, js_undef,
+    make_resolved_promise, range_error, set_prop, type_error,
 };
+use crate::js::events_plain::fire_plain_event;
+use crate::js::idl_core_ctors::{core_iface_proto, event_target_proto};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::web_apis::push_zero_delay_task;
 use crate::js::webaudio_dsp::{
     AudioGraph, DEFAULT_SAMPLE_RATE, MAX_AUDIO_CHANNELS, MAX_OFFLINE_FRAMES, NodeState,
     RenderConfig, SharedAudioChannels, SharedBufferSlot, render_audio_graph,
@@ -218,7 +222,9 @@ fn build_audio_ctx_obj(
         id: 0,
         graph: Rc::clone(&state.graph),
     };
-    let dest = install_host_data_object(vm, vm.object_proto(), dest_data)?;
+    let node_proto =
+        core_iface_proto(vm, "AudioDestinationNode").or_else(|| event_target_proto(vm));
+    let dest = install_host_data_object(vm, node_proto, dest_data)?;
     attach_node_io(vm, dest, 1, 0)?;
 
     let worklet = install_host_data_object(vm, vm.object_proto(), AudioCtxData(Rc::clone(&state)))?;
@@ -226,7 +232,14 @@ fn build_audio_ctx_obj(
 
     let sample_rate = state.sample_rate;
     let length = state.length;
-    let obj = install_host_data_object(vm, vm.object_proto(), AudioCtxData(state))?;
+    let name = if is_offline {
+        "OfflineAudioContext"
+    } else {
+        "AudioContext"
+    };
+    let proto = core_iface_proto(vm, name).or_else(|| vm.object_proto());
+    let obj = install_host_data_object(vm, proto, AudioCtxData(state))?;
+    set_prop(vm, obj, "onstatechange", js_null())?;
     define_readonly_prop(vm, obj, "sampleRate", js_num(sample_rate))?;
     define_readonly_prop(vm, obj, "destination", JsValue::from_handle(dest))?;
     define_readonly_prop(vm, obj, "audioWorklet", JsValue::from_handle(worklet))?;
@@ -314,10 +327,51 @@ fn ctx_state(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValu
     js_str(vm, &state)
 }
 
+/// Task that tells the page about a new `state`.
+struct StateChange {
+    context: Handle,
+    doc_id: Option<u32>,
+}
+
+impl HostData for StateChange {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
+        visitor(JsValue::from_handle(self.context));
+    }
+}
+
+fn fire_state_change(
+    vm: &mut Vm,
+    callee: Handle,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let change = vm.host_data::<StateChange>(callee);
+    if let Some((context, doc_id)) = change.map(|change| (change.context, change.doc_id)) {
+        fire_plain_event(vm, context, doc_id, "statechange", &[])?;
+    }
+    Ok(js_undef())
+}
+
 fn set_ctx_state(vm: &mut Vm, this: JsValue, next: &str) -> EcmaResult<JsValue> {
     let s = get_this_data::<AudioCtxData>(vm, this)
         .ok_or_else(|| type_error("invalid AudioContext"))?;
-    *s.0.state.borrow_mut() = next.to_owned();
+    let before = s.0.state.replace(next.to_owned());
+    if before != next
+        && let Some(context) = crate::js::ecmar_rt::unwrap_proxy_handle(vm, this)
+    {
+        let change = StateChange {
+            context,
+            doc_id: active_doc_id(vm),
+        };
+        let fire = vm.alloc_host_fn_with_data(fire_state_change, Box::new(change), "", 0)?;
+        push_zero_delay_task(vm, fire, None)?;
+    }
     make_resolved_promise(vm, js_undef())
 }
 
@@ -417,7 +471,8 @@ fn ctx_create_gain(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<
     let id = graph
         .borrow_mut()
         .push_node(NodeState::Gain { gain: gain_cell });
-    let node = install_host_data_object(vm, vm.object_proto(), NodeHandleData { id, graph })?;
+    let proto = core_iface_proto(vm, "AudioNode").or_else(|| event_target_proto(vm));
+    let node = install_host_data_object(vm, proto, NodeHandleData { id, graph })?;
     attach_node_io(vm, node, 1, 1)?;
     define_readonly_prop(vm, node, "gain", JsValue::from_handle(gain_obj))?;
     Ok(JsValue::from_handle(node))

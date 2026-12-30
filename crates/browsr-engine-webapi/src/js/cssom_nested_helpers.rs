@@ -1,7 +1,10 @@
 //! Helpers for `@container` query serialization and inserted `CSSNestedDeclarations` rules.
 
+use std::borrow::Cow;
+
 use ecmar::{EcmaResult, JsValue, Vm};
 
+use crate::js::dom_extras::camel_to_kebab;
 use crate::js::ecmar_rt::{arg, arg_str, js_num, js_undef, throw_dom_exception};
 
 use super::cssom_owner_sheet::sync_owner_style_element;
@@ -12,6 +15,15 @@ use super::cssom_rules_fmt::{
     read_effective_nested_list, split_body_ordered, split_rule_block, strip_leading_comments,
 };
 use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules, step_css_quote};
+
+/// CSS name of a `CSSStyleDeclaration` property.
+pub(super) fn css_prop_kebab(name: &str) -> Cow<'_, str> {
+    if name == "cssFloat" {
+        Cow::Borrowed("float")
+    } else {
+        camel_to_kebab(name)
+    }
+}
 
 /// Serialize stylesheet rules for cascade sync, splicing inserted `CSSNestedDeclarations`.
 pub(super) fn serialize_sheet_rules(data: &CssStyleSheetData) -> String {

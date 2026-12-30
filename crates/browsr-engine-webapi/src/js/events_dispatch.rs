@@ -22,6 +22,7 @@ use crate::js::events_plain::plain_dispatch_event;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{get_or_create_child_document, read_doc_dom, with_doc_dom};
 use crate::js::inline_handlers::element_handler;
+use crate::js::listener_store::listeners_at;
 use crate::js::uncaught::call_reported;
 use crate::js::window_events::{
     is_window_handle, onerror_args, replace_current_event, window_dispatch_event, window_handle,
@@ -30,8 +31,8 @@ use crate::js::window_events::{
 use crate::js::window_proxy::window_proxy_for_doc;
 
 use super::events::{
-    EVENT_PHASE_AT_TARGET, ListenerStore, enter_dispatch, exit_dispatch, handle_key,
-    invoke_event_listener, is_callable, parse_dispatch_event_args, remove_listener_by_id,
+    EVENT_PHASE_AT_TARGET, ListenerStore, enter_dispatch, exit_dispatch, invoke_event_listener,
+    is_callable, parse_dispatch_event_args, remove_listener_by_id,
 };
 
 const MAX_PARENT_HOPS: usize = 512;
@@ -133,14 +134,8 @@ fn snapshot_listeners(
     capture_filter: Option<bool>,
     vm: &Vm,
 ) -> ListenerSnapshot {
-    let Some(store) = get_vm_data::<ListenerStore>(vm) else {
-        return ListenerSnapshot::Empty;
-    };
-    let Some(list) = store.by_handle.get(&handle_key(handle)) else {
-        return ListenerSnapshot::Empty;
-    };
     let mut out = ListenerSnapshot::Empty;
-    for entry in list {
+    for entry in listeners_at(vm, handle) {
         if entry.event_type != event_type || capture_filter.is_some_and(|c| entry.capture != c) {
             continue;
         }

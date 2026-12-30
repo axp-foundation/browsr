@@ -12,7 +12,9 @@ use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 use crate::js::backend::JsLimits;
 use crate::js::dom_bridge::{
     DomBridgeState, cache_detached_element_wrapper, check_string_limit, get_cached_element_wrapper,
+    is_node_connected,
 };
+use crate::js::dom_bridge_install::sync_window_named_for_slots;
 pub(crate) use crate::js::dom_ranges::element_append_child_impl as element_append_child;
 use crate::js::ecmar_rt::{
     DetachedRootInfo, alloc_array, alloc_object_with_proto, arg_bool, arg_str, arg_str_or_empty,
@@ -22,6 +24,7 @@ use crate::js::ecmar_rt::{
 use crate::js::iframe::{
     edit_target_dom, read_doc_dom, with_doc_dom, with_target_dom, with_target_dom_mut,
 };
+use crate::js::iframe_globals::cleanup_iframes_in_subtree;
 use crate::js::layout_bridge::inner_text;
 use crate::js::web_apis::{arg_str_cow, string_args};
 
@@ -374,7 +377,26 @@ pub(super) fn element_set_attribute(
     if is_set && name.len() >= 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"on") {
         crate::js::inline_handlers::attribute_changed(vm, this, &name);
     }
+    if is_set && name.eq_ignore_ascii_case("src") {
+        image_attribute_set(vm, this)?;
+    }
     Ok(JsValue::undefined())
+}
+
+/// Start the image load of `this` when it is an `<img>` with a new `src` attribute.
+fn image_attribute_set(vm: &mut Vm, this: JsValue) -> EcmaResult<()> {
+    let handle = require_live_handle(vm, this)?;
+    let url = read_doc_dom(vm, handle.doc_id, |state| {
+        let node = state.dom.get_checked(handle.slot, handle.generation)?;
+        let is_image = node
+            .tag()
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("img"));
+        node.attr("src").filter(|_| is_image).map(str::to_owned)
+    })?;
+    match url {
+        Some(url) => crate::js::focus_forms::image_src_set(vm, this, &handle, &url),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn set_presence_attr(node: &mut NodeSlot, attr: &str, on: bool) -> bool {
@@ -736,7 +758,7 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
             });
         let parent_connected = parent_handle
             .as_ref()
-            .is_some_and(|p| crate::js::dom_bridge::is_node_connected(dom, p.slot));
+            .is_some_and(|p| is_node_connected(dom, p.slot));
         if parent_handle.is_some() {
             crate::js::focus_forms::notify_ranges_remove_from_current_parent(
                 vm,
@@ -754,11 +776,7 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
         outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?;
     if let Some(parent) = parent_handle {
         if has_child_frames {
-            crate::js::iframe_globals::cleanup_iframes_in_subtree(
-                vm,
-                handle.doc_id,
-                &[handle.slot],
-            );
+            cleanup_iframes_in_subtree(vm, handle.doc_id, &[handle.slot]);
         }
         crate::js::ecmar_rt::detach_subtree_tree_group(
             vm,
@@ -768,11 +786,7 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
             handle.slot,
         );
         if parent_connected {
-            crate::js::dom_bridge_install::sync_window_named_for_slots(
-                vm,
-                handle.doc_id,
-                &[handle.slot],
-            );
+            sync_window_named_for_slots(vm, handle.doc_id, &[handle.slot]);
         }
     }
     Ok(JsValue::undefined())

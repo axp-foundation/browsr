@@ -30,6 +30,7 @@ mod live_settle;
 mod live_turn;
 mod media_file;
 mod media_player;
+mod media_sound;
 #[cfg(any(unix, windows))]
 mod multi_process_adapter;
 #[cfg(any(unix, windows))]
@@ -58,6 +59,7 @@ mod security_policy;
 mod server;
 mod shell_control;
 mod socket_adapter;
+mod sound_out;
 #[cfg(any(unix, windows))]
 mod spawn;
 #[cfg(any(unix, windows))]

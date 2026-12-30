@@ -56,6 +56,8 @@ fn play_first_picture(renderer: &mut CoreRenderer, fid: u64) -> u64 {
         picture: WireMediaPicture {
             start_us: 0,
             next_us: Some(500_000),
+            natural_width: 200,
+            natural_height: 100,
             width: 1,
             height: 1,
             rgba: vec![0, 200, 0, 255],
@@ -129,6 +131,8 @@ fn a_video_out_of_view_asks_for_pictures_again_when_it_comes_into_view() {
         picture: WireMediaPicture {
             start_us: 1,
             next_us: Some(2),
+            natural_width: 200,
+            natural_height: 100,
             width: 1,
             height: 1,
             rgba: vec![0, 0, 200, 255],

@@ -1,5 +1,6 @@
 //! DOM constructor stubs, custom elements registry, and `document`/`window` lifecycle events.
 
+mod audio_ctor;
 mod ctor_table;
 mod html_protos;
 mod interface_protos;

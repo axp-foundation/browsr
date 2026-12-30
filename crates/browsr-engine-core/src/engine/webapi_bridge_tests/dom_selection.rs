@@ -542,3 +542,34 @@ fn plain_text_elements_get_no_new_elements() {
     assert_eq!(plain("a|", "run('insertText', '  ')"), "a  |");
     assert_eq!(plain("[a]", "run('bold')"), "[a]");
 }
+
+#[test]
+fn a_listener_keeps_the_state_of_its_target() {
+    let (_, logs) = run_eval(
+        "",
+        r#"
+        var wrong = [];
+        function probe(name, target, use) {
+            var before = String(use(target));
+            target.addEventListener('any', function() {});
+            var after;
+            try { after = String(use(target)); } catch (e) { after = String(e); }
+            if (before !== after) wrong.push(name + ': ' + before + ' -> ' + after);
+            if (Object.keys(target).join().indexOf('listeners') >= 0) wrong.push(name + ' shows it');
+            if (!(target instanceof EventTarget)) wrong.push(name + ' is no EventTarget');
+        }
+        probe('canvas', new OffscreenCanvas(3, 4), o => o.width + typeof o.getContext('2d'));
+        probe('signal', AbortSignal.timeout(1000), o => o.aborted);
+        probe('port', new MessageChannel().port1, o => o.postMessage(1));
+        probe('reader', new FileReader(), o => o.readyState + ':' + o.result);
+        var audio = new AudioContext();
+        probe('audio', audio, o => o.state + o.sampleRate + o.currentTime);
+        probe('gain', audio.createGain(), o => o.gain.value);
+        probe('query', matchMedia('(min-width:1px)'), o => o.matches + o.media);
+        probe('fonts', document.fonts, o => o.status + o.size);
+        probe('orientation', screen.orientation, o => o.type);
+        console.log(wrong.join('\n'));
+        "#,
+    );
+    assert_eq!(logs, vec![""]);
+}

@@ -17,6 +17,7 @@ use crate::live_turn::{TabClockEntry, TabTurn, TurnResult};
 use crate::media_player::{MediaPlayers, WakePage};
 use crate::realtime_bridge::TabWsRegistry;
 use crate::server::BrowserServerState;
+use crate::sound_out::SoundOutput;
 
 /// Minimum foreground interval for `requestAnimationFrame` waves (~60 Hz).
 pub const FOREGROUND_RAF_INTERVAL_MS: u64 = 16;
@@ -150,7 +151,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             in_flight_fetches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             next_synth_fetch_key: 1u64 << 63,
             ws_registry: TabWsRegistry::new(IpFilterPolicy::PublicOnly),
-            media: MediaPlayers::default(),
+            // Only a desktop window plays sound.
+            media: MediaPlayers::new(window_id.map(|_| SoundOutput::system())),
             bg_tx,
             turns: tokio::task::JoinSet::new(),
             turns_beside_caller: false,

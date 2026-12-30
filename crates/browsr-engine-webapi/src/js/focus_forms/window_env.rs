@@ -20,8 +20,9 @@ use crate::js::ecmar_rt::{
     js_num, js_str, js_undef, make_dom_exception_obj, make_rejected_promise, make_resolved_promise,
     pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
+use crate::js::idl_core_ctors::event_target_proto;
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
-use crate::js::media_state::can_play_mime;
+use crate::js::media_types::can_play_mime;
 use crate::js::uncaught::call_listener;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 
@@ -75,7 +76,8 @@ fn install_screen_orientation(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     if vm.get_global("screen").is_none_or(|v| v.is_undefined()) {
         vm.set_global("screen", JsValue::from_handle(screen));
     }
-    let orientation = alloc_object(vm)?;
+    let proto = event_target_proto(vm);
+    let orientation = vm.heap.alloc_object(proto)?;
     let orient_type = js_str(vm, "landscape-primary")?;
     define_readonly_prop(vm, orientation, "type", orient_type)?;
     define_readonly_prop(vm, orientation, "angle", js_num(0.0))?;
@@ -533,7 +535,8 @@ fn install_scheduling_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
 }
 
 fn media_cap_info(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let mut supported = false;
+    // Every named track must decode.
+    let mut supported = None;
     if let Some(cfg) = arg(args, 0).as_handle() {
         for key in ["video", "audio"] {
             if let Ok(track) = get_prop(vm, cfg, key)
@@ -541,12 +544,11 @@ fn media_cap_info(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<J
                 && let Ok(ct) = get_prop(vm, th, "contentType")
             {
                 let mime = vm.format_value(ct);
-                if !can_play_mime(&mime).is_empty() {
-                    supported = true;
-                }
+                supported = Some(supported.unwrap_or(true) && !can_play_mime(&mime).is_empty());
             }
         }
     }
+    let supported = supported.unwrap_or(false);
     let out = alloc_object(vm)?;
     define_readonly_prop(vm, out, "supported", js_bool(supported))?;
     define_readonly_prop(vm, out, "smooth", js_bool(supported))?;

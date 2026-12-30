@@ -409,6 +409,8 @@ impl TabWsRegistry {
                 }
                 WireRealtimeCommand::MediaOpen { .. }
                 | WireRealtimeCommand::MediaShow { .. }
+                | WireRealtimeCommand::MediaStream { .. }
+                | WireRealtimeCommand::MediaSound { .. }
                 | WireRealtimeCommand::MediaClose { .. } => {}
             }
         }

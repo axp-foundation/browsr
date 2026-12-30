@@ -9,7 +9,34 @@ use crate::js::ecmar_rt::{
     install_host_data_object, js_num, type_error,
 };
 
-pub(crate) const BYTES_PER_SECOND_ESTIMATE: f64 = 65_536.0;
+/// Ranges in microseconds as seconds.
+pub(crate) fn seconds_of(ranges: &[(u64, u64)]) -> Vec<(f64, f64)> {
+    let seconds = |us: u64| us as f64 / 1e6;
+    ranges
+        .iter()
+        .map(|&(start, end)| (seconds(start), seconds(end)))
+        .collect()
+}
+
+/// Parts of the timeline that all of `tracks` have. A stream that `ended` plays its shorter
+/// tracks to the end of the longest.
+pub(crate) fn common_ranges(mut tracks: Vec<Vec<(u64, u64)>>, ended: bool) -> Vec<(u64, u64)> {
+    if ended {
+        let end = tracks.iter().flatten().map(|range| range.1).max();
+        for last in tracks.iter_mut().filter_map(|track| track.last_mut()) {
+            last.1 = end.unwrap_or(last.1);
+        }
+    }
+    tracks
+        .into_iter()
+        .reduce(|one, two| {
+            one.iter()
+                .flat_map(|a| two.iter().map(move |b| (a.0.max(b.0), a.1.min(b.1))))
+                .filter(|(start, end)| start < end)
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// Return `true` if `url` uses `http://` or `https://` (never `blob:` or `data:`).
 #[must_use]

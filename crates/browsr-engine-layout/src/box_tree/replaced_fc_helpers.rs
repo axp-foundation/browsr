@@ -5,7 +5,8 @@ use crate::css::{ComputedStyle, Display, Length, StyleMap, WhiteSpace, eval_calc
 use crate::layout::FieldFont;
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{BoxEdgesResolved, FontContext, flush_deferred_oof};
+use super::block_fc::{BoxEdgesResolved, FontContext};
+use super::block_fc_flow::flush_deferred_oof;
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
 use super::inline_boxes::font_ascent_descent_for_ref;
 use super::memo::LayoutMemo;
