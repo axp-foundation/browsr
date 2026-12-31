@@ -76,7 +76,6 @@ pub struct ShellApp {
     transform: ViewportTransform,
     pub(super) latest_web_frame: Option<(u32, u32, DamageRect, Vec<u8>)>,
     pub(super) pane_frames: HashMap<u64, crate::shell::pane_presentation::PaneFrameEntry>,
-    pub(super) next_pane_frame_gen: u64,
     pub(super) web_pane_valid: bool,
     web_pane_generation: u64,
     last_uploaded_generation: Option<u64>,
@@ -157,7 +156,6 @@ impl ShellApp {
             transform,
             latest_web_frame: None,
             pane_frames: HashMap::new(),
-            next_pane_frame_gen: 0,
             web_pane_valid: false,
             web_pane_generation: 0,
             last_uploaded_generation: None,
@@ -366,16 +364,13 @@ impl ShellApp {
             } else {
                 *tab_id
             };
-            self.next_pane_frame_gen = self.next_pane_frame_gen.wrapping_add(1);
-            self.pane_frames.insert(
+            crate::shell::pane_presentation::record_pane_frame_entry(
+                &mut self.pane_frames,
                 key,
-                crate::shell::pane_presentation::PaneFrameEntry {
-                    width: *width,
-                    height: *height,
-                    damage: *damage,
-                    rgba: rgba.clone(),
-                    generation: self.next_pane_frame_gen,
-                },
+                *width,
+                *height,
+                *damage,
+                rgba.clone(),
             );
         }
     }
@@ -530,7 +525,6 @@ impl ShellApp {
             self.system_dark,
             self.latest_web_frame.as_ref(),
             &mut self.pane_frames,
-            &mut self.next_pane_frame_gen,
             &mut self.web_pane_valid,
             self.sideband.as_ref(),
             &mut self.last_a11y_tree,

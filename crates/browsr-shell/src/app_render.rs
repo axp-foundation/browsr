@@ -187,7 +187,6 @@ pub(crate) fn render_window_frame(
     system_dark: bool,
     latest_web_frame: Option<&(u32, u32, DamageRect, Vec<u8>)>,
     pane_frames: &mut HashMap<u64, PaneFrameEntry>,
-    next_pane_frame_gen: &mut u64,
     web_pane_valid: &mut bool,
     sideband: Option<&crate::sideband_bridge::SidebandBridgeHandle>,
     last_a11y_tree: &mut Option<(u64, accesskit::TreeUpdate)>,
@@ -213,16 +212,13 @@ pub(crate) fn render_window_frame(
             mf.tab_id
         };
         if !mf.as_rgba_slice().is_empty() {
-            *next_pane_frame_gen = next_pane_frame_gen.wrapping_add(1);
-            pane_frames.insert(
+            crate::shell::pane_presentation::record_pane_frame_entry(
+                pane_frames,
                 key,
-                PaneFrameEntry {
-                    width: mf.width,
-                    height: mf.height,
-                    damage: mf.damage,
-                    rgba: mf.as_rgba_slice().to_vec(),
-                    generation: *next_pane_frame_gen,
-                },
+                mf.width,
+                mf.height,
+                mf.damage,
+                mf.as_rgba_slice().to_vec(),
             );
         }
         let any_web = should_draw_web_pane(state, true);
@@ -234,8 +230,6 @@ pub(crate) fn render_window_frame(
             ctx.dirty.insert(DirtyFlags::CONTENT);
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = next_pane_frame_gen;
 
     let draw_web = should_draw_web_pane(state, *web_pane_valid || !pane_frames.is_empty());
     let web_upload: Option<(u32, u32, DamageRect, &[u8])> = if draw_web {

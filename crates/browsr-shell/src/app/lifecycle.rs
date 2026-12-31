@@ -221,7 +221,6 @@ impl ShellApp {
             self.system_dark,
             self.latest_web_frame.as_ref(),
             &mut self.pane_frames,
-            &mut self.next_pane_frame_gen,
             &mut self.web_pane_valid,
             self.sideband.as_ref(),
             &mut self.last_a11y_tree,

@@ -101,6 +101,35 @@ pub fn dispatch_pane_hover_at(
     route_pane_hover(input, next_tab, at, out);
 }
 
+/// Record a new frame for `tab_id` with a strictly per-tab monotonic upload generation.
+///
+/// Per-tab counters ensure alternating frames from companion split panes never create
+/// artificial generation gaps that would defeat partial damage uploads.
+pub(crate) fn record_pane_frame_entry(
+    pane_frames: &mut HashMap<u64, PaneFrameEntry>,
+    tab_id: u64,
+    width: u32,
+    height: u32,
+    damage: DamageRect,
+    rgba: Vec<u8>,
+) -> u64 {
+    let generation = pane_frames
+        .get(&tab_id)
+        .map_or(0, |e| e.generation)
+        .saturating_add(1);
+    pane_frames.insert(
+        tab_id,
+        PaneFrameEntry {
+            width,
+            height,
+            damage,
+            rgba,
+            generation,
+        },
+    );
+    generation
+}
+
 /// Cached RGBA frame for one tab paired with a monotonic upload generation.
 #[derive(Debug, Clone)]
 pub struct PaneFrameEntry {
@@ -728,6 +757,52 @@ mod tests {
         assert_eq!(
             pane_signed_page_point(&layout, 2, Some((1200, 600)), (800.0, 650.0)),
             (-40, 650)
+        );
+    }
+
+    #[test]
+    fn alternating_tab_frames_preserve_per_tab_contiguous_damage_continuity() {
+        let mut frames = HashMap::new();
+        let partial = DamageRect {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        let full = DamageRect {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 100,
+        };
+        assert_eq!(
+            record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]),
+            1
+        );
+        assert_eq!(
+            record_pane_frame_entry(&mut frames, 2, 200, 100, partial, vec![0; 4]),
+            1
+        );
+        let a2 = record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]);
+        let b2 = record_pane_frame_entry(&mut frames, 2, 200, 100, partial, vec![0; 4]);
+        assert_eq!((a2, b2), (2, 2));
+        assert_eq!(
+            crate::gpu::resolve_pane_upload_rect(partial, 200, 100, false, 1, a2),
+            Some(partial)
+        );
+        assert_eq!(
+            crate::gpu::resolve_pane_upload_rect(partial, 200, 100, false, 1, b2),
+            Some(partial)
+        );
+        assert_eq!(
+            record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]),
+            3
+        );
+        let a4 = record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]);
+        assert_eq!(a4, 4);
+        assert_eq!(
+            crate::gpu::resolve_pane_upload_rect(partial, 200, 100, false, 2, a4),
+            Some(full)
         );
     }
 }

@@ -29,6 +29,8 @@ use self::sdf::{
 
 #[path = "gpu_pane_slots.rs"]
 mod pane_slots;
+#[cfg(test)]
+pub(crate) use self::pane_slots::resolve_pane_upload_rect;
 use self::pane_slots::{
     PaneTextureSlot, build_surface_config, build_window_uniforms, create_pane_texture, prune_slots,
     upload_pane_slot,
