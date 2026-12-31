@@ -127,3 +127,82 @@ fn composite_frame_renders_chrome_pane_and_overlay() {
         &[0x22, 0x22, 0x22, 0x22]
     );
 }
+
+#[test]
+#[ignore]
+fn profile_compositor_split_pane_frames() {
+    use browsr_compositor::composite_frame_scene;
+    use browsr_ui::{SplitAxis, SplitNode, compute_frame_scene};
+
+    let layout_input = LayoutInput {
+        window_id: 1,
+        tabs: vec![
+            TabLayoutItem {
+                tab_id: 1,
+                title: "Left Pane".to_owned(),
+                url: "https://left.example/".to_owned(),
+                active: true,
+                agent_active: false,
+            },
+            TabLayoutItem {
+                tab_id: 2,
+                title: "Right Pane".to_owned(),
+                url: "https://right.example/".to_owned(),
+                active: false,
+                agent_active: false,
+            },
+        ],
+        split_tree: Some(SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_milli: 500,
+            first: Box::new(SplitNode::Leaf { tab_id: 1 }),
+            second: Box::new(SplitNode::Leaf { tab_id: 2 }),
+        }),
+        ..LayoutInput::default()
+    };
+
+    let scene = compute_frame_scene(&layout_input, 1280, 800, 1.0, 1);
+    assert_eq!(scene.layout.panes.len(), 2);
+    let (_, left_rect) = scene.layout.panes[0];
+    let (_, right_rect) = scene.layout.panes[1];
+
+    let panes = [
+        WebPaneSurface {
+            tab_id: 1,
+            width: left_rect.width,
+            height: left_rect.height,
+            rgba: [0xFF, 0x00, 0x00, 0xFF].repeat((left_rect.width * left_rect.height) as usize),
+        },
+        WebPaneSurface {
+            tab_id: 2,
+            width: right_rect.width,
+            height: right_rect.height,
+            rgba: [0x00, 0x00, 0xFF, 0xFF].repeat((right_rect.width * right_rect.height) as usize),
+        },
+    ];
+    let overlays = [OverlayLayer {
+        kind: OverlayKind::Modal,
+        rect: PixelRect {
+            x: 480,
+            y: 300,
+            width: 320,
+            height: 200,
+        },
+        label: "Confirm".to_owned(),
+        fill_rgba: None,
+    }];
+
+    let mut last_rgba = Vec::new();
+    for i in 0..100u64 {
+        let frame = composite_frame_scene(&scene, &panes, &overlays, i)
+            .expect("composite_frame_scene should succeed");
+        last_rgba = frame.rgba;
+    }
+    assert_eq!(last_rgba.len(), 1280 * 800 * 4);
+    let mut checksum: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &last_rgba {
+        checksum ^= u64::from(b);
+        checksum = checksum.wrapping_mul(0x0100_0000_01b3);
+    }
+    eprintln!("COMPOSITOR_CHECKSUM={checksum:016x}");
+}

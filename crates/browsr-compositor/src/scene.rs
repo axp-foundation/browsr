@@ -259,15 +259,28 @@ fn fill_rect(buf: &mut [u8], frame_w: u32, frame_h: u32, rect: PixelRect, color:
     if x0 >= x1 || y0 >= y1 {
         return;
     }
+    let row_bytes = (x1 - x0) as usize * 4;
+    let x_off = (x0 as usize) * 4;
     let stride = (frame_w as usize).saturating_mul(4);
-    for y in y0..y1 {
-        let row_start = (y as usize) * stride;
-        for x in x0..x1 {
-            let off = row_start + (x as usize) * 4;
-            if let Some(px) = buf.get_mut(off..off + 4) {
-                px.copy_from_slice(&color);
-            }
-        }
+    let first_start = (y0 as usize).saturating_mul(stride).saturating_add(x_off);
+    let first_end = first_start.saturating_add(row_bytes);
+    let last_end = ((y1 - 1) as usize)
+        .saturating_mul(stride)
+        .saturating_add(x_off)
+        .saturating_add(row_bytes);
+    if last_end > buf.len() {
+        return;
+    }
+    let Some(first_row) = buf.get_mut(first_start..first_end) else {
+        return;
+    };
+    for px in first_row.as_chunks_mut::<4>().0 {
+        px.copy_from_slice(&color);
+    }
+    for y in (y0 + 1)..y1 {
+        let dst_start = (y as usize) * stride + x_off;
+        let (head, tail) = buf.split_at_mut(dst_start);
+        tail[..row_bytes].copy_from_slice(&head[first_start..first_end]);
     }
 }
 
@@ -287,40 +300,48 @@ fn stroke_rect(buf: &mut [u8], frame_w: u32, frame_h: u32, rect: PixelRect, colo
         },
         color,
     );
-    fill_rect(
-        buf,
-        frame_w,
-        frame_h,
-        PixelRect {
-            x: rect.x,
-            y: rect.y.saturating_add(rect.height.saturating_sub(1)),
-            width: rect.width,
-            height: 1,
-        },
-        color,
-    );
-    fill_rect(
-        buf,
-        frame_w,
-        frame_h,
-        PixelRect {
-            x: rect.x,
-            y: rect.y,
-            width: 1,
-            height: rect.height,
-        },
-        color,
-    );
-    fill_rect(
-        buf,
-        frame_w,
-        frame_h,
-        PixelRect {
-            x: rect.x.saturating_add(rect.width.saturating_sub(1)),
-            y: rect.y,
-            width: 1,
-            height: rect.height,
-        },
-        color,
-    );
+    if rect.height > 1 {
+        fill_rect(
+            buf,
+            frame_w,
+            frame_h,
+            PixelRect {
+                x: rect.x,
+                y: rect.y.saturating_add(rect.height - 1),
+                width: rect.width,
+                height: 1,
+            },
+            color,
+        );
+    }
+    if rect.height > 2 {
+        let inner_y = rect.y.saturating_add(1);
+        let inner_h = rect.height - 2;
+        fill_rect(
+            buf,
+            frame_w,
+            frame_h,
+            PixelRect {
+                x: rect.x,
+                y: inner_y,
+                width: 1,
+                height: inner_h,
+            },
+            color,
+        );
+        if rect.width > 1 {
+            fill_rect(
+                buf,
+                frame_w,
+                frame_h,
+                PixelRect {
+                    x: rect.x.saturating_add(rect.width - 1),
+                    y: inner_y,
+                    width: 1,
+                    height: inner_h,
+                },
+                color,
+            );
+        }
+    }
 }
