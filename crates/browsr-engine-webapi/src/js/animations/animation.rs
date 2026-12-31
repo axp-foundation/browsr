@@ -189,7 +189,11 @@ pub(super) fn view(vm: &Vm, animation: Handle) -> Option<View> {
     Some(View {
         state,
         current: (!css.cancelled).then_some(time.current_ms),
-        start: runs.then(|| now - time.current_ms / time.rate),
+        start: if runs {
+            Some(now - time.current_ms / time.rate)
+        } else {
+            None
+        },
         rate: time.rate,
         pending: time.pending && !css.cancelled,
     })

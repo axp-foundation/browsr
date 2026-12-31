@@ -191,7 +191,7 @@ pub(super) fn compute_field_geometry<'a, 'f>(
         text_rect.x0 + align.resolve_offset_x(text_rect.width(), width, is_rtl)
     };
     let is_wrapped = is_multiline && wraps_lines(field);
-    let max_width = is_wrapped.then(|| text_rect.width().max(1.0));
+    let max_width = is_wrapped.then_some(text_rect.width().max(1.0));
     let ranges = if is_multiline {
         font.lines(&text, max_width)
     } else {
