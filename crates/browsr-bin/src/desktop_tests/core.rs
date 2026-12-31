@@ -4,7 +4,9 @@ use crate::desktop::*;
 use browsr_engine_core::CoreRenderer;
 use browsr_host::{ActorContext, BrowserServerOptions, ExecOptions, SocketPairAdapter};
 use browsr_ipc::FramedTransport;
-use browsr_present::{TcpSidebandClient, ViewerInputEvent};
+use browsr_present::TcpSidebandClient;
+#[cfg(target_os = "linux")]
+use browsr_present::ViewerInputEvent;
 use browsr_proto::ShellControlRequest;
 use browsr_shell::send_control_request_endpoint;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
