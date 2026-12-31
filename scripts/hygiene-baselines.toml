@@ -10,14 +10,6 @@ clippy_allow_non_test_total = 588
 # Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).
 # Each value is the maximum allowed total line count.
 [total_file_lines_legacy]
-"crates/browsr-bin/src/desktop_control.rs" = 1560
-"crates/browsr-engine-style/src/anim_eval.rs" = 2046
-"crates/browsr-engine-style/src/cascade_decl.rs" = 1741
-"crates/browsr-engine-core/src/engine/renderer.rs" = 2861
-"crates/browsr-engine-core/src/engine/subresource_ingest.rs" = 2871
-"crates/browsr-host/src/socket_adapter/adapter.rs" = 1781
-"crates/browsr-host/src/socket_adapter/net_bridge.rs" = 2589
-"crates/browsr-net/src/cookies/jar.rs" = 1643
 
 # Permanently allowed non-durable / CLI export / OS lockfile writes in shell/ui/bin.
 [persistence_allowed]
@@ -36,19 +28,17 @@ clippy_allow_non_test_total = 588
 # Legacy durable persistence writers in shell/bin scheduled for removal (shrink-only counts).
 [persistence_legacy]
 
+# Permanently allowed non-shadow-mutation settings assignments in shell/bin.
+[mutation_allowed]
+"crates/browsr-bin/src/shell_chrome_renderer.rs" = "stateless headless chrome render frame input"
+"crates/browsr-shell/src/model_sync.rs" = "authoritative host snapshot projection into shell read-only cache"
+"crates/browsr-shell/src/screenshots/scenes.rs" = "offline deterministic screenshot scene fixture"
+"crates/browsr-shell/src/screenshots/scenes_devtools.rs" = "offline deterministic screenshot scene fixture"
+"crates/browsr-shell/src/screenshots/scenes_extended.rs" = "offline deterministic screenshot scene fixture"
+"crates/browsr-shell/src/screenshots/scenes_surfaces.rs" = "offline deterministic screenshot scene fixture"
+
 # Legacy zoom/settings mutation sites in shell/ui/bin scheduled for removal (shrink-only counts).
 [mutation_legacy]
-"crates/browsr-bin/src/shell_chrome_renderer.rs" = 2
-"crates/browsr-shell/src/app_input/shortcuts.rs" = 1
-"crates/browsr-shell/src/internal_pages/actions_control.rs" = 11
-"crates/browsr-shell/src/internal_pages/onboarding.rs" = 2
-"crates/browsr-shell/src/internal_pages/settings_specs.rs" = 22
-"crates/browsr-shell/src/model_sync.rs" = 4
-"crates/browsr-shell/src/screenshots/scenes.rs" = 6
-"crates/browsr-shell/src/screenshots/scenes_devtools.rs" = 3
-"crates/browsr-shell/src/screenshots/scenes_extended.rs" = 5
-"crates/browsr-shell/src/screenshots/scenes_surfaces.rs" = 3
-"crates/browsr-shell/src/shell/layout.rs" = 1
 
 # Legacy signed zoom_milli field declarations (must shrink to empty).
 [signed_zoom_legacy]
