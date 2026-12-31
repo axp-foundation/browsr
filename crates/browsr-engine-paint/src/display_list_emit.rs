@@ -22,7 +22,7 @@ const REDACT_COLOR: RColor = RColor::rgba(0x18, 0x18, 0x18, 0xFF);
 /// and never allocates a framebuffer or increments [`crate::raster_alloc_count`].
 #[must_use]
 pub fn build_rastr_display_list(layout: &LayoutTree, styles: &StyleMap) -> DisplayList {
-    let mut list = DisplayList::new();
+    let mut list = DisplayList::with_capacity(layout.boxes().len().saturating_mul(6));
     for b in layout.boxes() {
         if should_skip_paint_box(b) {
             continue;
@@ -30,6 +30,27 @@ pub fn build_rastr_display_list(layout: &LayoutTree, styles: &StyleMap) -> Displ
         emit_box_to_display_list(b, styles, &mut list);
     }
     list
+}
+
+/// Populate a reusable [`rastr::DisplayList`] buffer from `layout` and `styles`.
+///
+/// Clears `list` and reserves space for `layout.boxes().len() * 6` ops when needed.
+pub fn build_rastr_display_list_into(
+    layout: &LayoutTree,
+    styles: &StyleMap,
+    list: &mut DisplayList,
+) {
+    list.clear();
+    let target_cap = layout.boxes().len().saturating_mul(6);
+    if list.ops.capacity() < target_cap {
+        list.ops.reserve(target_cap - list.ops.capacity());
+    }
+    for b in layout.boxes() {
+        if should_skip_paint_box(b) {
+            continue;
+        }
+        emit_box_to_display_list(b, styles, list);
+    }
 }
 
 /// Render `list` into a packed RGBA8 buffer of `(width, height)` pixels via `rastr`.
@@ -188,9 +209,19 @@ fn resolve_border_stroke(b: &LayoutBox) -> (f32, Color) {
 }
 
 fn linear_gradient_paint(grad: &LinearGradient, rect: RRect) -> Paint {
-    let rad = f64::from(grad.angle_deg).to_radians();
-    let dx = rad.sin();
-    let dy = -rad.cos();
+    let norm = f64::from(grad.angle_deg).rem_euclid(360.0);
+    let (dx, dy) = if norm == 0.0 {
+        (0.0, -1.0)
+    } else if norm == 90.0 {
+        (1.0, 0.0)
+    } else if norm == 180.0 {
+        (0.0, 1.0)
+    } else if norm == 270.0 {
+        (-1.0, 0.0)
+    } else {
+        let (sin, cos) = norm.to_radians().sin_cos();
+        (sin, -cos)
+    };
     let cx = rect.x + rect.width * 0.5;
     let cy = rect.y + rect.height * 0.5;
     let half_len = (rect.width * dx.abs() + rect.height * dy.abs()) * 0.5;
@@ -410,5 +441,81 @@ mod tests {
         assert_eq!(crate::raster_alloc_count(), before + 1);
         assert_eq!(rgba.len(), 120 * 80 * 4);
         assert!(rgba.iter().any(|&v| v > 0));
+    }
+
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    }
+
+    #[test]
+    #[ignore = "profiling workload run via perf"]
+    fn profile_engine_paint_display_list_200_boxes() {
+        let dom = parse_html_chunked(
+            r#"<!doctype html><body style="margin:0"><div id="card">ok</div></body>"#,
+        );
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 640.0,
+            height: 480.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let template = compute_layout(&dom, &styles, vp).boxes()[0].clone();
+        let mut base_fx = sample_card_effects();
+        base_fx.transform = Transform2D {
+            translate_x: 1.0,
+            translate_y: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            ..Transform2D::default()
+        };
+        let mut boxes = Vec::with_capacity(200);
+        let mut map = styles;
+        for i in 0..200u32 {
+            let col = (i % 12) as f32;
+            let row = (i / 12) as f32;
+            let bounds = Rect {
+                x: col * 52.0 + 4.0,
+                y: row * 27.0 + 4.0,
+                width: 46.0,
+                height: 22.0,
+            };
+            let mut b = template.clone();
+            b.slot_index = i + 1;
+            b.bounds = bounds;
+            b.visible = true;
+            b.background = Some(Color {
+                r: 220,
+                g: 225,
+                b: 235,
+                a: 255,
+            });
+            b.opacity = 1.0;
+            b.clip_rect = Some(bounds);
+            b.effects = Some(Box::new(base_fx.clone()));
+            boxes.push(b);
+            map.insert(i + 1, ComputedStyle::default());
+        }
+        let layout = LayoutTree::new(vp, boxes, 205);
+
+        let mut total_ops = 0usize;
+        let mut last_list = DisplayList::new();
+        for _ in 0..500 {
+            let list = build_rastr_display_list(&layout, &map);
+            total_ops = total_ops.wrapping_add(std::hint::black_box(list.len()));
+            last_list = list;
+        }
+        let mut last_rgba = Vec::new();
+        for _ in 0..5 {
+            last_rgba = render_display_list_rgba(&last_list, 640, 480).expect("render 200 boxes");
+        }
+        assert_eq!(last_rgba.len(), 640 * 480 * 4);
+        let checksum = fnv1a_64(&last_rgba);
+        eprintln!("PAINT_CHECKSUM={checksum:016x} total_ops={total_ops}");
     }
 }

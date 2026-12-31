@@ -17,7 +17,9 @@ pub mod images;
 pub mod raster;
 pub mod svg;
 
-pub use display_list_emit::{build_rastr_display_list, render_display_list_rgba};
+pub use display_list_emit::{
+    build_rastr_display_list, build_rastr_display_list_into, render_display_list_rgba,
+};
 pub use display_plan::{
     DisplayPlan, PlannedLayer, PlannedPaintOp, build_display_plan, raster_alloc_count,
 };
