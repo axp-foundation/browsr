@@ -591,7 +591,7 @@ async fn split_dry_run_rejects_single_tab_window() -> TestResult {
 struct RecordingViewportAdapter {
     inner: InProcessTestAdapter,
     calls: std::sync::Mutex<Vec<(u64, u32, u32)>>,
-    page_size_calls: std::sync::Mutex<Vec<(u32, u32)>>,
+    event_log: std::sync::Mutex<Vec<String>>,
     fail_next: std::sync::atomic::AtomicBool,
     fail_on_call: std::sync::atomic::AtomicUsize,
     fail_on_calls: std::sync::Mutex<std::collections::BTreeSet<usize>>,
@@ -603,7 +603,7 @@ impl RecordingViewportAdapter {
         Self {
             inner: InProcessTestAdapter::new(),
             calls: std::sync::Mutex::new(Vec::new()),
-            page_size_calls: std::sync::Mutex::new(Vec::new()),
+            event_log: std::sync::Mutex::new(Vec::new()),
             fail_next: std::sync::atomic::AtomicBool::new(false),
             fail_on_call: std::sync::atomic::AtomicUsize::new(0),
             fail_on_calls: std::sync::Mutex::new(std::collections::BTreeSet::new()),
@@ -620,8 +620,8 @@ impl RecordingViewportAdapter {
             .unwrap_or_default()
     }
 
-    fn take_page_size_calls(&self) -> Vec<(u32, u32)> {
-        self.page_size_calls
+    fn take_event_log(&self) -> Vec<String> {
+        self.event_log
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
             .unwrap_or_default()
@@ -707,8 +707,8 @@ impl browsr_host::EngineAdapter for RecordingViewportAdapter {
         self.inner.push_control_generation(g).await
     }
     async fn set_page_size(&self, w: u32, h: u32) -> Result<(), browsr_host::HostError> {
-        if let Ok(mut g) = self.page_size_calls.lock() {
-            g.push((w, h));
+        if let Ok(mut g) = self.event_log.lock() {
+            g.push(format!("page_size:{w}x{h}"));
         }
         self.inner.set_page_size(w, h).await
     }
@@ -718,6 +718,9 @@ impl browsr_host::EngineAdapter for RecordingViewportAdapter {
         width: u32,
         height: u32,
     ) -> Result<(), browsr_host::HostError> {
+        if let Ok(mut g) = self.event_log.lock() {
+            g.push(format!("viewport:{frame_id}:{width}x{height}"));
+        }
         let nth = self
             .call_count
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -1090,22 +1093,112 @@ async fn resize_page_area_rolls_back_on_split_leaf_failure() -> TestResult {
         .map(|c| c.1)
         .ok_or("missing f1 open call")?;
     assert!(open_calls.iter().any(|c| c.0 == f2));
-    let _ = state.adapter().take_page_size_calls();
+    let _ = state.adapter().take_event_log();
 
     // Fail on the second split leaf viewport resize during resize_page_area(1000, 700).
     state.adapter().fail_on_nth_call(2);
     let err = state.commands().resize_page_area(1000, 700).await;
     assert!(err.is_err());
     assert_eq!(state.commands().page_area()?, (1200, 800));
+    let log = state.adapter().take_event_log();
+    let f2_open_w = open_calls
+        .iter()
+        .find(|c| c.0 == f2)
+        .map(|c| c.1)
+        .ok_or("missing f2 open call")?;
     assert_eq!(
-        state.adapter().take_page_size_calls(),
-        vec![(1000, 700), (1200, 800)]
+        log,
+        vec![
+            "page_size:1000x700".to_owned(),
+            format!("viewport:{f1}:500x700"),
+            format!("viewport:{f2}:500x700"),
+            "page_size:1200x800".to_owned(),
+            format!("viewport:{f1}:{f1_open_w}x800"),
+            format!("viewport:{f2}:{f2_open_w}x800"),
+        ],
+        "set_page_size(1200, 800) must run before restoring BOTH split leaves"
     );
-    let vp_calls = state.adapter().take_calls();
-    assert_eq!(vp_calls.len(), 2, "expected apply(f1) then rollback(f1)");
-    assert_eq!(vp_calls[0].0, f1);
-    assert_eq!(vp_calls[1], (f1, f1_open_w, 800));
     assert!(!state.window_needs_viewport_reconcile(1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dirty_reconcile_window_auto_reconciles_before_next_layout_op_and_reports_retry_exhaustion()
+-> TestResult {
+    let (disp, dir) = make_recording_dispatcher("dirty-reconcile-auto")?;
+    let state = Arc::clone(disp.state());
+    let human = browsr_host::ActorContext::Human;
+    let opts = browsr_host::ExecOptions::default();
+    let t1 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://one.example/", &opts)
+        .await?
+        .tab_id;
+    let t2 = state
+        .commands()
+        .create_tab(&human, 1, None, "https://two.example/", &opts)
+        .await?
+        .tab_id;
+    let _f1 = state.get_tab(t1).await?.root_frame_id;
+    let _f2 = state.get_tab(t2).await?.root_frame_id;
+
+    disp.execute(
+        BrowserCommand::ToggleSplitPane { window_id: 1 },
+        CommandContext::human(),
+    )
+    .await?;
+    let _ = state.adapter().take_calls();
+
+    // Trigger rollback failure so window 1 is marked dirty for reconciliation.
+    state.adapter().fail_on_nth_calls(&[2, 3]);
+    let _ = disp
+        .execute(
+            BrowserCommand::SetSplitRatio {
+                window_id: 1,
+                ratio_milli: 700,
+            },
+            CommandContext::human(),
+        )
+        .await
+        .expect_err("expected forward + rollback failure");
+    assert!(state.window_needs_viewport_reconcile(1));
+
+    // Both reconciliation retry attempts fail -> error reports exhaustion and flag stays set.
+    state.adapter().fail_on_nth_calls(&[1, 2]);
+    let err = disp
+        .execute(
+            BrowserCommand::SetSplitRatio {
+                window_id: 1,
+                ratio_milli: 700,
+            },
+            CommandContext::human(),
+        )
+        .await
+        .expect_err("expected reconciliation exhaustion");
+    assert!(
+        err.to_string().contains("reconciliation failed"),
+        "unexpected error: {err}"
+    );
+    assert!(state.window_needs_viewport_reconcile(1));
+
+    // First retry fails, second succeeds -> auto-reconciles, clears flag, completes SetSplitRatio(700).
+    state.adapter().fail_on_nth_calls(&[1]);
+    disp.execute(
+        BrowserCommand::SetSplitRatio {
+            window_id: 1,
+            ratio_milli: 700,
+        },
+        CommandContext::human(),
+    )
+    .await?;
+    assert!(!state.window_needs_viewport_reconcile(1));
+    let ratio = match state.ui_split_tree_for_window(1) {
+        Some(browsr_ui::SplitNode::Split { ratio_milli, .. }) => ratio_milli,
+        _ => return Err("expected active split tree after auto-reconcile".into()),
+    };
+    assert_eq!(ratio, 700);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

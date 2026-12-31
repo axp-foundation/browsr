@@ -16,6 +16,8 @@ pub(super) struct CountingAdapter {
     tick_handler_delay_ms: Arc<std::sync::atomic::AtomicU64>,
     delayed_ticks: Arc<std::sync::atomic::AtomicUsize>,
     nav_commit_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    viewport_call_count: Arc<std::sync::atomic::AtomicUsize>,
+    fail_on_viewport_call: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl browsr_host::EngineAdapter for CountingAdapter {
@@ -133,6 +135,21 @@ impl browsr_host::EngineAdapter for CountingAdapter {
         width: u32,
         height: u32,
     ) -> Result<(), browsr_host::HostError> {
+        let n = self
+            .viewport_call_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let fail_at = self
+            .fail_on_viewport_call
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if fail_at != 0 && n == fail_at {
+            self.fail_on_viewport_call
+                .store(0, std::sync::atomic::Ordering::SeqCst);
+            return Err(browsr_host::HostError::RendererError {
+                code: 97,
+                message: format!("injected set_frame_viewport failure on call {n}"),
+            });
+        }
         self.inner.set_frame_viewport(frame_id, width, height).await
     }
     async fn set_page_zoom(
@@ -323,8 +340,22 @@ pub(super) struct LiveDesktopHarness {
     pub(super) tick_handler_delay_ms: Arc<std::sync::atomic::AtomicU64>,
     pub(super) delayed_ticks: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) nav_commit_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) viewport_call_count: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) fail_on_viewport_call: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) shutdown_tx: tokio::sync::watch::Sender<bool>,
     pub(super) loop_task: tokio::task::JoinHandle<Result<(), String>>,
+}
+
+impl LiveDesktopHarness {
+    pub(super) fn arm_fail_nth_viewport_call(&self, offset_from_now: usize) {
+        let current = self
+            .viewport_call_count
+            .load(std::sync::atomic::Ordering::SeqCst);
+        self.fail_on_viewport_call.store(
+            current + offset_from_now,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
 }
 
 fn spawn_harness_stream_loop(
@@ -380,6 +411,8 @@ pub(super) async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHa
     let tick_handler_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let delayed_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let nav_commit_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let viewport_call_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fail_on_viewport_call = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let adapter = Arc::new(CountingAdapter {
         inner,
         tick_count: Arc::clone(&tick_count),
@@ -389,6 +422,8 @@ pub(super) async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHa
         tick_handler_delay_ms: Arc::clone(&tick_handler_delay_ms),
         delayed_ticks: Arc::clone(&delayed_ticks),
         nav_commit_delay_ms: Arc::clone(&nav_commit_delay_ms),
+        viewport_call_count: Arc::clone(&viewport_call_count),
+        fail_on_viewport_call: Arc::clone(&fail_on_viewport_call),
     });
     let state = Arc::new(
         BrowserServerState::with_options(adapter, BrowserServerOptions::default()).expect("state"),
@@ -449,6 +484,8 @@ pub(super) async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHa
         tick_handler_delay_ms,
         delayed_ticks,
         nav_commit_delay_ms,
+        viewport_call_count,
+        fail_on_viewport_call,
         shutdown_tx,
         loop_task,
     }

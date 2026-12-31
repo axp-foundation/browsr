@@ -589,3 +589,93 @@ async fn read_pane_metrics<A: browsr_host::EngineAdapter + 'static>(
     }
     (w, r, s)
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_resize_page_area_rollback_restores_both_split_pane_inner_widths_in_engine() {
+    let html = r#"<!doctype html><html style="height:100%"><body><pre id="m">init</pre><script>let r=0;function u(){document.getElementById('m').textContent='w='+innerWidth+';r='+r+';s='+Math.round(scrollY);}addEventListener('resize',()=>{r++;u();});u();</script></body></html>"#;
+    let routes = Arc::new(vec![
+        ("/rb-a", 0, html.to_owned()),
+        ("/rb-b", 0, html.to_owned()),
+    ]);
+    let (base, srv) = serve_delayed_routes(routes).await;
+    let mut h = spawn_live_desktop_harness(&format!("{base}/rb-a")).await;
+    let _ = h.client.recv_frame().await.expect("initial tab A frame");
+
+    let tab_a = h._state.active_tab_id(DESKTOP_WINDOW_ID).expect("tab A");
+    let tab_b = h
+        ._state
+        .commands()
+        .create_tab(
+            &ActorContext::Human,
+            DESKTOP_WINDOW_ID,
+            None,
+            &format!("{base}/rb-b"),
+            &ExecOptions::default(),
+        )
+        .await
+        .expect("create tab B")
+        .tab_id;
+    let _ = h._state.set_active_tab_for_window(DESKTOP_WINDOW_ID, tab_a);
+
+    h._state
+        .commands()
+        .resize_page_area(1200, 800)
+        .await
+        .expect("resize 1200x800");
+    h._state
+        .apply_window_split_tree(
+            DESKTOP_WINDOW_ID,
+            Some(SplitNode::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_milli: 500,
+                first: Box::new(SplitNode::Leaf { tab_id: tab_a }),
+                second: Box::new(SplitNode::Leaf { tab_id: tab_b }),
+            }),
+        )
+        .await
+        .expect("apply 50/50 split");
+
+    let (wa0, _, _) =
+        wait_for_pane_metrics(&h._state, tab_a, |w, _, _| w == 600, "initial pane A w=600").await;
+    let (wb0, _, _) =
+        wait_for_pane_metrics(&h._state, tab_b, |w, _, _| w == 600, "initial pane B w=600").await;
+    assert_eq!((wa0, wb0), (600, 600));
+
+    // Fail the 2nd set_frame_viewport call during resize_page_area(1000, 700):
+    // set_page_size(1000, 700) succeeds, pane A (500, 700) succeeds, pane B fails.
+    h.arm_fail_nth_viewport_call(2);
+    let err = h
+        ._state
+        .commands()
+        .resize_page_area(1000, 700)
+        .await
+        .expect_err("resize_page_area must fail when pane B fails");
+    assert!(
+        err.to_string().contains("set_frame_viewport"),
+        "expected injected viewport error, got {err}"
+    );
+    assert_eq!(
+        h._state.commands().page_area().expect("page_area"),
+        (1200, 800)
+    );
+
+    // Real CoreRenderer JS innerWidth must remain 600 for BOTH panes (global set_page_size(1200, 800)
+    // ran BEFORE restoring both split leaves to 600).
+    let (wa1, _, _) = wait_for_pane_metrics(
+        &h._state,
+        tab_a,
+        |w, _, _| w == 600,
+        "rollback pane A innerWidth=600",
+    )
+    .await;
+    let (wb1, _, _) = wait_for_pane_metrics(
+        &h._state,
+        tab_b,
+        |w, _, _| w == 600,
+        "rollback pane B innerWidth=600",
+    )
+    .await;
+    assert_eq!((wa1, wb1), (600, 600));
+
+    srv.abort();
+}

@@ -11,6 +11,9 @@ use crate::error::HostError;
 use crate::server::state::BrowserServerState;
 use crate::server::tab_snapshot::TabSnapshot;
 
+/// Maximum number of inline viewport reconciliation retries before surfacing an error.
+const MAX_RECONCILE_ATTEMPTS: usize = 2;
+
 /// Maximum number of list entries included in a pushed `StateSnapshot` payload.
 const MAX_SNAPSHOT_ITEMS: usize = 200;
 
@@ -333,6 +336,34 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             .collect()
     }
 
+    /// Return all window identifiers currently marked for viewport reconciliation.
+    #[must_use]
+    pub fn dirty_reconcile_window_ids(&self) -> Vec<u64> {
+        self.with_ui_state(|ui| ui.viewport_reconcile_windows.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Reconcile `window_id` with bounded retries if it is marked dirty from a prior
+    /// rollback failure.
+    pub async fn reconcile_window_viewports_if_needed(
+        &self,
+        window_id: u64,
+    ) -> Result<(), HostError> {
+        if !self.window_needs_viewport_reconcile(window_id) {
+            return Ok(());
+        }
+        let mut last_err = String::new();
+        for _ in 0..MAX_RECONCILE_ATTEMPTS {
+            match self.reconcile_window_viewports(window_id).await {
+                Ok(()) => return Ok(()),
+                Err(err) => last_err = err.to_string(),
+            }
+        }
+        Err(HostError::Ipc(format!(
+            "viewport reconciliation failed for window {window_id} after {MAX_RECONCILE_ATTEMPTS} attempts: {last_err}"
+        )))
+    }
+
     /// Atomically apply `next_tree` for `window_id`, resizing only live tabs whose logical
     /// viewport actually changed and rolling back previously resized panes on any error.
     pub async fn apply_window_split_tree(
@@ -340,6 +371,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         window_id: u64,
         next_tree: Option<browsr_ui::SplitNode>,
     ) -> Result<(), HostError> {
+        self.reconcile_window_viewports_if_needed(window_id).await?;
         let (page_w, page_h) = self.with_ui_state(|ui| ui.page_size())?;
         let mut applied: Vec<(u64, u64, (u32, u32))> = Vec::new();
         if page_w > 0 && page_h > 0 {
