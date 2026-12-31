@@ -9,6 +9,8 @@ pub mod color_value;
 pub mod color_value_calc;
 mod color_value_deferred;
 pub mod color_value_parse;
+pub mod length;
+pub mod transform;
 
 pub use calc_expr::{CalcId, CalcOp, eval_calc, format_calc, get_calc, intern_calc};
 pub use color::{
@@ -32,3 +34,9 @@ pub use color_value::{
 pub use color_value_calc::eval_color_calc;
 pub use color_value_deferred::{format_deferred_hsl, has_deferred_color_calc};
 pub use color_value_parse::{has_top_level_comma, parse_computed_color_depth};
+pub use length::{
+    CssLength, LengthContext, LengthUnit, format_css_length, parse_css_length, resolve_px,
+};
+pub use transform::{
+    CssTransformOp, compose_affine_2d, format_transform_list, parse_transform_list,
+};
