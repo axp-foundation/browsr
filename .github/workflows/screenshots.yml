@@ -111,6 +111,9 @@ jobs:
       - name: Run UI, shell, and compositor tests
         run: cargo nextest run -p browsr-ui -p browsr-shell -p browsr-compositor --all-targets
 
+      - name: Enable unprivileged user namespaces for Linux sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Capture browser screenshots
         run: bash scripts/screenshots.sh "$RUNNER_TEMP/screenshots"
 
