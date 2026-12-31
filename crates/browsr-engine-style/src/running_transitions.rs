@@ -189,13 +189,15 @@ impl ActiveTransition {
             return Some(0.0);
         }
         let delay = (self.delay_ms - self.current_time_ms).max(0.0);
-        (!self.paused && self.rate != 0.0).then(|| {
-            if self.rate > 0.0 {
+        if !self.paused && self.rate != 0.0 {
+            Some(if self.rate > 0.0 {
                 delay / self.rate
             } else {
                 0.0
-            }
-        })
+            })
+        } else {
+            None
+        }
     }
 }
 
