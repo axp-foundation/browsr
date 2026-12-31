@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::server::persistent_store::BrowserStore;
 use browsr_net::{
     IpFilterPolicy, NetworkClient, NetworkClientConfig, TransferBroker, TransferLimits,
 };
 use browsr_proto::HostEvent;
 use browsr_sandbox::SandboxReport;
-use browsr_store::BrowserStore;
 
 use crate::downloads::{DownloadManager, DownloadManagerConfig, DownloadStore};
 use crate::error::HostError;

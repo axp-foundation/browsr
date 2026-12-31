@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::server::persistent_store::{BrowserStore, UndoEntry};
 use axp_core::{ArtifactStore, HostStateStore};
 use browsr_net::{CookieJar, TransferBroker};
 use browsr_proto::{
     BrowserSettings, DiscardBlockers, OpaqueRef, OpaqueRefPayload, SessionKey, TabLifecycleState,
 };
 use browsr_sandbox::SandboxReport;
-use browsr_store::{BrowserStore, UndoEntry};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::activation::UserActivationState;
@@ -125,7 +125,7 @@ pub struct BrowserServerState<A: EngineAdapter + 'static> {
     pub(super) host_event_tx: Option<tokio::sync::mpsc::Sender<browsr_proto::HostEvent>>,
     pub(super) state_store: StdMutex<Option<HostStateStore>>,
     pub(super) durable_store: Option<Arc<BrowserStore>>,
-    persistent_store: crate::server::persistent_store::PersistentStoreHandle,
+    pub(super) persistent_store: crate::server::persistent_store::PersistentStoreHandle,
     pub(super) devtools_snapshots: crate::server::devtools_cache::DevToolsSnapshotCache,
     ephemeral_undo: StdMutex<HashMap<String, UndoEntry>>,
     artifact_store: ArtifactStore,
@@ -459,13 +459,6 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     #[must_use]
     pub fn durable_store(&self) -> Option<&Arc<BrowserStore>> {
         self.durable_store.as_ref()
-    }
-    /// Borrow the persistent store handle.
-    #[must_use]
-    pub(crate) const fn persistent_store(
-        &self,
-    ) -> &crate::server::persistent_store::PersistentStoreHandle {
-        &self.persistent_store
     }
 
     /// Record a single-use undo entry and return its generated `undo_token`.

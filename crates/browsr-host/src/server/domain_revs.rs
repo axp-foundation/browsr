@@ -161,7 +161,7 @@ impl DomainRevTracker {
 /// Hydrate in-memory [`browsr_proto::BrowserSettings`] from persisted store rows on boot.
 #[must_use]
 pub(crate) fn hydrate_settings(
-    store: &browsr_store::BrowserStore,
+    store: &crate::server::persistent_store::BrowserStore,
 ) -> browsr_proto::BrowserSettings {
     let mut settings = browsr_proto::BrowserSettings::default();
     let Ok(rows) = store.list_settings() else {

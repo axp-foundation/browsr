@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::server::persistent_store::{BrowserStore, StoredTabRecord};
 use axp_core::HostStateStore;
 use browsr_ipc::WirePageAttention;
 use browsr_proto::{DevToolsSnapshot, DiscardBlockers, TabLifecycleState};
-use browsr_store::{BrowserStore, StoredTabRecord};
 use tokio::sync::Mutex;
 
 use crate::adapter::EngineAdapter;
@@ -363,7 +363,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             url: removed_tab.url,
             pinned: removed_tab.pinned,
             muted: removed_tab.muted,
-            closed_at_millis: self.persistent_store().now_millis(),
+            closed_at_millis: self.now_millis(),
         };
         if let Ok(mut closed) = self.closed_tabs.lock() {
             if closed.len() >= MAX_CLOSED_TABS {
@@ -431,7 +431,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     /// and publish a non-blocking [`browsr_proto::HostEvent::StateChanged`] sideband event.
     pub fn notify_state_changed(&self, uri: &str, revision: u64) {
         self.domain_revs.record(uri, revision);
-        self.persistent_store().record_revision(revision);
+        self.record_store_revision(revision);
         if let Some(store) = self.clone_state_store() {
             store.notify_changed(uri.to_owned(), "application/json", revision);
         }

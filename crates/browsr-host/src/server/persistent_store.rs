@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use browsr_store::{BrowserStore, StoredSetting};
+use browsr_store::StoredSetting;
+pub(crate) use browsr_store::{BrowserStore, StoredTabRecord, UndoEntry};
 use serde_json::{Value, json};
 
 use crate::error::HostError;
@@ -456,5 +457,30 @@ fn redact_ai_secrets(value: Value) -> Value {
         ),
         Value::Array(items) => Value::Array(items.into_iter().map(redact_ai_secrets).collect()),
         other => other,
+    }
+}
+
+impl<A: crate::adapter::EngineAdapter + 'static> crate::server::state::BrowserServerState<A> {
+    /// Borrow the persistent store handle.
+    #[must_use]
+    pub(crate) const fn persistent_store(&self) -> &PersistentStoreHandle {
+        &self.persistent_store
+    }
+
+    /// Serialize stored AI sessions and configuration for `state://browser/ai`.
+    #[must_use]
+    pub(crate) fn snapshot_ai(&self) -> Value {
+        self.persistent_store.snapshot_ai()
+    }
+
+    /// Return the current wall-clock time in Unix milliseconds.
+    #[must_use]
+    pub(crate) fn now_millis(&self) -> u64 {
+        self.persistent_store.now_millis()
+    }
+
+    /// Advance the persisted host revision counter to at least `rev`.
+    pub(crate) fn record_store_revision(&self, rev: u64) {
+        self.persistent_store.record_revision(rev);
     }
 }

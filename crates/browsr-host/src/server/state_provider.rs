@@ -395,7 +395,7 @@ impl<A: EngineAdapter + 'static> BrowserStateProvider<A> {
                     "resolved_count": self.state.domain_revs.prompts_resolved_count(),
                 }))
             }
-            AI_URI => Some(self.state.persistent_store().snapshot_ai()),
+            AI_URI => Some(self.state.snapshot_ai()),
             RECOVERY_URI => {
                 let crashes = self.state.commands().list_crashes().ok()?;
                 let receipts = self.state.commands().inspect_receipts().ok()?;

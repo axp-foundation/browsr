@@ -55,11 +55,6 @@ clippy_allow_non_test_total = 588
 
 # Legacy browsr_store:: / persistent_store() access outside host/src/commands/ & server/persistent_store.rs.
 [host_store_legacy]
-"crates/browsr-host/src/server/domain_revs.rs" = 1
-"crates/browsr-host/src/server/options.rs" = 1
-"crates/browsr-host/src/server/state.rs" = 2
-"crates/browsr-host/src/server/state_provider.rs" = 1
-"crates/browsr-host/src/server/state_tabs.rs" = 3
 
 # Legacy bypass-flag sites in tests/CI/scripts/assess (must shrink to empty).
 [bypass_flag_legacy]
