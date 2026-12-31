@@ -29,7 +29,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "browsr-macos-events": set(),
     "browsr-store": set(),
     "browsr-ui": {"browsr-proto"},
-    "browsr-app": {"browsr-proto", "browsr-ui"},
+    "browsr-app": {"browsr-proto"},
     "browsr-compositor": {
         "browsr-proto",
         "browsr-present",

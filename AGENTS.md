@@ -24,7 +24,7 @@ Enforced automatically by `scripts/check-hygiene.sh` in lockstep with `Cargo.tom
 | `browsr-macos-events` | None | Zero workspace deps; minimal macOS `NSAppleEventManager` shim wired only from `browsr-bin` |
 | `browsr-store` | None | Zero host, bin, engine, shell, present, projection, net, IPC, sandbox, or GUI deps |
 | `browsr-ui` | `browsr-proto` | Zero `winit`, `wgpu`, `rendr`, `vello_cpu`, `skrifa`, `tokio`, `redb`, shell, host, or engine deps |
-| `browsr-app` | `browsr-proto`, `browsr-ui` | Command DTOs, `AppDispatcher`, `PersistencePort` trait, and pure app policies only; zero `browsr-store`, `redb`, `browsr-host`, `browsr-shell`, `browsr-bin`, `winit`, `wgpu`, or `fs::write` deps |
+| `browsr-app` | `browsr-proto` | Command DTOs, `AppDispatcher`, `PersistencePort` trait, and pure app policies only; zero `browsr-store`, `redb`, `browsr-host`, `browsr-shell`, `browsr-bin`, `winit`, `wgpu`, or `fs::write` deps |
 | `browsr-compositor` | `browsr-proto`, `browsr-present`, `browsr-ui`, `rastr` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-offscreen` | `browsr-proto`, `browsr-present`, `browsr-ui`, `browsr-compositor` | Zero `winit`, `wgpu`, `rendr`, shell, host, engine, net, IPC, sandbox, or store deps |
 | `browsr-ipc` | `browsr-proto` | Wire framing, `rkyv`+`bytecheck`, `SCM_RIGHTS` only |
