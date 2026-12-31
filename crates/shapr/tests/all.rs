@@ -6,9 +6,9 @@ use skrifa::MetadataProvider;
 use shapr::{
     BreakOpportunity, FEAT_FINA, FEAT_INIT, FEAT_ISOL, FEAT_MEDI, FontFaceLoadState,
     FontFaceRegistry, FontResolutionLog, GlyphSlot, ScriptKind, SystemFontFallback, TextDirection,
-    VariableAxisConfig, WhiteSpaceMode, assign_arabic_joining_masks,
-    detect_base_direction, detect_paragraph_direction, find_line_breaks, group_devanagari_clusters,
-    group_runs, is_combining_mark, is_prohibited_break, measure_run_width_opentype_cached,
+    VariableAxisConfig, WhiteSpaceMode, assign_arabic_joining_masks, detect_base_direction,
+    detect_paragraph_direction, find_line_breaks, group_devanagari_clusters, group_runs,
+    is_combining_mark, is_prohibited_break, measure_run_width_opentype_cached,
     measure_shaped_width, mirror_paired_bracket, needs_shaping, parse_font_face_rule,
     read_kern_pair_px, record_shaped_run, reorder_visual, resolve_levels, shape_clusters,
     shape_paragraph, shape_run_opentype, shape_run_opentype_detailed_identified,
