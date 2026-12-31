@@ -168,23 +168,6 @@ pub struct WireWindowContext {
     pub attention: WirePageAttention,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn window_ids_never_collide_with_frames_or_each_other() {
-        for value in [0, 1, u64::MAX] {
-            assert!(is_window_id(window_id(value, false)));
-            assert!(is_window_id(window_id(value, true)));
-            assert_ne!(window_id(value, false), window_id(value, true));
-        }
-        for frame_id in [0, 1, u64::from(u32::MAX), u64::MAX, u64::MAX - 500] {
-            assert!(!is_window_id(frame_id));
-        }
-    }
-}
-
 /// Most bytes of a page file in one message.
 pub const MAX_PAGE_FILE_PART_BYTES: usize = 4 * 1024 * 1024;
 
@@ -200,4 +183,21 @@ pub struct WirePageFilePart {
     pub content_type: String,
     /// Bytes from the offset on, up to [`MAX_PAGE_FILE_PART_BYTES`]. Empty at the end of the file.
     pub bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_ids_never_collide_with_frames_or_each_other() {
+        for value in [0, 1, u64::MAX] {
+            assert!(is_window_id(window_id(value, false)));
+            assert!(is_window_id(window_id(value, true)));
+            assert_ne!(window_id(value, false), window_id(value, true));
+        }
+        for frame_id in [0, 1, u64::from(u32::MAX), u64::MAX, u64::MAX - 500] {
+            assert!(!is_window_id(frame_id));
+        }
+    }
 }
