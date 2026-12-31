@@ -69,7 +69,6 @@ mod updater_client;
 mod updater_extract;
 mod validity;
 mod vault;
-#[cfg(target_os = "linux")]
 mod viewer;
 mod webauthn;
 mod window_context;
@@ -230,9 +229,10 @@ pub use updater_extract::{
 };
 pub use validity::{MAX_VALIDITY_NODES, NO_PARENT, NodeValidityTable, ValidityEntry};
 pub use vault::{CredentialVault, VaultSecret, derive_key_pbkdf2};
+#[cfg(target_os = "linux")]
 pub use viewer::{
-    TakeoverSnapshot, ViewerBridge, attach_and_takeover, dispatch_viewer_input, publish_live_frame,
-    release_to_agent, translate_viewer_input, wire_edit_command,
+    TakeoverSnapshot, ViewerBridge, attach_and_takeover, publish_live_frame, release_to_agent,
 };
+pub use viewer::{dispatch_viewer_input, translate_viewer_input, wire_edit_command};
 pub use webauthn::{ValidatedWebAuthnRequest, WebAuthnBroker, WebAuthnRequest};
 pub use window_message::WindowMessage;

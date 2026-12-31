@@ -1,10 +1,14 @@
 //! Live `AF_UNIX` `memfd` presentation sideband bridge for visual attachment and human takeover.
 
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 use browsr_ipc::{WireEditCommand, WireInputEvent, WireModifiers};
-use browsr_present::{DamageRect, SidebandFrameMeta, SidebandServer, ViewerInputEvent};
+use browsr_present::ViewerInputEvent;
+#[cfg(target_os = "linux")]
+use browsr_present::{DamageRect, SidebandFrameMeta, SidebandServer};
 use browsr_proto::{ControlOwner, PageEditCommand};
+#[cfg(target_os = "linux")]
 use tokio::net::UnixStream;
 
 use crate::adapter::{EngineAdapter, InputResult};
@@ -12,6 +16,7 @@ use crate::control::ControlArbiter;
 use crate::error::HostError;
 
 /// Metadata returned after transferring tab control to a live visual viewer.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TakeoverSnapshot {
     /// Control generation assigned to the active human takeover session.
@@ -27,6 +32,7 @@ pub struct TakeoverSnapshot {
 }
 
 /// Seal `rgba` in a Linux `memfd` and transmit it over `SCM_RIGHTS` to the attached viewer.
+#[cfg(target_os = "linux")]
 pub async fn publish_live_frame(
     server: &SidebandServer,
     frame_id: u64,
@@ -39,6 +45,7 @@ pub async fn publish_live_frame(
 }
 
 /// Seal `rgba` in a Linux `memfd` tagged with `tab_id` and transmit it to the attached viewer.
+#[cfg(target_os = "linux")]
 pub async fn publish_live_frame_for_tab(
     server: &SidebandServer,
     tab_id: u64,
@@ -81,6 +88,7 @@ pub async fn publish_live_frame_for_tab(
 /// error in `push_control_generation`, `capture`, or `publish_live_frame`
 /// leaves `arbiter` fail-closed in `HumanControl`, requiring retry or
 /// [`release_to_agent`].
+#[cfg(target_os = "linux")]
 pub async fn attach_and_takeover<E: EngineAdapter>(
     engine: &E,
     arbiter: &mut ControlArbiter,
@@ -119,6 +127,7 @@ pub async fn attach_and_takeover<E: EngineAdapter>(
 
 /// Release human control back to the agent after the renderer confirms the
 /// bumped `control_generation`, keeping `arbiter` fail-closed on sync error.
+#[cfg(target_os = "linux")]
 pub async fn release_to_agent<E: EngineAdapter>(
     engine: &E,
     arbiter: &mut ControlArbiter,
@@ -132,10 +141,12 @@ pub async fn release_to_agent<E: EngineAdapter>(
 
 /// Host-side session bridge pairing an authenticated [`SidebandServer`] with
 /// tab control handoffs and live frame publishing.
+#[cfg(target_os = "linux")]
 pub struct ViewerBridge {
     server: SidebandServer,
 }
 
+#[cfg(target_os = "linux")]
 impl ViewerBridge {
     /// Wrap an already-authenticated [`SidebandServer`].
     #[must_use]
@@ -218,6 +229,7 @@ impl ViewerBridge {
 
     /// Perform human takeover, capture the live frame without reloading, and
     /// publish the sealed `memfd` snapshot to the attached viewer.
+    #[cfg(target_os = "linux")]
     pub async fn attach_and_takeover<E: EngineAdapter>(
         &self,
         engine: &E,
@@ -382,17 +394,19 @@ pub async fn dispatch_viewer_input<E: EngineAdapter>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read as _;
-    use std::os::unix::fs::MetadataExt as _;
-
-    use browsr_present::{PresentationMode, SidebandClient};
     use browsr_proto::ControlOwner;
 
     use super::*;
     use crate::InProcessTestAdapter;
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn viewer_bridge_takeover_publishes_sealed_memfd_and_releases() -> Result<(), HostError> {
+        use std::io::Read as _;
+        use std::os::unix::fs::MetadataExt as _;
+
+        use browsr_present::{PresentationMode, SidebandClient};
+
         let uid = std::fs::metadata("/proc/self")
             .map_err(|e| HostError::Server(e.to_string()))?
             .uid();

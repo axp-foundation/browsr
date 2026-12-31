@@ -43,12 +43,15 @@ impl ActiveRenderer {
             web_storage.cloned(),
         )
         .await?;
+        #[cfg(unix)]
         let iframes = Arc::new(OopifProcessPoolBridge::new(
             profile_id,
             config.clone(),
             Arc::clone(cookie_jar),
             web_storage.cloned(),
         ));
+        #[cfg(not(unix))]
+        let iframes = Arc::new(OopifProcessPoolBridge::in_memory(profile_id));
         Ok(Self {
             adapter: Arc::new(adapter.with_oopif_bridge(Arc::clone(&iframes))),
             child,
