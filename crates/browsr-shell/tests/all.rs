@@ -612,7 +612,10 @@ fn home_button_layout_respects_show_home_button_setting() {
 #[test]
 fn extensions_manager_renders_in_light_and_dark_themes_and_toggles() {
     use browsr_proto::{EXTENSIONS_URL, ExtensionEntry};
-    use browsr_shell::{InternalHitTarget, apply_internal_action, is_internal_url};
+    use browsr_shell::{
+        InternalHitTarget, control_command_for_internal_target, dispatch_internal_action,
+        is_internal_url,
+    };
 
     assert!(is_internal_url(EXTENSIONS_URL));
     let mut state = ShellState::new("default", Some(EXTENSIONS_URL));
@@ -631,7 +634,6 @@ fn extensions_manager_renders_in_light_and_dark_themes_and_toggles() {
         assert_eq!(rgba.len(), 960 * 600 * 4);
     }
 
-    use browsr_shell::control_command_for_internal_target;
     assert_eq!(
         control_command_for_internal_target(&state, &InternalHitTarget::ToggleExtensionEnabled(0)),
         Some(browsr_proto::ShellControlCommand::ExtensionSetEnabled {
@@ -639,10 +641,13 @@ fn extensions_manager_renders_in_light_and_dark_themes_and_toggles() {
             enabled: false,
         })
     );
-    assert!(apply_internal_action(
+    let outcome = dispatch_internal_action(
         &mut state,
-        InternalHitTarget::ToggleExtensionEnabled(0)
-    ));
+        InternalHitTarget::ToggleExtensionEnabled(0),
+        1,
+        1,
+    );
+    assert!(outcome.command.is_some());
     assert!(
         state.extensions[0].enabled,
         "no pre-ack shadow extension mutation"
@@ -784,7 +789,7 @@ fn ai_drawer_opt_in_guard_and_vector_render_light_dark() {
 fn settings_sync_panel_renders_light_and_dark_and_handles_actions() {
     use browsr_shell::{
         InternalHitTarget, SYNC_SETTINGS_URL, SettingsSection, SyncBackendOption,
-        apply_internal_action, is_internal_url,
+        dispatch_internal_action, is_internal_url,
     };
 
     assert!(is_internal_url(SYNC_SETTINGS_URL));
@@ -795,23 +800,34 @@ fn settings_sync_panel_renders_light_and_dark_and_handles_actions() {
 
     let mut state = ShellState::new("default", Some(SYNC_SETTINGS_URL));
     assert!(!state.sync_ui.enabled);
-    assert!(apply_internal_action(
+    let backend_out = dispatch_internal_action(
         &mut state,
-        InternalHitTarget::SelectSyncBackend(SyncBackendOption::WebDav)
+        InternalHitTarget::SelectSyncBackend(SyncBackendOption::WebDav),
+        1,
+        1,
+    );
+    assert!(matches!(
+        backend_out.command,
+        Some(browsr_proto::ShellControlCommand::SyncConfigure { ref backend, .. })
+            if backend == "webdav"
     ));
-    assert_eq!(state.sync_ui.backend, SyncBackendOption::WebDav);
 
-    assert!(apply_internal_action(
-        &mut state,
-        InternalHitTarget::ToggleSyncEnabled
+    let toggle_out =
+        dispatch_internal_action(&mut state, InternalHitTarget::ToggleSyncEnabled, 1, 2);
+    assert!(matches!(
+        toggle_out.command,
+        Some(browsr_proto::ShellControlCommand::SyncConfigure { enabled: true, .. })
     ));
-    assert!(state.sync_ui.enabled);
-    assert!(apply_internal_action(
-        &mut state,
-        InternalHitTarget::SyncNow
-    ));
+    assert!(
+        !state.sync_ui.enabled,
+        "sync toggle must wait for host snapshot"
+    );
+    let now_out = dispatch_internal_action(&mut state, InternalHitTarget::SyncNow, 1, 3);
+    assert_eq!(
+        now_out.command,
+        Some(browsr_proto::ShellControlCommand::SyncTrigger)
+    );
     assert_eq!(state.sync_ui.sync_now_count, 0);
-    assert_eq!(state.sync_ui.status_text, "Sync requested");
 
     state.theme_mode = ThemeMode::Light;
     let (_, light_rgba) = render_browser_frame(&state, 1024, 680, None).expect("sync light frame");

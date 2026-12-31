@@ -1205,9 +1205,10 @@ else:
         )
 
     # (g4) Zoom/settings direct mutation ban in shell/ui/bin (non-test)
+    mut_allowed = set(baselines.get("mutation_allowed", {}).keys())
     mut_legacy: dict[str, int] = baselines.get("mutation_legacy", {})
     mut_re = re.compile(
-        r"(?:\.extra_settings\.[a-z0-9_]+\s*=|\.settings\.[a-z0-9_]+\s*=|"
+        r"(?:\.extra_settings\.[a-z0-9_]+\s*=(?!=)|\.settings\.[a-z0-9_]+\s*=(?!=)|"
         r"\.tab_zoom_milli\.(?:insert|remove|clear)\s*\(|"
         r"\b(?:persist_shell_settings_async|enqueue_settings_write|write_settings_atomic|save_extra_settings)\s*\()"
     )
@@ -1215,6 +1216,8 @@ else:
     for cr in ("browsr-shell", "browsr-ui", "browsr-bin"):
         for rs_file in sorted((CRATES_DIR / cr / "src").rglob("*.rs")):
             rel_str = str(rs_file.relative_to(ROOT))
+            if rel_str in mut_allowed:
+                continue
             cl = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8")).splitlines()
             cnt = sum(1 for _, line in non_test_lines_brace_aware(cl) if mut_re.search(line))
             if cnt > 0:

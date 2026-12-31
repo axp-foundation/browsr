@@ -1,8 +1,5 @@
 //! Eight-step first-launch onboarding flow matching the Browsr prototype.
 
-use browsr_proto::{ShieldMode, ThemePreference};
-
-use crate::model::{ShellState, ThemeMode};
 use crate::shell::font_vector::UiFont;
 use crate::shell::icons::draw_browsr_logo;
 use crate::shell::layout::PixelRect;
@@ -202,24 +199,6 @@ impl OnboardingState {
             .get(self.step_index)
             .copied()
             .unwrap_or("welcome")
-    }
-
-    /// Apply captured onboarding choices to `state` and navigate `route_nav` to `"home"`.
-    pub fn commit_to_shell(&self, state: &mut ShellState) {
-        let (pref, mode) = match self.theme_choice.as_str() {
-            "Light" => (ThemePreference::Light, ThemeMode::Light),
-            "Dark" => (ThemePreference::Dark, ThemeMode::Dark),
-            _ => (ThemePreference::System, ThemeMode::System),
-        };
-        state.settings.theme = pref;
-        state.theme_mode = mode;
-        state.settings.content_blocking.shield_mode = if self.block_trackers {
-            ShieldMode::Standard
-        } else {
-            ShieldMode::Off
-        };
-        state.settings.onboarding_completed = true;
-        state.route_nav.navigate("home", true);
     }
 }
 
@@ -553,6 +532,7 @@ pub(super) fn build_onboarding_scene(
 mod tests {
     use super::*;
     use crate::internal_pages::widgets::theme_palette;
+    use crate::model::{ShellState, ThemeMode};
 
     fn viewport() -> PixelRect {
         PixelRect {
@@ -608,35 +588,38 @@ mod tests {
     }
 
     #[test]
-    fn commit_to_shell_persists_settings_and_navigates_home() {
-        let mut state = ShellState::new("default", None);
-        state.route_nav.navigate("welcome", true);
-
-        let ob = OnboardingState {
-            theme_choice: "Dark".to_string(),
-            block_trackers: true,
-            ..OnboardingState::default()
-        };
-        ob.commit_to_shell(&mut state);
-        assert_eq!(state.settings.theme, ThemePreference::Dark);
-        assert_eq!(state.theme_mode, ThemeMode::Dark);
-        assert_eq!(
-            state.settings.content_blocking.shield_mode,
-            ShieldMode::Standard
+    fn onboarding_completion_dispatches_host_command_without_shadow_mutation() {
+        let mut state = ShellState::new("default", Some("browsr://welcome"));
+        state.settings.onboarding_completed = false;
+        state.apply_host_tab_sync(
+            &[(10, "Welcome".to_owned(), "browsr://welcome".to_owned())],
+            Some(10),
         );
-        assert!(state.settings.onboarding_completed);
-        assert_eq!(state.route_nav.current, "home");
-
-        let ob_light = OnboardingState {
-            theme_choice: "Light".to_string(),
-            block_trackers: false,
-            ..OnboardingState::default()
-        };
-        ob_light.commit_to_shell(&mut state);
-        assert_eq!(state.settings.theme, ThemePreference::Light);
-        assert_eq!(state.theme_mode, ThemeMode::Light);
-        assert_eq!(state.settings.content_blocking.shield_mode, ShieldMode::Off);
-        assert_eq!(state.route_nav.current, "home");
+        assert!(!state.settings.onboarding_completed);
+        let outcome = crate::internal_pages::dispatch_internal_action(
+            &mut state,
+            crate::internal_pages::InternalHitTarget::OnboardingSkip,
+            5,
+            1,
+        );
+        assert_eq!(
+            outcome.command,
+            Some(browsr_proto::ShellControlCommand::SettingsUpdate {
+                key: "onboarding_completed".to_owned(),
+                value: "true".to_owned(),
+            })
+        );
+        assert_eq!(
+            outcome.extra_commands,
+            vec![browsr_proto::ShellControlCommand::Navigate {
+                tab_id: 10,
+                url: "browsr://home".to_owned(),
+            }]
+        );
+        assert!(
+            !state.settings.onboarding_completed,
+            "onboarding_completed must wait for host snapshot"
+        );
     }
 
     #[test]

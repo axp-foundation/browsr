@@ -116,10 +116,10 @@ pub use interaction::{
 pub use internal_pages::{
     InternalHitTarget, LIBRARY_ROUTES, LibraryRow, ONBOARDING_ROUTES, OnboardingState,
     OnboardingStepSpec, SETTINGS_ROUTES, SYNC_SETTINGS_URL, SettingControl, SettingsSection,
-    SettingsSectionSpec, SyncBackendOption, SyncSettingsUiState, VirtualSlice,
-    apply_internal_action, apply_settings_change, build_library_rows, compute_virtual_slice,
-    control_command_for_internal_target, handle_internal_key, hit_test_internal_page,
-    is_internal_url, onboarding_step, settings_section_spec,
+    SettingsSectionSpec, SyncBackendOption, SyncSettingsUiState, VirtualSlice, build_library_rows,
+    compute_virtual_slice, control_command_for_internal_target, dispatch_internal_action,
+    handle_internal_key, hit_test_internal_page, is_internal_url, onboarding_step,
+    settings_section_spec,
 };
 pub use model::{
     FindBarState, GlanceModal, HomeSearchState, OmniboxState, PaneRect, ProfileContainer,

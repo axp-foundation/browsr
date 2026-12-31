@@ -200,9 +200,7 @@ pub enum InternalHitTarget {
 
 pub use super::actions_control::control_command_for_internal_target;
 use super::actions_control::{
-    apply_agent_action, apply_diagnostics_action, apply_library_local_action,
-    apply_list_cleanup_action, apply_onboarding_local, apply_settings_action, apply_sync_action,
-    commit_custom_rule, current_onboarding_index,
+    apply_onboarding_local, commit_custom_rule, current_onboarding_index,
 };
 
 pub use super::routes::is_internal_url;
@@ -351,7 +349,7 @@ pub fn hit_test_internal_page(
 /// Authoritatively dispatch an [`InternalHitTarget`] with zero pre-ack shadow mutations
 /// for host-owned state.
 ///
-/// Host-owned targets emit a [`browsr_proto::ShellControlCommand`] and [`PendingCommand`]
+/// Host-owned targets emit a [`browsr_proto::ShellControlCommand`] and `PendingCommand`
 /// without mutating local `ShellState` before host acknowledgment (`ANAS-04.01`, `ANAS-05.04`).
 pub fn dispatch_internal_action(
     state: &mut ShellState,
@@ -507,120 +505,6 @@ fn blur_rule_editor_if_needed(state: &mut ShellState, target: &InternalHitTarget
         blurred = true;
     }
     blurred
-}
-
-/// Apply an [`InternalHitTarget`] action and sync live chrome state.
-///
-/// Durable settings persistence is owned solely by `browsr-host`.
-pub fn apply_internal_action(state: &mut ShellState, target: InternalHitTarget) -> bool {
-    let blurred = blur_rule_editor_if_needed(state, &target);
-    let Some(_persist) = apply_internal_action_inner(state, target) else {
-        return blurred;
-    };
-    state.sync_from_settings();
-    true
-}
-
-fn apply_internal_action_inner(state: &mut ShellState, target: InternalHitTarget) -> Option<bool> {
-    let mut persist = true;
-    match target {
-        InternalHitTarget::StartBrowsing
-        | InternalHitTarget::OnboardingSkip
-        | InternalHitTarget::OnboardingNext => persist = apply_onboarding_local(state, target),
-        InternalHitTarget::SelectSettingsCategory(cat) => {
-            state.active_settings_category = cat;
-            if cat != SettingsCategory::Sync
-                && state
-                    .active_tab()
-                    .is_some_and(|t| t.url == SYNC_SETTINGS_URL)
-            {
-                navigate_active_tab(state, SETTINGS_URL, "Settings");
-            }
-            persist = false;
-        }
-        InternalHitTarget::FocusCustomRuleInput => {
-            state.custom_rule_editor_focused = true;
-            persist = false;
-        }
-        InternalHitTarget::FocusFilterInput => {
-            state.omnibox.focused = false;
-            state.home_search.focused = false;
-            state.internal_page_filter_focused = true;
-            persist = false;
-        }
-        InternalHitTarget::AddCustomRule => {
-            if !commit_custom_rule(state) {
-                return None;
-            }
-        }
-        InternalHitTarget::RemoveCustomRule(idx) => {
-            if idx < state.settings.content_blocking.custom_rules.len() {
-                state.settings.content_blocking.custom_rules.remove(idx);
-            } else {
-                return None;
-            }
-        }
-        InternalHitTarget::FocusOmnibox => {
-            state.home_search.focused = false;
-            state.omnibox.focused = true;
-            persist = false;
-        }
-        InternalHitTarget::FocusHomeSearch => {
-            state.omnibox.focused = false;
-            state.home_search.focused = true;
-            persist = false;
-        }
-        InternalHitTarget::NavigateUrl { url, title } => {
-            navigate_active_tab(state, &url, &title);
-            persist = false;
-        }
-        InternalHitTarget::GoBack | InternalHitTarget::Reload => persist = false,
-        InternalHitTarget::AgentPause
-        | InternalHitTarget::AgentResume
-        | InternalHitTarget::AgentTakeover
-        | InternalHitTarget::AgentDisconnect => {
-            apply_agent_action(state, target);
-            persist = false;
-        }
-        InternalHitTarget::ToggleExtensionEnabled(_)
-        | InternalHitTarget::OpenDialog(_)
-        | InternalHitTarget::RemoveBookmark(_)
-        | InternalHitTarget::RemoveExtension(_)
-        | InternalHitTarget::OpenDevTools
-        | InternalHitTarget::SwitchProfile(_)
-        | InternalHitTarget::SwitchWorkspace(_)
-        | InternalHitTarget::CloseTab(_)
-        | InternalHitTarget::UpdateSetting { .. } => {
-            return apply_library_local_action(state, target);
-        }
-        InternalHitTarget::ToggleSyncEnabled
-        | InternalHitTarget::SelectSyncBackend(_)
-        | InternalHitTarget::SyncNow => apply_sync_action(state, target),
-        InternalHitTarget::ChangeDownloadDir
-        | InternalHitTarget::PauseDownload(_)
-        | InternalHitTarget::ResumeDownload(_)
-        | InternalHitTarget::CancelDownload(_)
-        | InternalHitTarget::RetryDownload(_)
-        | InternalHitTarget::OpenDownloadFolder(_) => persist = false,
-        InternalHitTarget::ClearFinishedDownloads
-        | InternalHitTarget::RevokeSitePermission(_)
-        | InternalHitTarget::ClearSitePermissions => {
-            if !apply_list_cleanup_action(state, target) {
-                return None;
-            }
-            persist = false;
-        }
-        InternalHitTarget::DeleteCrashReport(_)
-        | InternalHitTarget::ClearCrashReports
-        | InternalHitTarget::SelectReportCategory(_) => {
-            if !apply_diagnostics_action(state, target) {
-                return None;
-            }
-            persist = false;
-        }
-        other => apply_settings_action(state, other),
-    }
-    Some(persist)
 }
 
 /// Handle keyboard input when an internal-page text input (filter bar or custom rule editor) is focused.
@@ -936,16 +820,34 @@ mod tests {
         );
         let (dx, dy) = center(dark_rect);
         let dark_hit = hit_test_internal_page(&state, content_area(), dx, dy).expect("dark hit");
-        assert!(apply_internal_action(&mut state, dark_hit));
-        assert_eq!(state.theme_mode, ThemeMode::Dark);
+        let dark_outcome = dispatch_internal_action(&mut state, dark_hit, 1, 1);
+        assert_eq!(
+            dark_outcome.command,
+            Some(ShellControlCommand::SettingsUpdate {
+                key: "theme".to_owned(),
+                value: "Dark".to_owned(),
+            })
+        );
+        // Zero pre-ack shadow mutation: host snapshot reconciles theme_mode.
+        assert_eq!(state.theme_mode, ThemeMode::System);
 
-        assert!(apply_internal_action(&mut state, InternalHitTarget::ZoomIn));
-        assert_eq!(state.settings.clamped_zoom(), 110);
-        assert!(apply_internal_action(
-            &mut state,
-            InternalHitTarget::ZoomOut
-        ));
+        let zoom_in = dispatch_internal_action(&mut state, InternalHitTarget::ZoomIn, 1, 2);
+        assert_eq!(
+            zoom_in.command,
+            Some(ShellControlCommand::SettingsUpdate {
+                key: "default_zoom_percent".to_owned(),
+                value: "110".to_owned(),
+            })
+        );
         assert_eq!(state.settings.clamped_zoom(), 100);
+        let zoom_out = dispatch_internal_action(&mut state, InternalHitTarget::ZoomOut, 1, 3);
+        assert_eq!(
+            zoom_out.command,
+            Some(ShellControlCommand::SettingsUpdate {
+                key: "default_zoom_percent".to_owned(),
+                value: "90".to_owned(),
+            })
+        );
 
         state.custom_rule_editor_focused = true;
         assert!(handle_internal_key(
@@ -960,10 +862,10 @@ mod tests {
             state.settings.content_blocking.custom_rules,
             vec!["||ads.test^".to_owned()]
         );
-        assert!(apply_internal_action(
-            &mut state,
-            InternalHitTarget::RemoveCustomRule(0)
-        ));
+        assert!(
+            dispatch_internal_action(&mut state, InternalHitTarget::RemoveCustomRule(0), 1, 4)
+                .redraw
+        );
         assert!(state.settings.content_blocking.custom_rules.is_empty());
     }
 
@@ -982,16 +884,19 @@ mod tests {
         assert!(is_internal_url("browsr://sync"));
 
         let mut state = ShellState::new("default", Some(SYNC_SETTINGS_URL));
-        assert!(apply_internal_action(
-            &mut state,
-            InternalHitTarget::ToggleSyncEnabled
+        let toggle =
+            dispatch_internal_action(&mut state, InternalHitTarget::ToggleSyncEnabled, 1, 1);
+        assert!(matches!(
+            toggle.command,
+            Some(ShellControlCommand::SyncConfigure { enabled: true, .. })
         ));
-        assert!(apply_internal_action(
-            &mut state,
-            InternalHitTarget::SyncNow
-        ));
+        assert!(
+            !state.sync_ui.enabled,
+            "sync toggle waits for host snapshot"
+        );
+        let now = dispatch_internal_action(&mut state, InternalHitTarget::SyncNow, 1, 2);
+        assert_eq!(now.command, Some(ShellControlCommand::SyncTrigger));
         assert_eq!(state.sync_ui.sync_now_count, 0);
-        assert_eq!(state.sync_ui.status_text, "Sync requested");
     }
 
     #[test]

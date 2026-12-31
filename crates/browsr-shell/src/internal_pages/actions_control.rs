@@ -243,142 +243,6 @@ fn settings_control_command_for_target(
     Some(ShellControlCommand::SettingsUpdate { key, value })
 }
 
-pub(super) fn apply_agent_action(state: &mut ShellState, target: InternalHitTarget) {
-    match target {
-        InternalHitTarget::AgentPause => state.agent_sessions.pause(),
-        InternalHitTarget::AgentResume => state.agent_sessions.resume_approved(),
-        InternalHitTarget::AgentTakeover => {
-            let _new_generation = state.agent_sessions.take_over();
-        }
-        InternalHitTarget::AgentDisconnect => state.agent_sessions.disconnect(),
-        _ => {}
-    }
-}
-
-pub(super) fn apply_list_cleanup_action(
-    _state: &mut ShellState,
-    _target: InternalHitTarget,
-) -> bool {
-    false
-}
-
-pub(super) fn apply_settings_action(state: &mut ShellState, target: InternalHitTarget) {
-    match target {
-        InternalHitTarget::SelectSearchEngine(engine) => state.settings.search_engine = engine,
-        InternalHitTarget::ToggleSearchSuggestions => {
-            state.settings.search_suggestions = !state.settings.search_suggestions;
-        }
-        InternalHitTarget::SelectLayout(layout) => state.settings.layout = layout,
-        InternalHitTarget::SelectAccent(rgb) => state.settings.accent_rgb = rgb,
-        InternalHitTarget::ToggleShield => {
-            state.settings.content_blocking.shield_mode =
-                if state.settings.content_blocking.shield_mode == ShieldMode::Off {
-                    ShieldMode::Standard
-                } else {
-                    ShieldMode::Off
-                };
-        }
-        InternalHitTarget::ToggleCheckForUpdates => {
-            state.settings.check_for_updates = !state.settings.check_for_updates;
-        }
-        InternalHitTarget::SelectTheme(theme) => state.settings.theme = theme,
-        InternalHitTarget::ZoomOut => {
-            let cur = state.settings.clamped_zoom();
-            state.settings.default_zoom_percent = cur.saturating_sub(ZOOM_STEP).max(ZOOM_MIN);
-        }
-        InternalHitTarget::ZoomIn => {
-            let cur = state.settings.clamped_zoom();
-            state.settings.default_zoom_percent = cur.saturating_add(ZOOM_STEP).min(ZOOM_MAX);
-        }
-        InternalHitTarget::ToggleFilterList(list) => {
-            let lists = &mut state.settings.content_blocking.enabled_lists;
-            if let Some(pos) = lists.iter().position(|item| *item == list) {
-                lists.remove(pos);
-            } else {
-                lists.push(list);
-            }
-        }
-        InternalHitTarget::ToggleAskDownloadLocation => {
-            state.settings.ask_download_location = !state.settings.ask_download_location;
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn apply_diagnostics_action(state: &mut ShellState, target: InternalHitTarget) -> bool {
-    match target {
-        InternalHitTarget::SelectReportCategory(cat) => {
-            state.report_site_category = cat;
-            true
-        }
-        _ => false,
-    }
-}
-
-pub(super) fn apply_sync_action(state: &mut ShellState, target: InternalHitTarget) {
-    match target {
-        InternalHitTarget::ToggleSyncEnabled => {
-            state.sync_ui.enabled = !state.sync_ui.enabled;
-            state.sync_ui.status_text = if state.sync_ui.enabled {
-                "Ready to sync".to_owned()
-            } else {
-                "Disabled (local only)".to_owned()
-            };
-        }
-        InternalHitTarget::SelectSyncBackend(backend) => {
-            state.sync_ui.backend = backend;
-        }
-        InternalHitTarget::SyncNow => {
-            if state.sync_ui.enabled {
-                state.sync_ui.status_text = "Sync requested".to_owned();
-            } else {
-                state.sync_ui.status_text = "Enable opt-in sync first".to_owned();
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn apply_library_local_action(
-    state: &mut ShellState,
-    target: InternalHitTarget,
-) -> Option<bool> {
-    match target {
-        InternalHitTarget::ToggleExtensionEnabled(_)
-        | InternalHitTarget::RemoveBookmark(_)
-        | InternalHitTarget::RemoveExtension(_) => Some(false),
-        InternalHitTarget::OpenDialog(id) => {
-            if let Some(spec) = crate::dialogs::dialog_spec_for_state(&id, state) {
-                state.modal_dialog.open_from_spec(spec);
-            }
-            Some(false)
-        }
-        InternalHitTarget::OpenDevTools => {
-            state.devtools.open = true;
-            Some(false)
-        }
-        InternalHitTarget::SwitchProfile(idx) => Some(state.switch_profile_index(idx) && false),
-        InternalHitTarget::SwitchWorkspace(idx) => {
-            let (profile_id, ws_id, tab_id) = {
-                let profile = state.active_profile()?;
-                let ws = profile.workspaces.get(idx)?;
-                (profile.meta.id.clone(), ws.id.clone(), ws.active_tab_id)
-            };
-            let _ = state.switch_to(&profile_id, &ws_id, tab_id);
-            Some(false)
-        }
-        InternalHitTarget::CloseTab(tab_id) => {
-            let _ = state.close_tab(tab_id);
-            Some(false)
-        }
-        InternalHitTarget::UpdateSetting { key, value } => {
-            let _ = super::settings_specs::apply_settings_change(state, &key, &value);
-            Some(true)
-        }
-        _ => None,
-    }
-}
-
 pub(super) fn commit_custom_rule(state: &mut ShellState) -> bool {
     let trimmed = state.custom_rule_input.trim();
     if trimmed.is_empty() {
@@ -396,21 +260,18 @@ pub(super) fn commit_custom_rule(state: &mut ShellState) -> bool {
 pub(super) fn apply_onboarding_local(state: &mut ShellState, target: InternalHitTarget) -> bool {
     match target {
         InternalHitTarget::StartBrowsing | InternalHitTarget::OnboardingSkip => {
-            state.settings.onboarding_completed = true;
             super::actions::navigate_active_tab(state, "browsr://home", "Home");
-            true
+            false
         }
         InternalHitTarget::OnboardingNext => {
             state.onboarding.step_index = current_onboarding_index(state);
             let next = state.onboarding.advance();
             if next == "home" {
-                state.settings.onboarding_completed = true;
                 super::actions::navigate_active_tab(state, "browsr://home", "Home");
-                true
             } else {
                 super::actions::navigate_active_tab(state, &format!("browsr://{next}"), "Welcome");
-                false
             }
+            false
         }
         _ => false,
     }

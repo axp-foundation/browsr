@@ -22,8 +22,8 @@ mod sync_settings_paint;
 mod widgets;
 
 pub use actions::{
-    InternalHitTarget, apply_internal_action, dispatch_internal_action, handle_internal_key,
-    hit_test_internal_page, is_internal_url,
+    InternalHitTarget, dispatch_internal_action, handle_internal_key, hit_test_internal_page,
+    is_internal_url,
 };
 #[allow(unused_imports)]
 pub use actions::{
@@ -46,8 +46,7 @@ pub(crate) use render::{
     render_internal_page_with_interaction,
 };
 pub use settings_specs::{
-    SETTINGS_ROUTES, SettingControl, SettingsSectionSpec, apply_settings_change,
-    settings_section_spec,
+    SETTINGS_ROUTES, SettingControl, SettingsSectionSpec, settings_section_spec,
 };
 pub use sync_settings::{
     SYNC_SETTINGS_URL, SettingsSection, SyncBackendOption, SyncSettingsUiState,

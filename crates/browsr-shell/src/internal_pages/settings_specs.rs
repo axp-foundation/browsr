@@ -1,8 +1,7 @@
 //! Unified 19-section Settings route definitions and live state bindings.
 
 use browsr_proto::{
-    AutoplayPolicy, LastTabCloseBehavior, LayoutPreference, SearchEngine, ShieldMode,
-    ThemePreference,
+    LastTabCloseBehavior, LayoutPreference, SearchEngine, ShieldMode, ThemePreference,
 };
 
 use super::sync_settings::SyncBackendOption;
@@ -42,7 +41,7 @@ pub const SETTINGS_ROUTES: &[(&str, &str)] = &[
 pub enum SettingControl {
     /// Boolean on/off switch control (`36×21px` track).
     Toggle {
-        /// Preference key matched by [`apply_settings_change`].
+        /// Preference key dispatched via [`browsr_proto::ShellControlCommand::SettingsUpdate`].
         key: &'static str,
         /// Human-readable row label.
         label: &'static str,
@@ -51,7 +50,7 @@ pub enum SettingControl {
     },
     /// Multi-option selector rendered as inline pills.
     Select {
-        /// Preference key matched by [`apply_settings_change`].
+        /// Preference key dispatched via [`browsr_proto::ShellControlCommand::SettingsUpdate`].
         key: &'static str,
         /// Human-readable row label.
         label: &'static str,
@@ -62,7 +61,7 @@ pub enum SettingControl {
     },
     /// Bounded percentage slider rendered as a horizontal track and thumb.
     Range {
-        /// Preference key matched by [`apply_settings_change`].
+        /// Preference key dispatched via [`browsr_proto::ShellControlCommand::SettingsUpdate`].
         key: &'static str,
         /// Human-readable row label.
         label: &'static str,
@@ -425,30 +424,6 @@ fn zoom_index(state: &ShellState) -> usize {
     }
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
-    if value.eq_ignore_ascii_case("true")
-        || value.eq_ignore_ascii_case("yes")
-        || value.eq_ignore_ascii_case("on")
-        || value == "1"
-    {
-        Some(true)
-    } else if value.eq_ignore_ascii_case("false")
-        || value.eq_ignore_ascii_case("no")
-        || value.eq_ignore_ascii_case("off")
-        || value == "0"
-    {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-fn parse_zoom_percent(value: &str) -> Option<u16> {
-    let trimmed = value.trim().trim_end_matches('%');
-    let pct: u16 = trimmed.parse().ok()?;
-    matches!(pct, 100 | 125 | 150 | 200).then_some(pct)
-}
-
 pub(super) fn parse_theme(value: &str) -> Option<ThemePreference> {
     match value.to_ascii_lowercase().as_str() {
         "dark" => Some(ThemePreference::Dark),
@@ -484,50 +459,12 @@ pub(super) fn parse_engine(value: &str) -> Option<SearchEngine> {
     }
 }
 
-fn parse_shield(value: &str) -> Option<ShieldMode> {
-    match value.to_ascii_lowercase().as_str() {
-        "strict" => Some(ShieldMode::Strict),
-        "balanced" | "standard" => Some(ShieldMode::Standard),
-        "off" => Some(ShieldMode::Off),
-        _ => None,
-    }
-}
-
-fn parse_autoplay(value: &str) -> Option<AutoplayPolicy> {
-    match value.to_ascii_lowercase().as_str() {
-        "allow" | "allow all" | "allow-all" => Some(AutoplayPolicy::AllowAll),
-        "block audio" | "block-audio" | "block audible" | "block-audible" => {
-            Some(AutoplayPolicy::BlockAudible)
-        }
-        "block all" | "block-all" | "block" => Some(AutoplayPolicy::BlockAll),
-        _ => None,
-    }
-}
-
-fn parse_sync_backend(value: &str) -> Option<SyncBackendOption> {
-    match value.to_ascii_lowercase().as_str() {
-        "local folder" | "localdir" | "local" => Some(SyncBackendOption::LocalDir),
-        "webdav" => Some(SyncBackendOption::WebDav),
-        "self-hosted http" | "http" => Some(SyncBackendOption::Http),
-        "lan pairing" | "lan" => Some(SyncBackendOption::LanPairing),
-        _ => None,
-    }
-}
-
 const fn sync_backend_index(backend: SyncBackendOption) -> usize {
     match backend {
         SyncBackendOption::LocalDir => 0,
         SyncBackendOption::WebDav => 1,
         SyncBackendOption::Http => 2,
         SyncBackendOption::LanPairing => 3,
-    }
-}
-
-fn parse_last_tab_close(value: &str) -> Option<LastTabCloseBehavior> {
-    match value.to_ascii_lowercase().as_str() {
-        "show home page" | "show_home_page" => Some(LastTabCloseBehavior::ShowHomePage),
-        "close window" | "close_window" => Some(LastTabCloseBehavior::CloseWindow),
-        _ => None,
     }
 }
 
@@ -609,141 +546,5 @@ pub(super) fn hit_for_toggle(key: &str, checked: bool) -> super::actions::Intern
             let (k, v) = setting_wire_key_value(key, next);
             InternalHitTarget::UpdateSetting { key: k, value: v }
         }
-    }
-}
-
-/// Apply a live preference mutation from the unified settings UI to [`ShellState`].
-///
-/// Returns `true` when `key` and `value` matched a known setting update.
-pub fn apply_settings_change(state: &mut ShellState, key: &str, value: &str) -> bool {
-    match key {
-        "Theme" => parse_theme(value)
-            .map(|pref| {
-                state.settings.theme = pref;
-                state.sync_from_settings();
-            })
-            .is_some(),
-        "Accent" => parse_accent(value)
-            .map(|rgb| {
-                state.settings.accent_rgb = rgb;
-                state.sync_from_settings();
-            })
-            .is_some(),
-        "Tab layout" => parse_layout(value)
-            .map(|layout| {
-                state.settings.layout = layout;
-                state.sync_from_settings();
-            })
-            .is_some(),
-        "When closing the last tab" | "last_tab_close_behavior" => parse_last_tab_close(value)
-            .map(|behavior| state.settings.last_tab_close_behavior = behavior)
-            .is_some(),
-        "Default engine" => parse_engine(value)
-            .map(|engine| state.settings.search_engine = engine)
-            .is_some(),
-        "Online suggestions" => parse_bool(value)
-            .map(|on| state.settings.search_suggestions = on)
-            .is_some(),
-        "Tracker protection" => parse_shield(value)
-            .map(|mode| state.settings.content_blocking.shield_mode = mode)
-            .is_some(),
-        "Block ads" => parse_bool(value)
-            .map(|on| {
-                state.settings.content_blocking.shield_mode = if !on {
-                    ShieldMode::Off
-                } else if state.settings.content_blocking.shield_mode == ShieldMode::Off {
-                    ShieldMode::Standard
-                } else {
-                    state.settings.content_blocking.shield_mode
-                };
-            })
-            .is_some(),
-        "Ask where to save" => parse_bool(value)
-            .map(|on| state.settings.ask_download_location = on)
-            .is_some(),
-        "Page zoom" => parse_zoom_percent(value)
-            .map(|pct| state.settings.default_zoom_percent = pct)
-            .is_some(),
-        "Show home button" => parse_bool(value)
-            .map(|on| state.settings.show_home_button = on)
-            .is_some(),
-        "Home URL" => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return false;
-            }
-            state.settings.home_url = trimmed.to_owned();
-            true
-        }
-        "Check for updates" => parse_bool(value)
-            .map(|on| state.settings.check_for_updates = on)
-            .is_some(),
-        "Max concurrent downloads" => value
-            .trim()
-            .parse::<u8>()
-            .ok()
-            .map(|n| state.settings.max_concurrent_downloads = n.clamp(1, 8))
-            .is_some(),
-        "Autoplay policy" => parse_autoplay(value)
-            .map(|policy| state.settings.autoplay_policy = policy)
-            .is_some(),
-        "Download directory" => {
-            let trimmed = value.trim();
-            state.settings.download_dir = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-            true
-        }
-        "Crash report endpoint" => {
-            let trimmed = value.trim();
-            state.settings.crash_report_endpoint =
-                (!trimmed.is_empty()).then(|| trimmed.to_owned());
-            true
-        }
-        "Onboarding completed" => parse_bool(value)
-            .map(|on| state.settings.onboarding_completed = on)
-            .is_some(),
-        "Sync enabled" => parse_bool(value)
-            .map(|on| {
-                state.sync_ui.enabled = on;
-                state.sync_ui.status_text = if on {
-                    "Sync enabled (pending host)".to_owned()
-                } else {
-                    "Disabled (local only)".to_owned()
-                };
-            })
-            .is_some(),
-        "Sync backend" => parse_sync_backend(value)
-            .map(|backend| state.sync_ui.backend = backend)
-            .is_some(),
-        _ => apply_extra_settings_change(state, key, value),
-    }
-}
-
-fn apply_extra_settings_change(state: &mut ShellState, key: &str, value: &str) -> bool {
-    match key {
-        "Open on startup" | "open_on_startup" => {
-            let norm = value.trim().to_ascii_lowercase().replace(' ', "_");
-            matches!(norm.as_str(), "new_tab" | "continue_session" | "home_page")
-                .then(|| state.extra_settings.open_on_startup = norm)
-                .is_some()
-        }
-        "Confirm before closing" | "confirm_before_closing" => parse_bool(value)
-            .map(|on| state.extra_settings.confirm_before_closing = on)
-            .is_some(),
-        "Toolbar density" | "toolbar_density" => {
-            let norm = value.trim().to_ascii_lowercase();
-            matches!(norm.as_str(), "standard" | "compact" | "comfortable")
-                .then(|| state.extra_settings.toolbar_density = norm)
-                .is_some()
-        }
-        "Show bookmarks bar" | "bookmarks_bar" => parse_bool(value)
-            .map(|on| state.extra_settings.bookmarks_bar = on)
-            .is_some(),
-        "Show tab previews" | "show_tab_previews" => parse_bool(value)
-            .map(|on| state.extra_settings.show_tab_previews = on)
-            .is_some(),
-        "Restore pinned tabs" | "restore_pinned_tabs" => parse_bool(value)
-            .map(|on| state.extra_settings.restore_pinned_tabs = on)
-            .is_some(),
-        _ => false,
     }
 }

@@ -794,10 +794,7 @@ fn paint_settings_rows(
 
 #[cfg(test)]
 mod tests {
-    use browsr_proto::{LayoutPreference, ShieldMode, ThemePreference};
-
     use super::*;
-    use crate::internal_pages::settings_specs::apply_settings_change;
     use crate::internal_pages::widgets::theme_palette;
     use crate::model::ThemeMode;
 
@@ -859,33 +856,26 @@ mod tests {
     }
 
     #[test]
-    fn apply_settings_change_updates_live_state() {
+    fn settings_hit_targets_dispatch_host_commands_without_shadow_mutation() {
         let mut state = test_state();
-
-        assert!(apply_settings_change(&mut state, "Theme", "Dark"));
-        assert_eq!(state.settings.theme, ThemePreference::Dark);
-
-        assert!(apply_settings_change(
+        let initial_theme = state.settings.theme;
+        let outcome = crate::internal_pages::dispatch_internal_action(
             &mut state,
-            "Tab layout",
-            "Horizontal"
-        ));
-        assert_eq!(state.settings.layout, LayoutPreference::TabsOnTop);
-
-        assert!(apply_settings_change(&mut state, "Block ads", "false"));
-        assert_eq!(state.settings.content_blocking.shield_mode, ShieldMode::Off);
-        assert!(apply_settings_change(&mut state, "Block ads", "true"));
-        assert_eq!(
-            state.settings.content_blocking.shield_mode,
-            ShieldMode::Standard
+            crate::internal_pages::InternalHitTarget::UpdateSetting {
+                key: "Theme".to_owned(),
+                value: "Dark".to_owned(),
+            },
+            1,
+            1,
         );
-
-        assert!(apply_settings_change(&mut state, "Page zoom", "125%"));
-        assert_eq!(state.settings.default_zoom_percent, 125);
-
-        assert!(!apply_settings_change(&mut state, "Reduce motion", "true"));
-        assert!(!apply_settings_change(&mut state, "Nonexistent", "value"));
-        assert!(!apply_settings_change(&mut state, "Theme", "Neon"));
+        assert_eq!(
+            outcome.command,
+            Some(browsr_proto::ShellControlCommand::SettingsUpdate {
+                key: "Theme".to_owned(),
+                value: "Dark".to_owned(),
+            })
+        );
+        assert_eq!(state.settings.theme, initial_theme);
     }
 
     #[test]
