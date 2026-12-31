@@ -283,12 +283,10 @@ fn draw_glyph_run(
     current_transform: Affine,
     run: &GlyphRun<'_>,
 ) -> Result<(), RastrError> {
-    let font_bytes = fonts
-        .get(&run.font_id)
-        .ok_or(RastrError::MissingResource {
-            resource: "font",
-            id: run.font_id,
-        })?;
+    let font_bytes = fonts.get(&run.font_id).ok_or(RastrError::MissingResource {
+        resource: "font",
+        id: run.font_id,
+    })?;
     let font = FontRef::from_index(font_bytes, 0).map_err(|err| RastrError::InvalidFont {
         font_id: run.font_id,
         reason: err.to_string(),
@@ -303,12 +301,10 @@ fn draw_glyph_run(
     let mut path = BezPath::new();
     for g in run.glyphs {
         let gid = GlyphId::new(g.glyph_id);
-        let outline = outlines
-            .get(gid)
-            .ok_or(RastrError::MissingGlyphOutline {
-                font_id: run.font_id,
-                glyph_id: g.glyph_id,
-            })?;
+        let outline = outlines.get(gid).ok_or(RastrError::MissingGlyphOutline {
+            font_id: run.font_id,
+            glyph_id: g.glyph_id,
+        })?;
         let mut pen = OffsetFlipPen::new(&mut path, g.x, g.y);
         let _ = outline.draw(DrawSettings::unhinted(size, location), &mut pen);
     }
