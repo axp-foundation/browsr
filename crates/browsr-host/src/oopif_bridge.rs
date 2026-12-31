@@ -208,6 +208,7 @@ pub(super) struct BridgeState {
 
 impl BridgeState {
     /// Keep `process` for `slot_id`, or end it when the slot has one or the bridge is terminated.
+    #[cfg(unix)]
     pub(super) fn add_process(&mut self, slot_id: ProcessSlotId, process: LiveSiteProcess) {
         if !self.terminated {
             self.processes.entry(slot_id).or_insert(process);

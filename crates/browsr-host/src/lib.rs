@@ -166,7 +166,6 @@ pub use oopif_bridge_security::{
     MAX_QUEUED_MESSAGES_PER_PROCESS,
 };
 pub use os_keyring::{FallbackVaultKeyring, KeyringBackend, KeyringManager, OsKeyringBackend};
-#[cfg(target_os = "linux")]
 pub use page_cursor::cursor_kind;
 pub use permissions::{AgentGrantBroker, SitePermissionBroker, StoredPermission};
 pub use process_pool::{

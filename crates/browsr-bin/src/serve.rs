@@ -23,7 +23,7 @@ mod offscreen;
 
 const SERVE_BUILD_ID: &str = concat!("browsr-", env!("CARGO_PKG_VERSION"));
 const RENDERER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MULTIPROCESS_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run the native AXP v1.0 Unix-socket browser host until interrupted.
@@ -394,10 +394,13 @@ async fn run_served_engine<A: browsr_host::EngineAdapter + 'static>(
     #[cfg(unix)]
     let serve_result = serve_browser_unix_with_shutdown(socket_path, app_state, shutdown).await;
     #[cfg(not(unix))]
-    let serve_result: std::io::Result<()> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Unix domain socket serving is only supported on Unix platforms",
-    ));
+    let serve_result: std::io::Result<()> = {
+        let _ = (app_state, shutdown);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Unix domain socket serving is only supported on Unix platforms",
+        ))
+    };
     let _ = shutdown_tx.send(true);
     let _ = live_loop.await;
     stop_sideband_server(sideband).await;

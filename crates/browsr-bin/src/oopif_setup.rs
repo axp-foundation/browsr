@@ -35,37 +35,27 @@ fn resolve_renderer_child_binary_from(
     env_bin: Option<PathBuf>,
     current_exe: Option<PathBuf>,
 ) -> PathBuf {
-    if let Some(path) = env_bin
-        && path.is_file()
-    {
+    if let Some(path) = env_bin.filter(|p| p.is_file()) {
         return path;
     }
     let Some(exe) = current_exe else {
         return PathBuf::from("browsr");
     };
     let bin_name = format!("browsr{}", std::env::consts::EXE_SUFFIX);
-    if let Some(deps_dir) = exe.parent()
-        && deps_dir.file_name().and_then(|n| n.to_str()) == Some("deps")
-        && let Some(profile_dir) = deps_dir.parent()
-    {
-        let sibling = profile_dir.join(&bin_name);
-        if sibling.is_file() {
-            return sibling;
-        }
-    }
-    // Cargo 1.95+ build-dir layout places test harnesses under
-    // `<profile>/build/<crate>/<hash>/out/<test-bin>`.
-    if let Some(out_dir) = exe.parent()
-        && out_dir.file_name().and_then(|n| n.to_str()) == Some("out")
-        && let Some(profile_dir) = out_dir
-            .parent()
-            .and_then(|hash_dir| hash_dir.parent())
-            .and_then(|crate_dir| crate_dir.parent())
-            .filter(|build_dir| build_dir.file_name().and_then(|n| n.to_str()) == Some("build"))
-            .and_then(|build_dir| build_dir.parent())
-    {
-        let sibling = profile_dir.join(&bin_name);
-        if sibling.is_file() {
+    if let Some(p) = exe.parent() {
+        let name = p.file_name().and_then(|n| n.to_str());
+        let profile = if name == Some("deps") {
+            p.parent()
+        } else if name == Some("out") {
+            p.parent()
+                .and_then(|h| h.parent())
+                .and_then(|c| c.parent())
+                .filter(|b| b.file_name().and_then(|n| n.to_str()) == Some("build"))
+                .and_then(|b| b.parent())
+        } else {
+            None
+        };
+        if let Some(sibling) = profile.map(|d| d.join(&bin_name)).filter(|s| s.is_file()) {
             return sibling;
         }
     }
@@ -107,25 +97,30 @@ pub(crate) fn default_renderer_child_config(
 #[cfg(any(unix, windows))]
 pub(crate) fn default_oopif_bridge(
     profile_id: &str,
-    cookie_jar: Arc<Mutex<CookieJar>>,
-    web_storage: Option<Arc<PartitionedStorage>>,
-    allow_loopback: bool,
-    allow_degraded_sandbox: bool,
-    proxy_url: Option<String>,
-    browser_headers: bool,
+    _cookie_jar: Arc<Mutex<CookieJar>>,
+    _web_storage: Option<Arc<PartitionedStorage>>,
+    _allow_loopback: bool,
+    _allow_degraded_sandbox: bool,
+    _proxy_url: Option<String>,
+    _browser_headers: bool,
 ) -> Arc<OopifProcessPoolBridge> {
-    let config = default_renderer_child_config(
-        allow_loopback,
-        allow_degraded_sandbox,
-        proxy_url,
-        browser_headers,
-    );
-    Arc::new(OopifProcessPoolBridge::new(
-        profile_id,
-        config,
-        cookie_jar,
-        web_storage,
-    ))
+    #[cfg(unix)]
+    {
+        let cfg = default_renderer_child_config(
+            _allow_loopback,
+            _allow_degraded_sandbox,
+            _proxy_url,
+            _browser_headers,
+        );
+        Arc::new(OopifProcessPoolBridge::new(
+            profile_id,
+            cfg,
+            _cookie_jar,
+            _web_storage,
+        ))
+    }
+    #[cfg(not(unix))]
+    Arc::new(OopifProcessPoolBridge::in_memory(profile_id))
 }
 
 /// Construct an [`OopifProcessPoolBridge`] configured with optional offline HAR replay
