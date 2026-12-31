@@ -288,6 +288,7 @@ pub fn install_wasm_api(
     set_prop(vm, wasm_obj, "Global", JsValue::from_handle(glb_ctor))?;
     define_stateless_method(vm, wasm_obj, "compile", wasm_compile)?;
     define_stateless_method(vm, wasm_obj, "instantiate", wasm_instantiate)?;
+    define_stateless_method(vm, wasm_obj, "validate", wasm_validate)?;
 
     let wasm_val = JsValue::from_handle(wasm_obj);
     vm.set_global("WebAssembly", wasm_val);
@@ -538,6 +539,13 @@ fn wasm_module_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     let bytes = buffer_source_bytes(vm, arg(args, 0))?;
     let data = compile_module_from_bytes(vm, &bytes)?;
     Ok(JsValue::from_handle(build_module_object(vm, data)?))
+}
+
+fn wasm_validate(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let bytes = buffer_source_bytes(vm, arg(args, 0))?;
+    let engine = ensure_wasm_ready(vm)?;
+    let valid = Module::new(&engine, bytes).is_ok();
+    Ok(JsValue::from_bool(valid))
 }
 
 fn wasm_compile(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
