@@ -86,6 +86,7 @@ impl EphemeralHost {
             chrome_frame_renderer,
             redact_chrome_sensitive_rects,
             show_agent_takeover_banner,
+            local_hidpi_capture_limits: !show_agent_takeover_banner,
             ..BrowserServerOptions::default()
         };
         let state = match BrowserServerState::with_options(engine, options) {

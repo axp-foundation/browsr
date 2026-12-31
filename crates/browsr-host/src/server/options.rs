@@ -198,6 +198,12 @@ pub struct BrowserServerOptions {
     ///
     /// Defaults to `true`. Direct human-invoked CLI screenshots set this to `false`.
     pub show_agent_takeover_banner: bool,
+    /// Allow local HiDPI capture dimensions (`MAX_CANVAS_DIM`) and PNG size ceiling
+    /// (`MAX_LOCAL_PNG_CAPTURE_BYTES`) independently of `redact_chrome_sensitive_rects`.
+    ///
+    /// Defaults to `false` (agent sessions remain bounded by `HARD_CAPTURE_MAX_SIDE` and
+    /// `MAX_ENCODED_CAPTURE_BYTES`).
+    pub local_hidpi_capture_limits: bool,
     /// Optional outbound [`HostEvent`] channel receiving download lifecycle updates.
     pub download_event_tx: Option<tokio::sync::mpsc::Sender<HostEvent>>,
 }
@@ -230,6 +236,7 @@ impl BrowserServerOptions {
             chrome_frame_renderer: None,
             redact_chrome_sensitive_rects: true,
             show_agent_takeover_banner: true,
+            local_hidpi_capture_limits: false,
             download_event_tx: None,
         }
     }
@@ -279,6 +286,10 @@ impl std::fmt::Debug for BrowserServerOptions {
             .field(
                 "show_agent_takeover_banner",
                 &self.show_agent_takeover_banner,
+            )
+            .field(
+                "local_hidpi_capture_limits",
+                &self.local_hidpi_capture_limits,
             )
             .field("has_download_event_tx", &self.download_event_tx.is_some())
             .finish()

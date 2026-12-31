@@ -2685,6 +2685,7 @@ fn build_browser_runtime_with_options_uses_supplied_ledger_and_transfer_root() -
         chrome_frame_renderer: None,
         redact_chrome_sensitive_rects: true,
         show_agent_takeover_banner: true,
+        local_hidpi_capture_limits: false,
         download_event_tx: None,
     };
     let (_runtime, state) = build_browser_runtime_with_options(adapter, options)?;

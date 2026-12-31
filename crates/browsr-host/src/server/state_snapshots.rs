@@ -228,6 +228,25 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             .ok()
     }
 
+    /// Allocate the next unique tab identifier.
+    #[must_use]
+    pub fn alloc_tab_id(&self) -> u64 {
+        self.next_tab_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Return the current monotonic host state revision number.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.rev.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Allocate the next monotonic state revision number.
+    #[must_use]
+    pub fn next_rev(&self) -> u64 {
+        self.rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Return the authoritative owning window identifier for chrome layout.
     #[must_use]
     pub fn ui_window_id(&self) -> u64 {

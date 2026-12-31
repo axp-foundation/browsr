@@ -470,11 +470,12 @@ fn store_capture_artifact<A: EngineAdapter + 'static>(
     output_format: ScreenshotFormat,
 ) -> Result<InProcessOutput, AxpError> {
     let digest_hex = sha256_hex(rgba);
-    let max_png_bytes = if state.redact_chrome_sensitive_rects() {
-        MAX_ENCODED_CAPTURE_BYTES
-    } else {
-        MAX_LOCAL_PNG_CAPTURE_BYTES
-    };
+    let max_png_bytes =
+        if state.local_hidpi_capture_limits() || !state.redact_chrome_sensitive_rects() {
+            MAX_LOCAL_PNG_CAPTURE_BYTES
+        } else {
+            MAX_ENCODED_CAPTURE_BYTES
+        };
     let (bytes, media_type, ext) = match output_format {
         ScreenshotFormat::Png => (
             encode_rgba_png(width, height, rgba, max_png_bytes).map_err(exec_failed)?,
@@ -541,10 +542,10 @@ fn open_capture_barrier(
 }
 
 fn capture_max_side_ceiling<A: EngineAdapter + 'static>(state: &BrowserServerState<A>) -> u32 {
-    if state.redact_chrome_sensitive_rects() {
-        HARD_CAPTURE_MAX_SIDE
-    } else {
+    if state.local_hidpi_capture_limits() || !state.redact_chrome_sensitive_rects() {
         MAX_CANVAS_DIM
+    } else {
+        HARD_CAPTURE_MAX_SIDE
     }
 }
 

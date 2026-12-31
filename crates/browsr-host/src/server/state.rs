@@ -119,8 +119,8 @@ pub struct BrowserServerState<A: EngineAdapter + 'static> {
     pub(super) permission_prompts: Arc<PermissionPromptCoordinator>,
     pub(super) crash_store: Arc<CrashStore>,
     pub(crate) command_idempotency: StdMutex<CommandIdempotencyStore>,
-    next_tab_id: AtomicU64,
-    rev: AtomicU64,
+    pub(super) next_tab_id: AtomicU64,
+    pub(super) rev: AtomicU64,
     pub(crate) domain_revs: crate::server::domain_revs::DomainRevTracker,
     pub(super) host_event_tx: Option<tokio::sync::mpsc::Sender<browsr_proto::HostEvent>>,
     pub(super) state_store: StdMutex<Option<HostStateStore>>,
@@ -139,6 +139,7 @@ pub struct BrowserServerState<A: EngineAdapter + 'static> {
     chrome_frame_renderer: Option<Arc<dyn ChromeFrameRenderer>>,
     redact_chrome_sensitive_rects: bool,
     show_agent_takeover_banner: bool,
+    local_hidpi_capture_limits: bool,
 }
 
 impl<A: EngineAdapter + 'static> BrowserServerState<A> {
@@ -258,6 +259,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             chrome_frame_renderer: options.chrome_frame_renderer,
             redact_chrome_sensitive_rects: options.redact_chrome_sensitive_rects,
             show_agent_takeover_banner: options.show_agent_takeover_banner,
+            local_hidpi_capture_limits: options.local_hidpi_capture_limits,
         })
     }
 
@@ -318,6 +320,12 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     #[must_use]
     pub(crate) const fn show_agent_takeover_banner(&self) -> bool {
         self.show_agent_takeover_banner
+    }
+
+    /// Return whether `browser.capture` allows local HiDPI dimensions and PNG limits.
+    #[must_use]
+    pub(crate) const fn local_hidpi_capture_limits(&self) -> bool {
+        self.local_hidpi_capture_limits
     }
 
     /// Acquire an optional offscreen capture permit from the configured gate.
@@ -752,24 +760,6 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     #[must_use]
     pub const fn session_key(&self) -> &SessionKey {
         &self.session_key
-    }
-
-    /// Allocate the next unique tab identifier.
-    #[must_use]
-    pub fn alloc_tab_id(&self) -> u64 {
-        self.next_tab_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    /// Return the current monotonic host state revision number.
-    #[must_use]
-    pub fn revision(&self) -> u64 {
-        self.rev.load(Ordering::Acquire)
-    }
-
-    /// Allocate the next monotonic state revision number.
-    #[must_use]
-    pub fn next_rev(&self) -> u64 {
-        self.rev.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Seal a node identity into a lowercase hex-encoded `OpaqueRef` string.
