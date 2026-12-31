@@ -21,12 +21,12 @@ pub(super) struct PaneTextureSlot {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PaneUpload<'a> {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) rgba: &'a [u8],
-    pub(super) damage: DamageRect,
-    pub(super) generation: u64,
+pub(crate) struct PaneUpload<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: &'a [u8],
+    pub(crate) damage: DamageRect,
+    pub(crate) generation: u64,
 }
 
 /// Resolve the upload sub-rectangle for a pane frame, promoting partial damage to a full

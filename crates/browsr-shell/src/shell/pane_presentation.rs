@@ -1,6 +1,7 @@
 //! Single authoritative per-pane presentation model shared by CPU and GPU compositors.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use browsr_present::{DamageRect, ViewerInputEvent};
 
@@ -111,7 +112,7 @@ pub(crate) fn record_pane_frame_entry(
     width: u32,
     height: u32,
     damage: DamageRect,
-    rgba: Vec<u8>,
+    rgba: Arc<[u8]>,
 ) -> u64 {
     let generation = pane_frames
         .get(&tab_id)
@@ -139,8 +140,8 @@ pub struct PaneFrameEntry {
     pub height: u32,
     /// Damaged sub-rectangle of the frame.
     pub damage: DamageRect,
-    /// Raw RGBA pixel bytes.
-    pub rgba: Vec<u8>,
+    /// Raw RGBA pixel bytes shared without cloning via [`Arc`].
+    pub rgba: Arc<[u8]>,
     /// Monotonic generation assigned when this frame arrived.
     pub generation: u64,
 }
@@ -621,7 +622,7 @@ mod tests {
                 width: 4,
                 height: 4,
             },
-            rgba: vec![0; 64],
+            rgba: Arc::from(vec![0; 64]),
             generation,
         };
         let mut frames = HashMap::new();
@@ -776,15 +777,15 @@ mod tests {
             height: 100,
         };
         assert_eq!(
-            record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]),
+            record_pane_frame_entry(&mut frames, 1, 200, 100, partial, Arc::from([0u8; 4])),
             1
         );
         assert_eq!(
-            record_pane_frame_entry(&mut frames, 2, 200, 100, partial, vec![0; 4]),
+            record_pane_frame_entry(&mut frames, 2, 200, 100, partial, Arc::from([0u8; 4])),
             1
         );
-        let a2 = record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]);
-        let b2 = record_pane_frame_entry(&mut frames, 2, 200, 100, partial, vec![0; 4]);
+        let a2 = record_pane_frame_entry(&mut frames, 1, 200, 100, partial, Arc::from([0u8; 4]));
+        let b2 = record_pane_frame_entry(&mut frames, 2, 200, 100, partial, Arc::from([0u8; 4]));
         assert_eq!((a2, b2), (2, 2));
         assert_eq!(
             crate::gpu::resolve_pane_upload_rect(partial, 200, 100, false, 1, a2),
@@ -795,10 +796,10 @@ mod tests {
             Some(partial)
         );
         assert_eq!(
-            record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]),
+            record_pane_frame_entry(&mut frames, 1, 200, 100, partial, Arc::from([0u8; 4])),
             3
         );
-        let a4 = record_pane_frame_entry(&mut frames, 1, 200, 100, partial, vec![0; 4]);
+        let a4 = record_pane_frame_entry(&mut frames, 1, 200, 100, partial, Arc::from([0u8; 4]));
         assert_eq!(a4, 4);
         assert_eq!(
             crate::gpu::resolve_pane_upload_rect(partial, 200, 100, false, 2, a4),

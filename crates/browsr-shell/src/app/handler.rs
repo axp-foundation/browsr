@@ -74,7 +74,7 @@ pub struct ShellApp {
     transport_state: TransportState,
     pub(super) modifiers: ModifiersState,
     transform: ViewportTransform,
-    pub(super) latest_web_frame: Option<(u32, u32, DamageRect, Vec<u8>)>,
+    pub(super) latest_web_frame: Option<(u32, u32, DamageRect, Arc<[u8]>)>,
     pub(super) pane_frames: HashMap<u64, crate::shell::pane_presentation::PaneFrameEntry>,
     pub(super) web_pane_valid: bool,
     web_pane_generation: u64,
@@ -257,11 +257,11 @@ impl ShellApp {
         let web_slice = self
             .latest_web_frame
             .as_ref()
-            .map(|(w, h, _, rgba)| (*w, *h, rgba.as_slice()));
+            .map(|(w, h, _, rgba)| (*w, *h, rgba.as_ref()));
         let web_panes: Vec<(u64, u32, u32, &[u8])> = self
             .pane_frames
             .iter()
-            .map(|(&id, e)| (id, e.width, e.height, e.rgba.as_slice()))
+            .map(|(&id, e)| (id, e.width, e.height, e.rgba.as_ref()))
             .collect();
         let mut frame_io = FrameCompositeIo {
             state: &mut self.state,
@@ -370,7 +370,7 @@ impl ShellApp {
                 *width,
                 *height,
                 *damage,
-                rgba.clone(),
+                Arc::clone(rgba),
             );
         }
     }
@@ -770,5 +770,46 @@ mod tests {
         assert!(!dbg.contains("secret-surface"));
         assert!(!dbg.contains("secret-control"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn record_pane_frame_shares_arc_pointer_with_latest_web_frame() {
+        let mut app = ShellApp::new(ShellLaunchConfig::default());
+        app.state.reconcile_host_tabs(
+            &[(1, "Example".to_owned(), "https://example.com".to_owned())],
+            Some(1),
+        );
+        let shared: Arc<[u8]> = Arc::from(vec![0xAAu8; 4 * 4 * 4]);
+        let ev = ShellUserEvent::Frame {
+            tab_id: 1,
+            width: 4,
+            height: 4,
+            damage: DamageRect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            rgba: Arc::clone(&shared),
+            devtools: None,
+        };
+        app.record_pane_frame(&ev);
+        let mut chrome_dirty = false;
+        let _ = apply_user_event(
+            ev,
+            &mut app.latest_web_frame,
+            &mut app.web_pane_generation,
+            &mut app.web_pane_valid,
+            &mut app.state,
+            true,
+            &mut chrome_dirty,
+            &mut app.interaction.active_dialog_request,
+            &mut app.pending_commands,
+            &mut app.host_revision,
+        );
+        let pane_rgba = &app.pane_frames.get(&1).expect("pane frame").rgba;
+        let latest_rgba = &app.latest_web_frame.as_ref().expect("latest frame").3;
+        assert!(Arc::ptr_eq(&shared, pane_rgba));
+        assert!(Arc::ptr_eq(pane_rgba, latest_rgba));
     }
 }

@@ -2,8 +2,9 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -57,8 +58,8 @@ pub enum ShellUserEvent {
         height: u32,
         /// Dirty rectangle covered by this frame.
         damage: DamageRect,
-        /// Copied RGBA8 pixel bytes.
-        rgba: Vec<u8>,
+        /// Shared RGBA8 pixel bytes.
+        rgba: Arc<[u8]>,
         /// Optional live DevTools snapshot associated with this frame.
         devtools: Option<Box<DevToolsSnapshot>>,
     },
@@ -328,7 +329,7 @@ impl ConnectedReader {
                             width: meta.width,
                             height: meta.height,
                             damage: meta.damage,
-                            rgba: Vec::new(),
+                            rgba: Arc::from([]),
                             devtools: None,
                         },
                     })
@@ -346,7 +347,7 @@ impl ConnectedReader {
                             width: meta.width,
                             height: meta.height,
                             damage: meta.damage,
-                            rgba,
+                            rgba: Arc::from(rgba),
                             devtools: meta.devtools.map(Box::new),
                         },
                     })

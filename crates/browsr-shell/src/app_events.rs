@@ -74,7 +74,7 @@ pub(crate) fn wake_event_loop(proxy_slot: &Arc<Mutex<Option<EventLoopProxy<Shell
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_user_event(
     event: ShellUserEvent,
-    latest_web_frame: &mut Option<(u32, u32, DamageRect, Vec<u8>)>,
+    latest_web_frame: &mut Option<(u32, u32, DamageRect, Arc<[u8]>)>,
     web_pane_generation: &mut u64,
     web_pane_valid: &mut bool,
     state: &mut ShellState,
@@ -984,7 +984,7 @@ mod tests {
                 width: 4,
                 height: 4,
             },
-            vec![255u8; 64],
+            Arc::from(vec![255u8; 64]),
         ));
         let mut web_gen = 1u64;
         let mut web_valid = true;

@@ -29,6 +29,7 @@ use self::sdf::{
 
 #[path = "gpu_pane_slots.rs"]
 mod pane_slots;
+pub(crate) use self::pane_slots::PaneUpload;
 #[cfg(test)]
 pub(crate) use self::pane_slots::resolve_pane_upload_rect;
 use self::pane_slots::{
@@ -247,6 +248,15 @@ impl WindowGpuSurface {
         self.pane_textures
             .get(&tab_id)
             .map(|s| s.uploaded_generation)
+    }
+
+    /// Upload a partial damage rectangle into `tab_id`'s GPU texture directly from a borrowed slice.
+    pub(crate) fn upload_pane_damage_slice(
+        &mut self,
+        tab_id: u64,
+        upload: PaneUpload<'_>,
+    ) -> Result<(), ShellError> {
+        upload_pane_slot(&self.shared, &mut self.pane_textures, tab_id, upload)
     }
 
     /// Upload a partial damage rectangle into the GPU texture owned by `tab_id`.

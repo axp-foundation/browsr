@@ -2,6 +2,7 @@
 //! and headless software fallback compositing for [`WindowCtx`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use browsr_present::{DamageRect, ViewportTransform};
@@ -185,7 +186,7 @@ pub(crate) fn render_window_frame(
     state: &mut ShellState,
     ctx: &mut WindowCtx,
     system_dark: bool,
-    latest_web_frame: Option<&(u32, u32, DamageRect, Vec<u8>)>,
+    latest_web_frame: Option<&(u32, u32, DamageRect, Arc<[u8]>)>,
     pane_frames: &mut HashMap<u64, PaneFrameEntry>,
     web_pane_valid: &mut bool,
     sideband: Option<&crate::sideband_bridge::SidebandBridgeHandle>,
@@ -201,6 +202,8 @@ pub(crate) fn render_window_frame(
     #[cfg(not(target_os = "linux"))]
     let _ = sideband;
     #[cfg(target_os = "linux")]
+    let mut direct_memfd_tab: Option<u64> = None;
+    #[cfg(target_os = "linux")]
     if let Some(ref mf) = memfd_frame {
         if let Some(dt) = mf.devtools.as_ref() {
             state.devtools.apply_snapshot((**dt).clone());
@@ -212,14 +215,18 @@ pub(crate) fn render_window_frame(
             mf.tab_id
         };
         if !mf.as_rgba_slice().is_empty() {
-            crate::shell::pane_presentation::record_pane_frame_entry(
-                pane_frames,
-                key,
-                mf.width,
-                mf.height,
-                mf.damage,
-                mf.as_rgba_slice().to_vec(),
-            );
+            if ctx.gpu.is_some() {
+                direct_memfd_tab = Some(key);
+            } else {
+                crate::shell::pane_presentation::record_pane_frame_entry(
+                    pane_frames,
+                    key,
+                    mf.width,
+                    mf.height,
+                    mf.damage,
+                    Arc::from(mf.as_rgba_slice().to_vec()),
+                );
+            }
         }
         let any_web = should_draw_web_pane(state, true);
         if any_web {
@@ -238,22 +245,29 @@ pub(crate) fn render_window_frame(
             memfd_frame
                 .as_ref()
                 .map(|f| (f.width, f.height, f.damage, f.as_rgba_slice()))
-                .or_else(|| {
-                    latest_web_frame.map(|(w, h, dmg, rgba)| (*w, *h, *dmg, rgba.as_slice()))
-                })
+                .or_else(|| latest_web_frame.map(|(w, h, dmg, rgba)| (*w, *h, *dmg, rgba.as_ref())))
         }
         #[cfg(not(target_os = "linux"))]
         {
-            latest_web_frame.map(|(w, h, dmg, rgba)| (*w, *h, *dmg, rgba.as_slice()))
+            latest_web_frame.map(|(w, h, dmg, rgba)| (*w, *h, *dmg, rgba.as_ref()))
         }
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    let direct_memfd = direct_memfd_tab.and_then(|tab_id| {
+        memfd_frame
+            .as_ref()
+            .map(|f| (tab_id, f.width, f.height, f.damage, f.as_rgba_slice()))
+    });
+    #[cfg(not(target_os = "linux"))]
+    let direct_memfd: Option<(u64, u32, u32, DamageRect, &[u8])> = None;
 
     if ctx.gpu.is_some() {
         let gpu_input = GpuFrameInput {
             draw_web,
             web_upload,
+            direct_memfd,
             pane_frames,
         };
         render_window_frame_gpu(
@@ -267,7 +281,7 @@ pub(crate) fn render_window_frame(
     } else if ctx.dirty.any_visual() || ctx.last_layout.is_none() {
         let web_panes: Vec<(u64, u32, u32, &[u8])> = pane_frames
             .iter()
-            .map(|(&id, e)| (id, e.width, e.height, e.rgba.as_slice()))
+            .map(|(&id, e)| (id, e.width, e.height, e.rgba.as_ref()))
             .collect();
         render_window_frame_headless_fallback(
             state,
@@ -355,6 +369,7 @@ fn finish_window_frame_sync(
 struct GpuFrameInput<'a> {
     draw_web: bool,
     web_upload: Option<(u32, u32, DamageRect, &'a [u8])>,
+    direct_memfd: Option<(u64, u32, u32, DamageRect, &'a [u8])>,
     pane_frames: &'a HashMap<u64, PaneFrameEntry>,
 }
 
@@ -369,6 +384,7 @@ fn render_window_frame_gpu(
     let GpuFrameInput {
         draw_web,
         web_upload,
+        direct_memfd,
         pane_frames,
     } = input;
     let Some(gpu) = ctx.gpu.as_mut() else {
@@ -415,20 +431,15 @@ fn render_window_frame_gpu(
             ctx.cached_scene.draw_content = false;
         }
         if draw_web {
-            let dirty_ids = visible_dirty_pane_ids(state, ctx.last_layout.as_ref(), pane_frames, {
-                let g = &*gpu;
-                move |id| g.pane_uploaded_generation(id)
-            });
-            for tab_id in dirty_ids {
-                if let Some(entry) = pane_frames.get(&tab_id) {
-                    gpu.upload_pane_damage(tab_id, entry)?;
-                }
-            }
-            if ctx.dirty.contains(DirtyFlags::CONTENT)
-                && let Some((w, h, dmg, rgba)) = web_upload
-            {
-                gpu.upload_damage(w, h, rgba, dmg)?;
-            }
+            upload_gpu_web_panes(
+                gpu,
+                state,
+                ctx.last_layout.as_ref(),
+                ctx.dirty.contains(DirtyFlags::CONTENT),
+                direct_memfd,
+                pane_frames,
+                web_upload,
+            )?;
         }
         ctx.dirty.remove(
             DirtyFlags::CHROME
@@ -456,6 +467,49 @@ fn render_window_frame_gpu(
     }
     // A menu can close under a pointer that does not move.
     ctx.refresh_cursor();
+    Ok(())
+}
+
+fn upload_gpu_web_panes(
+    gpu: &mut WindowGpuSurface,
+    state: &ShellState,
+    layout: Option<&ShellLayout>,
+    content_dirty: bool,
+    direct_memfd: Option<(u64, u32, u32, DamageRect, &[u8])>,
+    pane_frames: &HashMap<u64, PaneFrameEntry>,
+    web_upload: Option<(u32, u32, DamageRect, &[u8])>,
+) -> Result<(), ShellError> {
+    if let Some((tab_id, width, height, damage, rgba)) = direct_memfd {
+        let generation = gpu
+            .pane_uploaded_generation(tab_id)
+            .unwrap_or(0)
+            .saturating_add(1);
+        gpu.upload_pane_damage_slice(
+            tab_id,
+            crate::gpu::PaneUpload {
+                width,
+                height,
+                rgba,
+                damage,
+                generation,
+            },
+        )?;
+    }
+    let direct_id = direct_memfd.map(|(id, ..)| id);
+    let dirty_ids = visible_dirty_pane_ids(state, layout, pane_frames, {
+        let g = &*gpu;
+        move |id| g.pane_uploaded_generation(id)
+    });
+    for tab_id in dirty_ids {
+        if Some(tab_id) != direct_id
+            && let Some(entry) = pane_frames.get(&tab_id)
+        {
+            gpu.upload_pane_damage(tab_id, entry)?;
+        }
+    }
+    if content_dirty && let Some((w, h, dmg, rgba)) = web_upload {
+        gpu.upload_damage(w, h, rgba, dmg)?;
+    }
     Ok(())
 }
 
