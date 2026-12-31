@@ -101,6 +101,8 @@ pub struct DomBridgeState {
     pub(crate) next_timer_id: u64,
     pub(crate) next_observer_id: u64,
     pub(crate) event_dispatch_depth: usize,
+    /// Elements whose `click()` call is still running.
+    pub(crate) running_clicks: Vec<ElementHandle>,
     pub(crate) submitted_forms: Vec<String>,
     pub(crate) fetch_cache: FetchCacheMap,
     pub(crate) pending_fetches: Vec<JsPendingFetch>,
@@ -182,6 +184,7 @@ impl DomBridgeState {
             next_timer_id: 1,
             next_observer_id: 1,
             event_dispatch_depth: 0,
+            running_clicks: Vec::new(),
             submitted_forms: Vec::new(),
             fetch_cache,
             pending_fetches: Vec::new(),

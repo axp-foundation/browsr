@@ -247,6 +247,22 @@ fn canceled_checkbox_click_restores_the_old_state() {
     assert_eq!(run(body, script).1, "true|false|true");
 }
 
+/// The click of the checkbox bubbles to the tile, whose listener clicks the checkbox again.
+#[test]
+fn script_click_does_nothing_while_a_click_on_the_element_runs() {
+    let (_, text) = run(
+        r#"<div id="tile"><input type="checkbox" id="c"></div>"#,
+        "var runs = 0; var seen = [];
+         id('tile').addEventListener('click', function () { runs++; id('c').click(); });
+         for (var i = 0; i < 2; i++) {
+             id('tile').click();
+             seen.push(runs + ' ' + id('c').checked);
+         }
+         out.textContent = seen.join();",
+    );
+    assert_eq!(text, "2 true,4 false");
+}
+
 #[test]
 fn label_click_reaches_its_control_once() {
     let body = r#"<label id="l" for="c">t</label><input id="c" type="checkbox">"#;
