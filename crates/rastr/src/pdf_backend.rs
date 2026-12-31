@@ -1,11 +1,51 @@
-//! Pure-Rust single-page PDF 1.4 encoder for RGBA8 viewport frames.
+//! Pure-Rust single-page PDF 1.4 encoder and [`PdfBackend`] wrapper.
 
 use std::io::Write;
+#[cfg(feature = "cpu")]
+use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
+#[cfg(feature = "cpu")]
+use crate::cpu_backend::VelloCpuBackend;
+#[cfg(feature = "cpu")]
+use crate::display_list::DisplayList;
 use crate::error::RastrError;
+
+/// PDF backend rendering a [`DisplayList`] through [`VelloCpuBackend`] into a single-page PDF 1.4
+/// document with a `FlateDecode` RGB image XObject.
+#[cfg(feature = "cpu")]
+#[derive(Debug, Default)]
+pub struct PdfBackend {
+    cpu: VelloCpuBackend,
+}
+
+#[cfg(feature = "cpu")]
+impl PdfBackend {
+    /// Construct a new PDF backend.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register raw SFNT font bytes under `font_id` for [`crate::DisplayOp::DrawGlyphRun`].
+    pub fn register_font(&mut self, font_id: u64, bytes: Arc<[u8]>) {
+        self.cpu.register_font(font_id, bytes);
+    }
+
+    /// Render `list` at `width x height` and encode the resulting frame as a single-page PDF 1.4
+    /// document.
+    pub fn render_pdf(
+        &self,
+        list: &DisplayList,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, RastrError> {
+        let rgba = self.cpu.render_list(list, (width, height), 1.0)?;
+        encode_rgb_pdf_page(width, height, &rgba)
+    }
+}
 
 /// Encode an RGBA8 frame into a valid single-page PDF 1.4 document with
 /// a `FlateDecode` RGB image XObject.

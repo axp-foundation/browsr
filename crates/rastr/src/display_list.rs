@@ -82,6 +82,40 @@ impl Affine2D {
             coeffs: [1.0, 0.0, 0.0, 1.0, dx, dy],
         }
     }
+
+    /// Scale transform by `(sx, sy)`.
+    #[must_use]
+    pub const fn scale(sx: f64, sy: f64) -> Self {
+        Self {
+            coeffs: [sx, 0.0, 0.0, sy, 0.0, 0.0],
+        }
+    }
+
+    /// Rotation transform by `radians` counter-clockwise around the origin.
+    #[must_use]
+    pub fn rotate(radians: f64) -> Self {
+        let (sin, cos) = radians.sin_cos();
+        Self {
+            coeffs: [cos, sin, -sin, cos, 0.0, 0.0],
+        }
+    }
+
+    /// Compose `self * other` (applies `other` first, then `self`).
+    #[must_use]
+    pub const fn multiply(self, other: Self) -> Self {
+        let [a1, b1, c1, d1, e1, f1] = self.coeffs;
+        let [a2, b2, c2, d2, e2, f2] = other.coeffs;
+        Self {
+            coeffs: [
+                a1 * a2 + c1 * b2,
+                b1 * a2 + d1 * b2,
+                a1 * c2 + c1 * d2,
+                b1 * c2 + d1 * d2,
+                a1 * e2 + c1 * f2 + e1,
+                b1 * e2 + d1 * f2 + f1,
+            ],
+        }
+    }
 }
 
 impl Default for Affine2D {
@@ -112,11 +146,54 @@ pub enum BlendMode {
     Screen,
 }
 
+/// Single color stop in a linear or radial gradient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientStop {
+    /// Normalized stop offset (`0.0..=1.0`).
+    pub offset: f32,
+    /// Stop color in non-premultiplied RGBA8 sRGB.
+    pub color: Color,
+}
+
+/// Edge-extension behavior outside a gradient's nominal bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ExtendMode {
+    /// Clamp to the first or last stop color.
+    #[default]
+    Pad,
+    /// Tile the gradient periodically.
+    Repeat,
+    /// Mirror the gradient symmetrically.
+    Reflect,
+}
+
 /// Paint source used for fills and strokes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
     /// Solid sRGB color.
     Solid(Color),
+    /// Linear gradient between `start` and `end` in local coordinates.
+    LinearGradient {
+        /// Starting endpoint `(x, y)`.
+        start: (f64, f64),
+        /// Ending endpoint `(x, y)`.
+        end: (f64, f64),
+        /// Ordered gradient stops.
+        stops: Vec<GradientStop>,
+        /// Edge extension mode.
+        extend: ExtendMode,
+    },
+    /// Radial gradient centered at `center` with `radius` in local coordinates.
+    RadialGradient {
+        /// Center point `(x, y)`.
+        center: (f64, f64),
+        /// Outer radius in logical pixels.
+        radius: f64,
+        /// Ordered gradient stops.
+        stops: Vec<GradientStop>,
+        /// Edge extension mode.
+        extend: ExtendMode,
+    },
 }
 
 /// Stroke width configuration.

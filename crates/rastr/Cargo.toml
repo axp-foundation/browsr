@@ -22,5 +22,8 @@ skrifa = { workspace = true, optional = true }
 thiserror = { workspace = true }
 vello_cpu = { workspace = true, optional = true }
 
+[dev-dependencies]
+flate2 = { workspace = true }
+
 [lints]
 workspace = true
