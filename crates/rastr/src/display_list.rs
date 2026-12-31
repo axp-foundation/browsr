@@ -333,6 +333,19 @@ impl DisplayList {
         Self { ops: Vec::new() }
     }
 
+    /// Construct an empty display list pre-allocated for `capacity` commands.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            ops: Vec::with_capacity(capacity),
+        }
+    }
+
+    /// Remove all recorded commands while keeping allocated capacity for reuse.
+    pub fn clear(&mut self) {
+        self.ops.clear();
+    }
+
     /// Append one command to the display list.
     pub fn push(&mut self, op: DisplayOp) {
         self.ops.push(op);

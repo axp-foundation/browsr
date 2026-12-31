@@ -1,6 +1,7 @@
 //! Pure-CPU `vello_cpu` backend rendering a [`DisplayList`] into straight RGBA8 bytes.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use skrifa::instance::{LocationRef, Size};
@@ -24,10 +25,33 @@ use crate::display_list::{
 use crate::error::RastrError;
 use crate::outline::OffsetFlipPen;
 
-/// Software rasterizer wrapping `vello_cpu::RenderContext`.
-#[derive(Debug, Default)]
+/// Software rasterizer wrapping `vello_cpu::RenderContext` with reusable scratch buffers.
+#[derive(Default)]
 pub struct VelloCpuBackend {
     fonts: HashMap<u64, Arc<[u8]>>,
+    cached_ctx: Option<(u16, u16, RenderContext)>,
+    scratch_path: BezPath,
+    transform_stack: Vec<(Affine, bool)>,
+}
+
+impl fmt::Debug for VelloCpuBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VelloCpuBackend")
+            .field("font_count", &self.fonts.len())
+            .field(
+                "cached_size",
+                &self.cached_ctx.as_ref().map(|(w, h, _)| (*w, *h)),
+            )
+            .finish()
+    }
+}
+
+struct RenderScratch<'a> {
+    ctx: &'a mut RenderContext,
+    resources: &'a mut Resources,
+    fonts: &'a HashMap<u64, Arc<[u8]>>,
+    path: &'a mut BezPath,
+    transform_stack: &'a mut Vec<(Affine, bool)>,
 }
 
 impl VelloCpuBackend {
@@ -49,50 +73,80 @@ impl VelloCpuBackend {
         size: (u32, u32),
         scale: f32,
     ) -> Result<Vec<u8>, RastrError> {
-        let (width, height) = size;
-        let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
-            return Err(RastrError::InvalidDimensions { width, height });
-        };
-        if w == 0 || h == 0 {
-            return Err(RastrError::InvalidDimensions { width, height });
-        }
+        let (w, h) = validate_dimensions(size)?;
         let mut ctx = RenderContext::new(w, h);
-        let mut resources = Resources::new();
-        let s = if scale.is_finite() && scale > 0.0 {
-            f64::from(scale)
-        } else {
-            1.0
-        };
-        let base_transform = if (s - 1.0).abs() > f64::EPSILON {
-            Affine::scale(s)
-        } else {
-            Affine::IDENTITY
-        };
-        if base_transform != Affine::IDENTITY {
-            ctx.set_transform(base_transform);
-        }
-        let mut transform_stack = vec![base_transform];
-        for op in &list.ops {
-            execute_op(
-                &mut ctx,
-                &mut resources,
-                &self.fonts,
-                &mut transform_stack,
-                op,
-            )?;
-        }
-        ctx.flush();
-        let mut pixmap = Pixmap::new(w, h);
-        ctx.render_with(
-            &mut pixmap,
-            &mut resources,
-            RasterizerSettings {
-                target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
-                ..Default::default()
-            },
-        );
-        Ok(pixmap.take_rgba8(ImageAlphaType::Alpha))
+        let mut path = BezPath::new();
+        let mut transform_stack = Vec::with_capacity(8);
+        render_into(
+            &mut ctx,
+            &self.fonts,
+            &mut path,
+            &mut transform_stack,
+            list,
+            (w, h),
+            scale,
+        )
     }
+}
+
+fn validate_dimensions(size: (u32, u32)) -> Result<(u16, u16), RastrError> {
+    let (width, height) = size;
+    let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
+        return Err(RastrError::InvalidDimensions { width, height });
+    };
+    if w == 0 || h == 0 {
+        return Err(RastrError::InvalidDimensions { width, height });
+    }
+    Ok((w, h))
+}
+
+fn render_into(
+    ctx: &mut RenderContext,
+    fonts: &HashMap<u64, Arc<[u8]>>,
+    scratch_path: &mut BezPath,
+    transform_stack: &mut Vec<(Affine, bool)>,
+    list: &DisplayList,
+    size: (u16, u16),
+    scale: f32,
+) -> Result<Vec<u8>, RastrError> {
+    let (w, h) = size;
+    let mut resources = Resources::new();
+    let s = if scale.is_finite() && scale > 0.0 {
+        f64::from(scale)
+    } else {
+        1.0
+    };
+    let base_transform = if (s - 1.0).abs() > f64::EPSILON {
+        Affine::scale(s)
+    } else {
+        Affine::IDENTITY
+    };
+    if base_transform != Affine::IDENTITY {
+        ctx.set_transform(base_transform);
+    }
+    transform_stack.clear();
+    transform_stack.push((base_transform, false));
+    let mut scratch = RenderScratch {
+        ctx,
+        resources: &mut resources,
+        fonts,
+        path: scratch_path,
+        transform_stack,
+    };
+    for op in &list.ops {
+        execute_op(&mut scratch, op)?;
+    }
+    scratch.ctx.flush();
+    let mut pixmap = Pixmap::new(w, h);
+    scratch.ctx.render_with(
+        &mut pixmap,
+        scratch.resources,
+        RasterizerSettings {
+            target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
+            ..Default::default()
+        },
+    );
+    Ok(pixmap.take_rgba8(ImageAlphaType::Alpha))
 }
 
 fn to_alpha_color(c: Color) -> AlphaColor<Srgb> {
@@ -211,15 +265,22 @@ fn draw_image(ctx: &mut RenderContext, src_width: u32, src_height: u32, rgba: &[
     ctx.reset_paint_transform();
 }
 
+fn write_rounded_rect_path(path: &mut BezPath, rect: Rect, radii: CornerRadii) {
+    use vello_cpu::kurbo::Shape;
+    path.truncate(0);
+    let rr = RoundedRect::from_rect(to_krect(rect), to_radii(radii));
+    path.extend(rr.path_elements(0.1));
+}
+
 fn draw_shadow(
     ctx: &mut RenderContext,
+    path: &mut BezPath,
     rect: Rect,
     radii: CornerRadii,
     offset: (f64, f64),
     blur: f64,
     color: Color,
 ) {
-    use vello_cpu::kurbo::Shape;
     let base_rect = Rect::new(
         rect.x + offset.0,
         rect.y + offset.1,
@@ -233,10 +294,8 @@ fn draw_shadow(
     };
     if safe_blur <= 0.0 {
         ctx.set_paint(to_alpha_color(color));
-        let rr = RoundedRect::from_rect(to_krect(base_rect), to_radii(radii));
-        let mut path = BezPath::new();
-        path.extend(rr.path_elements(0.1));
-        ctx.fill_path(&path);
+        write_rounded_rect_path(path, base_rect, radii);
+        ctx.fill_path(path);
         return;
     }
     let passes = 5usize;
@@ -262,10 +321,8 @@ fn draw_shadow(
             bottom_right: radii.bottom_right + expand,
             bottom_left: radii.bottom_left + expand,
         };
-        let rr = RoundedRect::from_rect(to_krect(expanded_rect), to_radii(expanded_radii));
-        let mut path = BezPath::new();
-        path.extend(rr.path_elements(0.1));
-        ctx.fill_path(&path);
+        write_rounded_rect_path(path, expanded_rect, expanded_radii);
+        ctx.fill_path(path);
     }
 }
 
@@ -280,6 +337,7 @@ struct GlyphRun<'a> {
 fn draw_glyph_run(
     ctx: &mut RenderContext,
     fonts: &HashMap<u64, Arc<[u8]>>,
+    path: &mut BezPath,
     current_transform: Affine,
     run: &GlyphRun<'_>,
 ) -> Result<(), RastrError> {
@@ -298,49 +356,47 @@ fn draw_glyph_run(
         1.0
     });
     let location = LocationRef::default();
-    let mut path = BezPath::new();
+    path.truncate(0);
     for g in run.glyphs {
         let gid = GlyphId::new(g.glyph_id);
         let outline = outlines.get(gid).ok_or(RastrError::MissingGlyphOutline {
             font_id: run.font_id,
             glyph_id: g.glyph_id,
         })?;
-        let mut pen = OffsetFlipPen::new(&mut path, g.x, g.y);
+        let mut pen = OffsetFlipPen::new(path, g.x, g.y);
         let _ = outline.draw(DrawSettings::unhinted(size, location), &mut pen);
     }
     if !path.is_empty() {
         ctx.set_transform(current_transform * Affine::new(run.transform.coeffs));
         apply_paint(ctx, run.paint);
-        ctx.fill_path(&path);
+        ctx.fill_path(path);
         ctx.set_transform(current_transform);
     }
     Ok(())
 }
 
-fn rounded_rect_path(rect: Rect, radii: CornerRadii) -> BezPath {
-    use vello_cpu::kurbo::Shape;
-    let rr = RoundedRect::from_rect(to_krect(rect), to_radii(radii));
-    let mut path = BezPath::new();
-    path.extend(rr.path_elements(0.1));
-    path
-}
-
 fn execute_layer_push(
     ctx: &mut RenderContext,
-    transform_stack: &mut Vec<Affine>,
+    transform_stack: &mut Vec<(Affine, bool)>,
     transform: Affine2D,
     opacity: f32,
     blend: BlendMode,
 ) {
-    let parent = transform_stack.last().copied().unwrap_or(Affine::IDENTITY);
+    let parent = transform_stack
+        .last()
+        .map_or(Affine::IDENTITY, |&(aff, _)| aff);
     let next = parent * Affine::new(transform.coeffs);
-    transform_stack.push(next);
     ctx.set_transform(next);
     let clamped = opacity.clamp(0.0, 1.0);
-    if blend == BlendMode::Normal {
+    let is_opaque = (clamped - 1.0).abs() <= f32::EPSILON;
+    let pushed_layer = if blend == BlendMode::Normal && is_opaque {
+        false
+    } else if blend == BlendMode::Normal {
         ctx.push_opacity_layer(clamped);
-    } else if (clamped - 1.0).abs() <= f32::EPSILON {
+        true
+    } else if is_opaque {
         ctx.push_blend_layer(to_peniko_blend(blend));
+        true
     } else {
         ctx.push_layer(
             None,
@@ -349,53 +405,57 @@ fn execute_layer_push(
             None,
             None,
         );
-    }
+        true
+    };
+    transform_stack.push((next, pushed_layer));
 }
 
-fn execute_op(
-    ctx: &mut RenderContext,
-    resources: &mut Resources,
-    fonts: &HashMap<u64, Arc<[u8]>>,
-    transform_stack: &mut Vec<Affine>,
-    op: &DisplayOp,
-) -> Result<(), RastrError> {
-    let _ = resources;
+fn execute_layer_pop(ctx: &mut RenderContext, transform_stack: &mut Vec<(Affine, bool)>) {
+    if transform_stack.len() > 1
+        && let Some((_, pushed)) = transform_stack.pop()
+        && pushed
+    {
+        ctx.pop_layer();
+    }
+    let parent = transform_stack
+        .last()
+        .map_or(Affine::IDENTITY, |&(aff, _)| aff);
+    ctx.set_transform(parent);
+}
+
+fn execute_op(s: &mut RenderScratch<'_>, op: &DisplayOp) -> Result<(), RastrError> {
+    let _ = &s.resources;
     match op {
         DisplayOp::PushClip { rect, radii } => {
-            ctx.push_clip_path(&rounded_rect_path(*rect, *radii));
+            write_rounded_rect_path(s.path, *rect, *radii);
+            s.ctx.push_clip_path(s.path);
         }
-        DisplayOp::PopClip => ctx.pop_clip(),
+        DisplayOp::PopClip => s.ctx.pop_clip(),
         DisplayOp::PushLayer {
             transform,
             opacity,
             blend,
         } => {
-            execute_layer_push(ctx, transform_stack, *transform, *opacity, *blend);
+            execute_layer_push(s.ctx, s.transform_stack, *transform, *opacity, *blend);
         }
-        DisplayOp::PopLayer => {
-            ctx.pop_layer();
-            if transform_stack.len() > 1 {
-                transform_stack.pop();
-            }
-            let parent = transform_stack.last().copied().unwrap_or(Affine::IDENTITY);
-            ctx.set_transform(parent);
-        }
+        DisplayOp::PopLayer => execute_layer_pop(s.ctx, s.transform_stack),
         DisplayOp::FillRect { rect, paint } => {
-            apply_paint(ctx, paint);
-            ctx.fill_rect(&to_krect(*rect));
+            apply_paint(s.ctx, paint);
+            s.ctx.fill_rect(&to_krect(*rect));
         }
         DisplayOp::StrokeRect {
             rect,
             stroke,
             paint,
         } => {
-            apply_paint(ctx, paint);
-            ctx.set_stroke(Stroke::new(stroke.width));
-            ctx.stroke_rect(&to_krect(*rect));
+            apply_paint(s.ctx, paint);
+            s.ctx.set_stroke(Stroke::new(stroke.width));
+            s.ctx.stroke_rect(&to_krect(*rect));
         }
         DisplayOp::FillRoundedRect { rect, radii, paint } => {
-            apply_paint(ctx, paint);
-            ctx.fill_path(&rounded_rect_path(*rect, *radii));
+            apply_paint(s.ctx, paint);
+            write_rounded_rect_path(s.path, *rect, *radii);
+            s.ctx.fill_path(s.path);
         }
         DisplayOp::FillPath {
             svg_path,
@@ -403,12 +463,12 @@ fn execute_op(
             paint,
         } => {
             if let Ok(path) = BezPath::from_svg(svg_path) {
-                apply_paint(ctx, paint);
-                ctx.set_fill_rule(match rule {
+                apply_paint(s.ctx, paint);
+                s.ctx.set_fill_rule(match rule {
                     FillRule::NonZero => Fill::NonZero,
                     FillRule::EvenOdd => Fill::EvenOdd,
                 });
-                ctx.fill_path(&path);
+                s.ctx.fill_path(&path);
             }
         }
         DisplayOp::StrokePath {
@@ -417,9 +477,9 @@ fn execute_op(
             paint,
         } => {
             if let Ok(path) = BezPath::from_svg(svg_path) {
-                apply_paint(ctx, paint);
-                ctx.set_stroke(Stroke::new(stroke.width));
-                ctx.stroke_path(&path);
+                apply_paint(s.ctx, paint);
+                s.ctx.set_stroke(Stroke::new(stroke.width));
+                s.ctx.stroke_path(&path);
             }
         }
         DisplayOp::DrawImage {
@@ -428,7 +488,7 @@ fn execute_op(
             rgba,
             rect,
         } => {
-            draw_image(ctx, *src_width, *src_height, rgba, *rect);
+            draw_image(s.ctx, *src_width, *src_height, rgba, *rect);
         }
         DisplayOp::DrawGlyphRun {
             font_id,
@@ -437,7 +497,10 @@ fn execute_op(
             glyphs,
             paint,
         } => {
-            let current = transform_stack.last().copied().unwrap_or(Affine::IDENTITY);
+            let current = s
+                .transform_stack
+                .last()
+                .map_or(Affine::IDENTITY, |&(aff, _)| aff);
             let run = GlyphRun {
                 font_id: *font_id,
                 font_size: *font_size,
@@ -445,7 +508,7 @@ fn execute_op(
                 glyphs,
                 paint,
             };
-            draw_glyph_run(ctx, fonts, current, &run)?;
+            draw_glyph_run(s.ctx, s.fonts, s.path, current, &run)?;
         }
         DisplayOp::DrawShadow {
             rect,
@@ -454,7 +517,7 @@ fn execute_op(
             blur,
             color,
         } => {
-            draw_shadow(ctx, *rect, *radii, *offset, *blur, *color);
+            draw_shadow(s.ctx, s.path, *rect, *radii, *offset, *blur, *color);
         }
     }
     Ok(())
@@ -469,6 +532,33 @@ impl RasterBackend for VelloCpuBackend {
         size: (u32, u32),
         scale: f32,
     ) -> Result<Self::Output, RastrError> {
-        self.render_list(list, size, scale)
+        let (w, h) = validate_dimensions(size)?;
+        let ctx = match self.cached_ctx.as_mut() {
+            Some((cw, ch, existing)) if *cw == w && *ch == h => {
+                existing.reset();
+                existing
+            }
+            _ => {
+                self.cached_ctx = Some((w, h, RenderContext::new(w, h)));
+                match self.cached_ctx.as_mut() {
+                    Some((_, _, created)) => created,
+                    None => {
+                        return Err(RastrError::InvalidDimensions {
+                            width: u32::from(w),
+                            height: u32::from(h),
+                        });
+                    }
+                }
+            }
+        };
+        render_into(
+            ctx,
+            &self.fonts,
+            &mut self.scratch_path,
+            &mut self.transform_stack,
+            list,
+            (w, h),
+            scale,
+        )
     }
 }

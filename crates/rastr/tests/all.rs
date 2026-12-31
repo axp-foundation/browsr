@@ -522,3 +522,124 @@ fn cpu_and_pdf_backends_match_rgb_byte_for_byte() {
     let pdf_rgb = inflate_pdf_im0_rgb(&pdf).expect("inflate pdf rgb");
     assert_eq!(pdf_rgb, expected_rgb);
 }
+
+fn build_profile_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    let cols = 5usize;
+    let rows = 8usize;
+    let card_w = 112.0;
+    let card_h = 50.0;
+    let pad_x = 12.0;
+    let pad_y = 8.0;
+    let radii_4 = CornerRadii {
+        top_left: 4.0,
+        top_right: 4.0,
+        bottom_right: 4.0,
+        bottom_left: 4.0,
+    };
+    let radii_6 = CornerRadii {
+        top_left: 6.0,
+        top_right: 6.0,
+        bottom_right: 6.0,
+        bottom_left: 6.0,
+    };
+
+    for row in 0..rows {
+        for col in 0..cols {
+            let x = pad_x + col as f64 * (card_w + pad_x);
+            let y = pad_y + row as f64 * (card_h + pad_y);
+            let rect = Rect::new(x, y, card_w, card_h);
+            list.push(DisplayOp::PushClip {
+                rect,
+                radii: radii_4,
+            });
+            list.push(DisplayOp::PushLayer {
+                transform: Affine2D::translate(0.5, 0.5),
+                opacity: 1.0,
+                blend: BlendMode::Normal,
+            });
+            list.push(DisplayOp::DrawShadow {
+                rect,
+                radii: radii_6,
+                offset: (2.0, 3.0),
+                blur: 8.0,
+                color: Color::rgba(0, 0, 0, 120),
+            });
+            list.push(DisplayOp::FillRoundedRect {
+                rect,
+                radii: radii_4,
+                paint: Paint::LinearGradient {
+                    start: (x, y),
+                    end: (x + card_w, y + card_h),
+                    stops: vec![
+                        GradientStop {
+                            offset: 0.0,
+                            color: Color::rgba(240, 100, 60, 255),
+                        },
+                        GradientStop {
+                            offset: 0.5,
+                            color: Color::rgba(80, 140, 220, 255),
+                        },
+                        GradientStop {
+                            offset: 1.0,
+                            color: Color::rgba(40, 60, 120, 255),
+                        },
+                    ],
+                    extend: ExtendMode::Pad,
+                },
+            });
+            list.push(DisplayOp::StrokeRect {
+                rect,
+                stroke: rastr::StrokeStyle { width: 1.0 },
+                paint: Paint::Solid(Color::rgba(255, 255, 255, 180)),
+            });
+            list.push(DisplayOp::PopLayer);
+            list.push(DisplayOp::PopClip);
+        }
+    }
+
+    list.push(DisplayOp::PushLayer {
+        transform: Affine2D::IDENTITY,
+        opacity: 0.6,
+        blend: BlendMode::Multiply,
+    });
+    list.push(DisplayOp::FillRect {
+        rect: Rect::new(40.0, 30.0, 560.0, 420.0),
+        paint: Paint::Solid(Color::rgba(220, 200, 180, 255)),
+    });
+    list.push(DisplayOp::PopLayer);
+
+    list.push(DisplayOp::DrawGlyphRun {
+        font_id: 1,
+        font_size: 20.0,
+        transform: Affine2D::translate(24.0, 24.0),
+        glyphs: (0..12)
+            .map(|i| PositionedGlyph {
+                glyph_id: 1,
+                x: f64::from(i) * 14.0,
+                y: 20.0,
+            })
+            .collect(),
+        paint: Paint::Solid(Color::rgba(255, 255, 255, 255)),
+    });
+    list
+}
+
+#[test]
+#[ignore = "perf profiling workload"]
+fn profile_rastr_multi_frame_scene() {
+    let list = build_profile_scene();
+    let mut cpu = VelloCpuBackend::new();
+    cpu.register_font(1, build_minimal_sfnt_with_square_glyph());
+    let mut last_rgba = Vec::new();
+    for _ in 0..20 {
+        last_rgba = cpu.render(&list, (640, 480), 1.0).expect("render frame");
+    }
+    assert_eq!(last_rgba.len(), 640 * 480 * 4);
+    let mut checksum: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &last_rgba {
+        checksum ^= u64::from(b);
+        checksum = checksum.wrapping_mul(0x0100_0000_01b3);
+    }
+    eprintln!("RASTR_CHECKSUM={checksum:016x}");
+}
