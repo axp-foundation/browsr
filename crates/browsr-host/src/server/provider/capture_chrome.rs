@@ -407,7 +407,10 @@ fn pad_web_pane_to_rect(
     dst_h: u32,
     canvas_bg: [u8; 4],
 ) -> Vec<u8> {
-    if src_w == dst_w && src_h == dst_h {
+    let expected = (dst_w as usize)
+        .saturating_mul(dst_h as usize)
+        .saturating_mul(4);
+    if src_w == dst_w && src_h == dst_h && src.len() == expected {
         return src;
     }
     let bg = sample_bottom_edge_bg(src_w, src_h, &src, canvas_bg);
@@ -502,6 +505,19 @@ mod tests {
         let ptr = src.as_ptr();
         let out = pad_web_pane_to_rect(2, 1, src, 2, 1, LIGHT_CANVAS_BG);
         assert_eq!(out.as_ptr(), ptr);
+
+        // Mismatched dimensions center horizontally and pad with bottom-edge color.
+        let red = [0xAA, 0x00, 0x00, 0xFF];
+        let small = red.repeat(2); // 2x1
+        let padded = pad_web_pane_to_rect(2, 1, small, 4, 2, LIGHT_CANVAS_BG);
+        assert_eq!(padded.len(), 4 * 2 * 4);
+        // Top row centered at x=1..3, edges filled with sampled red.
+        assert_eq!(&padded[0..4], &red);
+        assert_eq!(&padded[4..8], &red);
+        assert_eq!(&padded[8..12], &red);
+        assert_eq!(&padded[12..16], &red);
+        // Bottom row padded with sampled red.
+        assert_eq!(&padded[16..20], &red);
     }
 
     #[test]
