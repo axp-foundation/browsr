@@ -306,3 +306,53 @@ fn inspect_measures_real_raster_alloc_counter_with_positive_control() {
         "real capture must increment raster_alloc_count()"
     );
 }
+
+#[test]
+fn inspect_paint_matches_rastr_display_list_zero_raster() {
+    let mut renderer = CoreRenderer::new();
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0; }
+        #card {
+            width: 120px;
+            height: 60px;
+            background: linear-gradient(90deg, #ff0000, #0000ff);
+            box-shadow: 3px 3px 6px rgba(0, 0, 0, 0.5);
+            opacity: 0.75;
+        }
+    </style></head><body><div id="card">ok</div></body></html>"#;
+    let frame_id = match renderer
+        .open_url(1, "https://a.example/rastr-plan", Some(html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected reply: {other:?}"),
+    };
+    let before = browsr_engine_paint::raster_alloc_count();
+    let _ = renderer
+        .inspect(&InspectRequest::new(frame_id, InspectStage::Paint))
+        .expect("inspect paint");
+    let frame = renderer.frames.get(&frame_id).expect("frame");
+    let list = browsr_engine_paint::build_rastr_display_list(&frame.layout, &frame.styles);
+    assert_eq!(browsr_engine_paint::raster_alloc_count(), before);
+    use browsr_engine_paint::rastr::{DisplayOp, Paint};
+    assert!(
+        list.ops
+            .iter()
+            .any(|op| matches!(op, DisplayOp::PushLayer { .. }))
+    );
+    assert!(
+        list.ops
+            .iter()
+            .any(|op| matches!(op, DisplayOp::DrawShadow { .. }))
+    );
+    assert!(list.ops.iter().any(|op| matches!(
+        op,
+        DisplayOp::FillRect {
+            paint: Paint::LinearGradient { .. },
+            ..
+        } | DisplayOp::FillRoundedRect {
+            paint: Paint::LinearGradient { .. },
+            ..
+        }
+    )));
+}
