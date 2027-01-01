@@ -81,6 +81,7 @@ pub(super) struct TaskContext {
     pub(super) entries: Arc<Mutex<BTreeMap<u64, DownloadEntry>>>,
     pub(super) control_rx: watch::Receiver<ControlSignal>,
     pub(super) profiles: Option<Arc<ProfileRegistry>>,
+    pub(super) permit: std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 /// Manages concurrent streaming downloads with pause/resume, throttling, and `redb` persistence.
@@ -426,6 +427,7 @@ impl DownloadManager {
             entries: Arc::clone(&self.entries),
             control_rx,
             profiles: self.profiles.clone(),
+            permit: std::sync::Mutex::new(None),
         };
         let _handle = tokio::spawn(run_download_task(ctx));
     }

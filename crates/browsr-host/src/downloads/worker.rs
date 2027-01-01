@@ -31,7 +31,7 @@ const EVENT_THROTTLE_BYTES: u64 = 256 * 1024;
 const PERSIST_THROTTLE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(super) async fn run_download_task(mut ctx: TaskContext) {
-    let _permit = tokio::select! {
+    let permit = tokio::select! {
         biased;
         changed = wait_for_stop(&mut ctx.control_rx) => {
             return handle_stop_signal(&ctx, changed, None, None).await;
@@ -41,6 +41,9 @@ pub(super) async fn run_download_task(mut ctx: TaskContext) {
             Err(_) => return fail_download(&ctx, "download scheduler closed".to_owned(), false).await,
         }
     };
+    if let Ok(mut slot) = ctx.permit.lock() {
+        *slot = Some(permit);
+    }
     let current = *ctx.control_rx.borrow();
     if current != ControlSignal::Run {
         return handle_stop_signal(&ctx, current, None, None).await;
@@ -662,6 +665,11 @@ async fn transition_and_persist(
     remove_part: bool,
     reset_speed: bool,
 ) {
+    if !matches!(state, DownloadState::Queued | DownloadState::InProgress)
+        && let Ok(mut slot) = ctx.permit.lock()
+    {
+        drop(slot.take());
+    }
     let (record, event, part_to_remove) = {
         let mut entries = ctx.entries.lock().await;
         let Some(entry) = entries.get_mut(&ctx.id) else {
