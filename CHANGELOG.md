@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.0-alpha.2] - 2027-01-01
+
 ### Added
+
+- **Split-pane browsing:** Each split pane renders independently with responsive layouts that follow pane resizes, and pointer and scroll input stay scoped to the pane under the cursor.
+- **Browser identity property:** Pages, workers, and replays now expose `navigator.appVersion`.
 
 - **Video on web pages:** Pages play MP4 (H.264) and WebM (VP9) video, also inside embedded frames and on pages without scripts. Each video is decoded in its own sandboxed process, and long files load in parts. Autoplay, looping, seeking, posters, playback events, and error reports follow the web standard. Videos outside the visible area keep their time and events, and use no decoding or drawing time.
 - **Sound on web pages (Linux):** Videos and audio files play with sound. AAC, MP3, Opus, Vorbis, FLAC, ALAC, and WAV work. Volume, mute, seeking, and playback speed follow the web standard, and the picture stays in step with what you hear. The voice keeps its pitch at other speeds. A page can play sound on its own after your first click or key press on it. Sound in the macOS and Windows windows does not work yet.
@@ -40,9 +45,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Clean server shutdown:** `browsr serve` stops cleanly on `SIGTERM` and removes temporary transfer directories on exit.
+- **Faster CPU rendering and compositing:** CPU rasterization and window compositing use less processor time.
 - **Pages fit the window:** Pages are laid out at the real size of the window and follow each resize, including embedded frames, media queries, and `resize` events. Without a window on screen, `browser.windows.resize` also sets the page size.
 
 ### Fixed
+
+- **Default session capabilities:** `browsr serve` with default flags automatically allows negotiated session capabilities (such as `browser.open`).
+- **Faster benchmark exit:** `browsr bench-url` exits immediately without waiting for the two-second renderer shutdown timeout.
 
 - **Lost page requests while loading:** Videos, WebSocket connections, and page databases that a page starts right after its first `fetch()` answer now work. Before, the browser dropped those requests, and the page waited forever.
 - **Turned and scaled boxes:** A box with `rotate()` or `scale()` stays at its place and visible, also at the edge of a frame. Before, it moved away from its place, and the page or frame got extra scroll height.
@@ -115,6 +125,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 
+- **D-Bus dependencies on Linux:** Updated D-Bus dependencies on Linux to address RUSTSEC-2026-0740, RUSTSEC-2026-0741, and RUSTSEC-2026-0752.
 - **System messages on Linux:** Another program on the same computer can no longer cut the browser off from desktop services with a malformed message (RUSTSEC-2026-0724). Passwords that are already in the system keyring stay available.
 
 ## [0.0.0] (alpha-1) - 2026-12-25
@@ -133,5 +144,6 @@ First public alpha release of Browsr, a standalone browser built natively for AI
 - **Encrypted sync and profiles:** Separate persistent user profiles with optional end-to-end encrypted sync via local storage, WebDAV, self-hosted HTTP, or local network pairing, backed by system keyring storage.
 - **Cross-platform packaging and release tooling:** Prebuilt archives, installers, checksums, signed update manifests, and one-line install scripts for Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/axp-foundation/browsr/compare/v0.0.0-alpha.1...HEAD
+[Unreleased]: https://github.com/axp-foundation/browsr/compare/v0.0.0-alpha.2...HEAD
+[0.0.0-alpha.2]: https://github.com/axp-foundation/browsr/compare/v0.0.0-alpha.1...v0.0.0-alpha.2
 [0.0.0]: https://github.com/axp-foundation/browsr/releases/tag/v0.0.0-alpha.1

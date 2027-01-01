@@ -143,7 +143,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -304,7 +303,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -843,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-ai"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-net",
  "browsr-proto",
@@ -858,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-app"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-proto",
  "serde",
@@ -868,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-bin"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-app",
  "browsr-compositor",
@@ -894,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-client"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-proto",
  "serde",
@@ -905,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-compositor"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-present",
  "browsr-ui",
@@ -915,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-engine-core"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-engine-dom",
  "browsr-engine-layout",
@@ -942,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-engine-dom"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "html5ever",
  "markup5ever",
@@ -951,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-engine-layout"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-engine-dom",
  "browsr-engine-style",
@@ -965,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-engine-paint"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-engine-dom",
  "browsr-engine-layout",
@@ -982,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-engine-style"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-engine-dom",
  "cssparser",
@@ -994,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-engine-webapi"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-engine-dom",
  "browsr-engine-style",
@@ -1014,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-ext"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-net",
  "browsr-proto",
@@ -1028,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-host"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "axp-core",
  "axp-proto",
@@ -1068,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-ipc"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-proto",
  "libc",
@@ -1080,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-macos-events"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -1088,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-media"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-ipc",
  "containr",
@@ -1101,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-net"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "brotli",
  "browsr-proto",
@@ -1132,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-offscreen"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-compositor",
  "browsr-present",
@@ -1144,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-present"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "browsr-ipc",
  "browsr-proto",
@@ -1160,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-projection"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "smallvec",
  "thiserror 2.0.21",
@@ -1168,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-proto"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "axp-proto",
  "hmac",
@@ -1183,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-sandbox"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "landlock",
  "libc",
@@ -1195,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-shell"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1219,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-store"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "redb",
  "serde",
@@ -1229,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-sync"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "getrandom 0.3.4",
  "ring",
@@ -1246,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "browsr-ui"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "serde",
@@ -2143,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "ecmar-wasm"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "ecmar",
  "wasmtime",
@@ -2230,7 +2229,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4187,7 +4186,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4637,7 +4636,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4743,7 +4742,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "rastr"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "flate2",
  "skrifa",
@@ -5079,7 +5078,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5340,7 +5339,7 @@ dependencies = [
 
 [[package]]
 name = "shapr"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "brotli",
  "flate2",
@@ -5469,7 +5468,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5566,7 +5565,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "stylr"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 
 [[package]]
 name = "subtle"
@@ -5844,10 +5843,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6148,7 +6147,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7047,7 +7046,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7577,9 +7576,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -7636,9 +7635,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -7792,7 +7791,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.60.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]

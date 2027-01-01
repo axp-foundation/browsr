@@ -62,7 +62,7 @@ These capabilities are planned and not shipped yet:
 curl -fsSL https://raw.githubusercontent.com/axp-foundation/browsr/main/scripts/install.sh | bash
 ```
 
-Pass flags after `bash -s --` to customize the install (for example `--version v0.0.0-alpha.1`, `--dir ~/.local/bin`, or `--headless`).
+Pass flags after `bash -s --` to customize the install (for example `--version v0.0.0-alpha.2`, `--dir ~/.local/bin`, or `--headless`).
 
 ### Quick install (Windows x86-64)
 
@@ -97,7 +97,7 @@ browsr version
 Expected output:
 
 ```text
-browsr 0.0.0-alpha.1 (axp 1.0.0)
+browsr 0.0.0-alpha.2 (axp 1.0.0)
 ```
 
 Start the local AXP `1.0` browser server on a Unix socket:
