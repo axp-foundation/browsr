@@ -292,6 +292,7 @@ pub async fn bench_url_async(opts: BenchUrlOptions) -> Result<BenchUrlReport, St
     if let Some(bridge) = adapter.oopif_bridge() {
         bridge.terminate_all().await;
     }
+    drop(adapter);
     shutdown_renderer(&mut renderer_task).await;
     result
 }
@@ -781,6 +782,7 @@ async fn shutdown_renderer(task: &mut tokio::task::JoinHandle<()>) {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1123,5 +1125,59 @@ Promise.reject(new Error("child-rej-err"));
             "expected child unhandled rejection, got: {child:?}"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn bench_url_returns_without_waiting_for_shutdown_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req = [0u8; 4096];
+            let _ = stream.read(&mut req).await;
+            let body = "<!doctype html><html><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+        let started = Instant::now();
+        let report = bench_url_async(BenchUrlOptions {
+            url: format!("http://127.0.0.1:{}/", addr.port()),
+            click: None,
+            wait_for: None,
+            numeric: false,
+            timeout_secs: 5,
+            allow_loopback: true,
+            allow_degraded_sandbox: false,
+            proxy: None,
+            browser_headers: false,
+            #[cfg(feature = "bench-cpu-clock")]
+            cpu_clock: false,
+            #[cfg(feature = "site-replay")]
+            replay_har: None,
+            #[cfg(feature = "site-replay")]
+            screenshot_out: None,
+            #[cfg(feature = "site-replay")]
+            user_agent: None,
+            #[cfg(feature = "site-replay")]
+            clock_start_ms: None,
+            #[cfg(feature = "site-replay")]
+            random_seed: None,
+            #[cfg(feature = "site-replay")]
+            dump_boxes: false,
+        })
+        .await
+        .expect("bench_url fast exit");
+        let elapsed = started.elapsed();
+        server.abort();
+        assert_eq!(report.status, "ok");
+        assert!(
+            elapsed < Duration::from_millis(1800),
+            "bench_url took {elapsed:?}; expected < 1800ms (must not hit 2s shutdown timeout)"
+        );
     }
 }

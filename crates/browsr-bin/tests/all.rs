@@ -23,6 +23,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixStream;
+
+#[cfg(unix)]
+mod serve_shutdown;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 

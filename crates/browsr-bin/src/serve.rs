@@ -594,98 +594,94 @@ fn attach_credential_vault<A: browsr_host::EngineAdapter + 'static>(
         .map_err(|err| format!("failed to attach credential vault: {err}"))
 }
 
-#[cfg(feature = "sync")]
 fn attach_sync_engine<A: browsr_host::EngineAdapter + 'static>(
     server_state: &browsr_host::BrowserServerState<A>,
     layout: Option<&ProfileStorageLayout>,
     profile: &str,
 ) -> Result<(), String> {
-    let Some(profile_layout) = layout else {
-        return Ok(());
-    };
-    let sync_dir = profile_layout.profile_dir.join("sync-local");
-    server_state
-        .subsystems()
-        .attach_local_dir_sync(&sync_dir, profile, "host")
-        .map_err(|err| format!("failed to attach local-dir sync engine: {err}"))
+    #[cfg(feature = "sync")]
+    if let Some(profile_layout) = layout {
+        let sync_dir = profile_layout.profile_dir.join("sync-local");
+        server_state
+            .subsystems()
+            .attach_local_dir_sync(&sync_dir, profile, "host")
+            .map_err(|err| format!("failed to attach local-dir sync engine: {err}"))?;
+    }
+    #[cfg(not(feature = "sync"))]
+    let _ = (server_state, layout, profile);
+    Ok(())
 }
 
-#[cfg(not(feature = "sync"))]
-fn attach_sync_engine<A: browsr_host::EngineAdapter + 'static>(
-    _server_state: &browsr_host::BrowserServerState<A>,
-    _layout: Option<&ProfileStorageLayout>,
-    _profile: &str,
-) -> Result<(), String> {
-    Ok(())
+async fn terminate_signal() {
+    #[cfg(unix)]
+    if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        let _ = sig.recv().await;
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 async fn wait_for_shutdown(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     tokio::select! {
         biased;
         _ = tokio::signal::ctrl_c() => {}
+        () = terminate_signal() => {}
         _ = shutdown_rx.changed() => {}
     }
 }
 
-#[cfg(target_os = "linux")]
 fn start_sideband_server<A: browsr_host::EngineAdapter + 'static>(
     sideband_socket: Option<&Path>,
     state: Arc<browsr_host::BrowserServerState<A>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<Option<(PathBuf, tokio::task::JoinHandle<()>)>, String> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let Some(path) = sideband_socket else {
-        return Ok(None);
-    };
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create sideband dir {}: {err}", parent.display()))?;
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    #[cfg(target_os = "linux")]
+    if let Some(path) = sideband_socket {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                format!("failed to create sideband dir {}: {err}", parent.display())
+            })?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+        let listener = browsr_present::bind_validated_listener(path)
+            .map_err(|err| format!("failed to bind sideband {}: {err}", path.display()))?;
+        let uid = current_uid().ok_or_else(|| "failed to determine effective uid".to_owned())?;
+        eprintln!("browsr sideband listening on {}", path.display());
+        let handle = tokio::spawn(browsr_host::run_sideband_accept_loop(
+            listener,
+            state,
+            uid,
+            shutdown_rx,
+        ));
+        return Ok(Some((path.to_path_buf(), handle)));
     }
-    let listener = browsr_present::bind_validated_listener(path)
-        .map_err(|err| format!("failed to bind sideband {}: {err}", path.display()))?;
-    let uid = current_uid().ok_or_else(|| "failed to determine effective uid".to_owned())?;
-    eprintln!("browsr sideband listening on {}", path.display());
-    let handle = tokio::spawn(browsr_host::run_sideband_accept_loop(
-        listener,
-        state,
-        uid,
-        shutdown_rx,
-    ));
-    Ok(Some((path.to_path_buf(), handle)))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn start_sideband_server<A: browsr_host::EngineAdapter + 'static>(
-    sideband_socket: Option<&Path>,
-    _state: Arc<browsr_host::BrowserServerState<A>>,
-    _shutdown_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<Option<(PathBuf, tokio::task::JoinHandle<()>)>, String> {
-    if sideband_socket.is_some() {
-        eprintln!("browsr serve: non-Linux sideband uses loopback TCP transport");
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, shutdown_rx);
+        if sideband_socket.is_some() {
+            eprintln!("browsr serve: non-Linux sideband uses loopback TCP transport");
+        }
     }
     Ok(None)
 }
 
 async fn stop_sideband_server(sideband: Option<(PathBuf, tokio::task::JoinHandle<()>)>) {
-    let Some((path, mut h)) = sideband else {
-        return;
-    };
-    if tokio::time::timeout(RENDERER_SHUTDOWN_TIMEOUT, &mut h)
-        .await
-        .is_err()
-    {
-        h.abort();
-        let _ = h.await;
+    if let Some((path, mut h)) = sideband {
+        if tokio::time::timeout(RENDERER_SHUTDOWN_TIMEOUT, &mut h)
+            .await
+            .is_err()
+        {
+            h.abort();
+            let _ = h.await;
+        }
+        let _ = std::fs::remove_file(path);
     }
-    let _ = std::fs::remove_file(path);
 }
 
 #[cfg(unix)]
 fn current_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+    std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").ok()?).into()
 }
 #[cfg(not(unix))]
 fn current_uid() -> Option<u32> {
