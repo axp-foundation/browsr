@@ -264,8 +264,22 @@ pub(crate) fn element_click(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ec
         return Ok(js_undef());
     }
     let event = script_click_event(vm)?;
-    dispatch_event_args_on_handle(vm, handle, &[JsValue::from_handle(event)])?;
-    Ok(js_undef())
+    // why: a listener can click its own element, and the web standard ignores that click.
+    let is_running = with_bridge(vm, |state| {
+        let is_running = state.running_clicks.contains(&handle);
+        if !is_running {
+            state.running_clicks.push(handle.clone());
+        }
+        is_running
+    })?;
+    if is_running {
+        return Ok(js_undef());
+    }
+    let result = dispatch_event_args_on_handle(vm, handle.clone(), &[JsValue::from_handle(event)]);
+    with_bridge(vm, |state| {
+        state.running_clicks.retain(|running| *running != handle);
+    })?;
+    result.map(|_| js_undef())
 }
 
 /// Click `handle`. Return whether a listener canceled the click.

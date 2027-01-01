@@ -106,8 +106,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Missing text beside blocks:** Text that stands directly next to a paragraph, list, or other block in the same element is now drawn. Before, it left an empty space.
 - **HTML from a page:** `innerHTML` and `outerHTML` escape text, keep comments, and write elements such as `<br>` without an end tag. Before, a page that read and wrote its own HTML could double its line breaks, or turn plain text into markup.
 - **Objects used as text:** A page can pass an object, such as a `URL`, where the web standard expects text. Before, links and fields got the text `[object Object]`.
+- **Clickable tiles around a checkbox:** A tile or row whose script clicks the checkbox inside it runs that script twice for one click, as the web standard says. Before, the script ran again and again until a limit stopped it.
 - **F5 key:** F5 and Ctrl+F5 reload the page, as Ctrl+R does. Before, they did nothing.
-- **Pages in older text encodings:** Pages in Latin-1, Shift JIS, and the other encodings of the web standard load with the right characters. Before, one byte outside UTF-8 stopped the whole page.
+- **Pages in older text encodings:** Pages in Latin-1, Shift JIS, and the other encodings of the web standard load with the right characters, also inside embedded frames from other sites. Before, one byte outside UTF-8 stopped the whole page.
 - **Back and forward buttons:** Back and Forward are gray and do nothing when the tab has no page to go to. The menus, keyboard shortcuts, screen reader actions, and the control list for agents follow the same state.
 - **Honest media support answers:** `canPlayType` and `MediaSource.isTypeSupported` report only formats that play, so pages choose a file that works.
 - **Password fields in the desktop window:** Password and card fields are visible to the person at the screen. Screenshots and frames for agents still hide them, including inside embedded pages from other sites.

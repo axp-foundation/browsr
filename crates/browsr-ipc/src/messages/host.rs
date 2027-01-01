@@ -249,6 +249,8 @@ pub enum HostToRenderer {
         url: String,
         /// Pre-fetched HTML payload for the child document.
         html: String,
+        /// The page, when the host did not decode it.
+        undecoded: Option<crate::WireUndecodedPage>,
         /// URL of the top-level page. Its site partitions the storage of the child document.
         top_url: String,
         /// Initial `localStorage` key/value pairs seeded for the child origin.

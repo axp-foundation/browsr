@@ -518,7 +518,11 @@ fn idb_seed_and_ops_round_trip() {
             referrer: "https://example.test/".to_owned(),
             attention: crate::WirePageAttention::FocusInFrame(7),
             url: "https://child.example.test/".to_owned(),
-            html: "<p>child</p>".to_owned(),
+            html: String::new(),
+            undecoded: Some(crate::WireUndecodedPage {
+                bytes: b"<p>caf\xe9</p>".to_vec(),
+                content_type: "text/html".to_owned(),
+            }),
             top_url: "https://example.test/".to_owned(),
             local_storage_seed: Vec::new(),
             idb_seed: vec![seed],

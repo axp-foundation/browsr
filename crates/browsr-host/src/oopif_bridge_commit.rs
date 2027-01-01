@@ -137,6 +137,8 @@ impl OopifProcessPoolBridge {
                 parent_url,
                 final_url,
                 html,
+                placeholder_item
+                    .and_then(crate::socket_adapter::FetchedSubresource::undecoded_page),
                 prep.parent_pid,
             )
             .await?;
@@ -229,6 +231,7 @@ impl OopifProcessPoolBridge {
         referrer: &str,
         final_url: &str,
         html: &str,
+        undecoded: Option<browsr_ipc::WireUndecodedPage>,
         parent_pid: u32,
     ) -> Result<(u64, u32, Vec<WireCrossProcessMessage>), HostError> {
         let (adapter_opt, top_url) = {
@@ -265,6 +268,7 @@ impl OopifProcessPoolBridge {
                 &top_url,
                 final_url,
                 html,
+                undecoded,
             )
             .await
         {
