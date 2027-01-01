@@ -73,15 +73,26 @@ fn content_type(response: &NetworkResponse) -> &str {
         .map_or("", |(_, value)| value.as_str())
 }
 
-/// Return the text of `response` when it is plain UTF-8 and claims no other charset.
-fn plain_text(response: &NetworkResponse) -> Option<&str> {
-    let content_type = content_type(response).to_ascii_lowercase();
+/// Return the text of `body` when it is plain UTF-8 and `content_type` claims no other charset.
+fn plain_text<'a>(body: &'a [u8], content_type: &str) -> Option<&'a str> {
+    let content_type = content_type.to_ascii_lowercase();
     let is_other = content_type
         .split_once("charset")
         .is_some_and(|(_, charset)| !charset.contains("utf-8") && !charset.contains("utf8"));
-    std::str::from_utf8(&response.body)
-        .ok()
-        .filter(|_| !is_other)
+    std::str::from_utf8(body).ok().filter(|_| !is_other)
+}
+
+/// Return the page `body` for its own process to decode, or `None` when it is plain UTF-8.
+pub(super) fn undecoded_page(
+    body: &[u8],
+    content_type: &str,
+) -> Option<browsr_ipc::WireUndecodedPage> {
+    plain_text(body, content_type)
+        .is_none()
+        .then(|| browsr_ipc::WireUndecodedPage {
+            bytes: body.to_vec(),
+            content_type: content_type.to_owned(),
+        })
 }
 
 /// Return the `Referrer-Policy` header, or an empty string when it names no known policy.
@@ -221,15 +232,10 @@ pub(crate) async fn fetch_document_request(
         )));
     }
     let mut headers = DocumentHeaders::of_response(&resp);
-    let html = plain_text(&resp).map(str::to_owned).unwrap_or_else(|| {
-        headers.source.undecoded = Some(browsr_ipc::WireUndecodedPage {
-            bytes: resp.body.clone(),
-            content_type: content_type(&resp).to_owned(),
-        });
-        String::new()
-    });
+    headers.source.undecoded = undecoded_page(&resp.body, content_type(&resp));
+    let html = plain_text(&resp.body, content_type(&resp)).unwrap_or_default();
     Ok(Some(FetchedDocument {
-        html,
+        html: html.to_owned(),
         status: resp.status,
         final_url: resp.final_url.clone(),
         headers,

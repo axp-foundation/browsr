@@ -334,6 +334,14 @@ pub(crate) struct FetchedSubresource {
     pub(crate) file: Option<crate::downloads::PendingDownload>,
 }
 
+impl FetchedSubresource {
+    /// Return this page for its own process to decode, or `None` when it is plain UTF-8.
+    pub(crate) fn undecoded_page(&self) -> Option<browsr_ipc::WireUndecodedPage> {
+        let content_type = self.content_type.as_deref().unwrap_or_default();
+        super::document_fetch::undecoded_page(&self.body, content_type)
+    }
+}
+
 pub(crate) fn failed_fetch_subresource(
     request_id: Option<u64>,
     raw_url: String,

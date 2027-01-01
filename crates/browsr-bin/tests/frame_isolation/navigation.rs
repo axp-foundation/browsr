@@ -722,3 +722,90 @@ async fn load_events_wait_for_what_a_script_adds_in_an_iframe_of_another_site() 
         .await;
     browser.stop().await;
 }
+
+/// Serve `pages` as raw bytes, so that they can hold text that is not UTF-8.
+async fn spawn_byte_server(
+    host: &str,
+    pages: Vec<(&'static str, &'static str, Vec<u8>)>,
+) -> (u16, JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind((host, 0))
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = vec![0u8; 8192];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("/");
+            let (status, kind, body) = pages.iter().find(|(page, _, _)| *page == path).map_or(
+                ("404 Not Found", "text/html", &[][..]),
+                |(_, kind, body)| ("200 OK", *kind, body.as_slice()),
+            );
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(body).await;
+        }
+    });
+    (port, server)
+}
+
+/// A frame of another site shows its text in any charset: at first, after it navigates, and
+/// inside a frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_iframe_shows_pages_that_are_not_utf8() {
+    let say = |text: &[u8], then: &str| {
+        let mut page = b"<!doctype html><body><p id=t>".to_vec();
+        page.extend_from_slice(text);
+        page.extend_from_slice(
+            format!("</p><script>top.postMessage(document.getElementById('t').textContent, '*');{then}</script>")
+                .as_bytes(),
+        );
+        page
+    };
+    let deep = vec![(
+        "/deep.html",
+        "text/html; charset=shift_jis",
+        say(b"\x93\xfa", ""),
+    )];
+    let (deep_port, deep_frame) = spawn_byte_server("127.0.0.3", deep).await;
+    let mut plain = say(b"plain", "");
+    let nested = format!("<iframe src='http://127.0.0.3:{deep_port}/deep.html'></iframe>");
+    plain.extend_from_slice(nested.as_bytes());
+    let pages = vec![
+        ("/plain.html", "text/html; charset=utf-8", plain),
+        (
+            "/one.html",
+            "text/html; charset=iso-8859-1",
+            say(b"caf\xe9", "location.href = '/two.html';"),
+        ),
+        (
+            "/two.html",
+            "text/html; charset=gb2312",
+            say(b"\xd6\xd0", ""),
+        ),
+    ];
+    let (port, frames) = spawn_byte_server("127.0.0.2", pages).await;
+    let (origin, _, top) = spawn_http_router_headers(move |path, _| match &*path {
+        "/top.html" => html(format!(
+            "<!doctype html><body><iframe src='http://127.0.0.2:{port}/plain.html'></iframe>\
+             <iframe src='http://127.0.0.2:{port}/one.html'></iframe><script>{RECORDER}\
+             when(function () {{ return got.length >= 4; }},\
+                  function () {{ return got.sort().join(); }});</script></body>"
+        )),
+        _ => not_found(),
+    })
+    .await;
+
+    let session = Session::open("charset", &format!("{origin}/top.html")).await;
+    let done = session.text_of("#done").await;
+    session.close().await;
+    deep_frame.abort();
+    frames.abort();
+    top.abort();
+    assert_eq!(done.as_deref(), Some("caf\u{e9},plain,\u{4e2d},\u{65e5}"));
+}

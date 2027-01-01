@@ -184,6 +184,7 @@ fn a_resize_message_resizes_an_iframe_of_another_process() {
         attention: browsr_ipc::WirePageAttention::Visible,
         url: "https://c.example/child".to_owned(),
         html,
+        undecoded: None,
         top_url: "https://a.example/top".to_owned(),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),

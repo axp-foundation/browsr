@@ -18,6 +18,10 @@ impl Default for CoreRenderer {
     }
 }
 
+fn decode(page: browsr_ipc::WireUndecodedPage) -> String {
+    crate::page_text::decode_page(&page.bytes, &page.content_type).into_owned()
+}
+
 impl CoreRenderer {
     /// Record the child process's post-apply sandbox attestation for the IPC handshake reply.
     pub fn set_sandbox_attestation(&mut self, attestation: browsr_ipc::SandboxAttestation) {
@@ -32,9 +36,7 @@ impl CoreRenderer {
     ) -> Option<String> {
         let undecoded = source.undecoded.take();
         self.document_source = source;
-        undecoded
-            .map(|page| crate::page_text::decode_page(&page.bytes, &page.content_type).into_owned())
-            .or(html)
+        undecoded.map(decode).or(html)
     }
 
     /// Perform the renderer IPC handshake and serve requests until transport close.
@@ -131,6 +133,7 @@ impl CoreRenderer {
                 attention,
                 url,
                 html,
+                undecoded,
                 top_url,
                 local_storage_seed,
                 idb_seed,
@@ -145,7 +148,7 @@ impl CoreRenderer {
                 referrer,
                 attention,
                 url,
-                html,
+                html: undecoded.map_or(html, decode),
                 top_url,
                 local_storage_seed,
                 idb_seed,
