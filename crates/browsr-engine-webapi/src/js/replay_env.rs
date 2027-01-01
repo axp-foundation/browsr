@@ -74,6 +74,9 @@ fn install_user_agent_override(vm: &mut Vm, window: Handle, ua: &str) -> EcmaRes
     };
     let ua_val = js_str(vm, ua)?;
     let _ = define_readonly_prop(vm, nav, "userAgent", ua_val);
+    let app_version = ua.strip_prefix("Mozilla/").unwrap_or(ua);
+    let app_version_val = js_str(vm, app_version)?;
+    let _ = define_readonly_prop(vm, nav, "appVersion", app_version_val);
     Ok(())
 }
 

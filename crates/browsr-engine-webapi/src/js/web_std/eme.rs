@@ -129,6 +129,10 @@ pub(crate) fn install_eme_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
             "userAgent",
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Browsr/1.0 Safari/537.36",
         ),
+        (
+            "appVersion",
+            "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Browsr/1.0 Safari/537.36",
+        ),
         ("platform", "Linux x86_64"),
         ("language", "en-US"),
         ("vendor", "Browsr"),
@@ -787,6 +791,8 @@ mod tests {
                 &mut dom,
                 r#"document.getElementById("out").textContent = [
                     typeof navigator.userAgent === "string" && navigator.userAgent.length > 0,
+                    typeof navigator.appVersion === "string" && navigator.appVersion.startsWith("5.0"),
+                    navigator.appVersion === navigator.userAgent.slice("Mozilla/".length),
                     typeof navigator.platform === "string" && navigator.platform.length > 0,
                     typeof navigator.language === "string" && navigator.language.length > 0,
                     typeof navigator.vendor === "string" && navigator.vendor.length > 0,
@@ -804,7 +810,7 @@ mod tests {
             .expect("out div");
         assert_eq!(
             dom.text_content(out_slot.slot_index),
-            "true|true|true|true|true"
+            "true|true|true|true|true|true|true"
         );
     }
 

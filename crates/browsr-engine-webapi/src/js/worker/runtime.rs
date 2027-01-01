@@ -257,7 +257,11 @@ fn install_worker_globals(vm: &mut Vm, base_url: Option<&str>) -> EcmaResult<()>
     vm.set_global("console", JsValue::from_handle(console));
 
     let nav = alloc_object(vm)?;
-    for (k, v) in [("userAgent", "Mozilla/5.0 browsr"), ("language", "en-US")] {
+    for (k, v) in [
+        ("userAgent", "Mozilla/5.0 browsr"),
+        ("appVersion", "5.0 browsr"),
+        ("language", "en-US"),
+    ] {
         let s = js_str(vm, v)?;
         define_readonly_prop(vm, nav, k, s)?;
     }
