@@ -106,7 +106,58 @@ impl BridgeState {
     }
 }
 
+fn decode_subresource_page(
+    item: &crate::socket_adapter::FetchedSubresource,
+) -> (&str, Option<browsr_ipc::WireUndecodedPage>) {
+    let undecoded = item.undecoded_page();
+    let html = if undecoded.is_some() {
+        ""
+    } else {
+        std::str::from_utf8(&item.body).unwrap_or("")
+    };
+    (html, undecoded)
+}
+
 impl OopifProcessPoolBridge {
+    async fn commit_grandchild_binding(&self, tab_id: u64, binding: OopifFrameBinding) {
+        let mut state = self.state.lock().await;
+        state
+            .slot_origins
+            .entry(binding.slot_id)
+            .or_default()
+            .insert(binding.origin.clone());
+        state.frame_tree.remove(binding.child_frame_id);
+        let _ = state.frame_tree.attach_child_frame(
+            binding.child_frame_id,
+            build_frame_entry(
+                tab_id,
+                Some(binding.parent_frame_id),
+                binding.renderer_pid,
+                binding.slot_id.as_u64(),
+            ),
+        );
+        state.parent_slot_to_child.insert(
+            (binding.parent_frame_id, binding.iframe_slot),
+            binding.child_frame_id,
+        );
+        state.bindings.insert(binding.child_frame_id, binding);
+    }
+
+    async fn abort_grandchild_placement(
+        &self,
+        parent_adapter: &SocketPairAdapter,
+        parent_remote_fid: u64,
+        parent_child_fid: u64,
+        gc_fid: u64,
+        iframe_slot: u32,
+    ) {
+        self.release_child_at(parent_child_fid, iframe_slot).await;
+        // The parent page's `load` event waits for this message, so a dead child still sends it.
+        let msg = frame_loaded(parent_child_fid, gc_fid, iframe_slot);
+        let _ = parent_adapter
+            .deliver_cross_process_message(parent_remote_fid, msg)
+            .await;
+    }
     /// Register the parent renderer adapter for cross-process message delivery.
     pub async fn register_parent_adapter(&self, parent_frame_id: u64, adapter: SocketPairAdapter) {
         let mut state = self.state.lock().await;
@@ -524,6 +575,7 @@ impl OopifProcessPoolBridge {
             .push_oopif_placeholder(parent_remote_fid, item, gc_fid, &child_origin, iframe_slot)
             .await;
         let filtered_ref = filter_cross_site_referrer(&ctx.parent_binding.final_url, child_url);
+        let (html, undecoded) = decode_subresource_page(item);
         let Ok((nav, child_outbound)) = target_adapter
             .open_url_with_html_direct(
                 ctx.tab_id,
@@ -536,17 +588,19 @@ impl OopifProcessPoolBridge {
                 self.first_child_attention(ctx.top_fid).await,
                 &ctx.top_url,
                 child_url,
-                std::str::from_utf8(&item.body).unwrap_or(""),
-                item.undecoded_page(),
+                html,
+                undecoded,
             )
             .await
         else {
-            self.release_child_at(parent_child_fid, iframe_slot).await;
-            // The parent page's `load` event waits for this message, so a dead child still sends it.
-            let msg = frame_loaded(parent_child_fid, gc_fid, iframe_slot);
-            let _ = parent_adapter
-                .deliver_cross_process_message(parent_remote_fid, msg)
-                .await;
+            self.abort_grandchild_placement(
+                parent_adapter,
+                parent_remote_fid,
+                parent_child_fid,
+                gc_fid,
+                iframe_slot,
+            )
+            .await;
             return;
         };
         let remote_fid = if shared_host_fid.is_some() {
@@ -554,40 +608,25 @@ impl OopifProcessPoolBridge {
         } else {
             gc_fid
         };
-        {
-            let mut state = self.state.lock().await;
-            state
-                .slot_origins
-                .entry(slot_id)
-                .or_default()
-                .insert(child_origin.clone());
-            state.frame_tree.remove(gc_fid);
-            let _ = state.frame_tree.attach_child_frame(
-                gc_fid,
-                build_frame_entry(ctx.tab_id, Some(parent_child_fid), pid, slot_id.as_u64()),
-            );
-            state
-                .parent_slot_to_child
-                .insert((parent_child_fid, iframe_slot), gc_fid);
-            state.bindings.insert(
-                gc_fid,
-                OopifFrameBinding {
-                    parent_frame_id: parent_child_fid,
-                    top_frame_id: ctx.top_fid,
-                    shared_host_frame_id: shared_host_fid,
-                    iframe_slot,
-                    child_frame_id: gc_fid,
-                    remote_frame_id: remote_fid,
-                    slot_id,
-                    site_key,
-                    raw_url: item.raw_url.clone(),
-                    final_url: child_url.to_owned(),
-                    origin: child_origin,
-                    renderer_pid: pid,
-                    crashed: false,
-                },
-            );
-        }
+        self.commit_grandchild_binding(
+            ctx.tab_id,
+            OopifFrameBinding {
+                parent_frame_id: parent_child_fid,
+                top_frame_id: ctx.top_fid,
+                shared_host_frame_id: shared_host_fid,
+                iframe_slot,
+                child_frame_id: gc_fid,
+                remote_frame_id: remote_fid,
+                slot_id,
+                site_key,
+                raw_url: item.raw_url.clone(),
+                final_url: child_url.to_owned(),
+                origin: child_origin,
+                renderer_pid: pid,
+                crashed: false,
+            },
+        )
+        .await;
         self.retire_replaced(replaced).await;
         if !child_outbound.is_empty() {
             self.route_cross_process_messages_from_slot(slot_id, gc_fid, child_outbound)

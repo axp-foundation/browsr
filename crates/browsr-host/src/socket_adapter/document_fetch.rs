@@ -232,10 +232,20 @@ pub(crate) async fn fetch_document_request(
         )));
     }
     let mut headers = DocumentHeaders::of_response(&resp);
-    headers.source.undecoded = undecoded_page(&resp.body, content_type(&resp));
-    let html = plain_text(&resp.body, content_type(&resp)).unwrap_or_default();
+    let ct = content_type(&resp);
+    let (html, undecoded) = match plain_text(&resp.body, ct) {
+        Some(text) => (text.to_owned(), None),
+        None => (
+            String::new(),
+            Some(browsr_ipc::WireUndecodedPage {
+                bytes: resp.body.clone(),
+                content_type: ct.to_owned(),
+            }),
+        ),
+    };
+    headers.source.undecoded = undecoded;
     Ok(Some(FetchedDocument {
-        html: html.to_owned(),
+        html,
         status: resp.status,
         final_url: resp.final_url.clone(),
         headers,
