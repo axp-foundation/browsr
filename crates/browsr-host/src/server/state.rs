@@ -32,7 +32,7 @@ use crate::permissions::SitePermissionBroker;
 use crate::process_pool::{
     CoopCoepGroup, ProcessSwapOutcome, SiteInstanceKey, SiteProcessPool, origin_from_url,
 };
-use crate::profile_registry::{ProfileRegistry, create_dir_0700, default_transfer_root};
+use crate::profile_registry::{ProfileRegistry, TempDirGuard, create_dir_0700};
 use crate::receipts::ReceiptLedger;
 use crate::security_policy::ChildProcessSecurityPolicy;
 use crate::server::refs::{encode_hex, validate_profile_id};
@@ -140,6 +140,7 @@ pub struct BrowserServerState<A: EngineAdapter + 'static> {
     redact_chrome_sensitive_rects: bool,
     show_agent_takeover_banner: bool,
     local_hidpi_capture_limits: bool,
+    _temp_transfers: Option<TempDirGuard>,
 }
 
 impl<A: EngineAdapter + 'static> BrowserServerState<A> {
@@ -178,8 +179,6 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             options.transfer_root,
             options.state_dir.as_deref(),
             options.artifact_dir,
-            create_dir_0700,
-            default_transfer_root,
         )?;
         let subsystems = Arc::new(HostSubsystems::new(&options.default_profile_id)?);
         subsystems.set_enforce_agent_grants(options.enforce_agent_grants);
@@ -260,6 +259,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             redact_chrome_sensitive_rects: options.redact_chrome_sensitive_rects,
             show_agent_takeover_banner: options.show_agent_takeover_banner,
             local_hidpi_capture_limits: options.local_hidpi_capture_limits,
+            _temp_transfers: storage.temp_transfers,
         })
     }
 

@@ -12,7 +12,7 @@ use browsr_sandbox::SandboxReport;
 
 use crate::downloads::{DownloadManager, DownloadManagerConfig, DownloadStore};
 use crate::error::HostError;
-use crate::profile_registry::ProfileRegistry;
+use crate::profile_registry::{ProfileRegistry, TempDirGuard, create_dir_0700, open_transfer_root};
 use crate::receipts::ReceiptLedger;
 
 pub(super) struct StorageBundle {
@@ -21,24 +21,17 @@ pub(super) struct StorageBundle {
     pub(super) download_dir: PathBuf,
     pub(super) crashes_dir: PathBuf,
     pub(super) artifact_store: axp_core::ArtifactStore,
+    pub(super) temp_transfers: Option<TempDirGuard>,
 }
 
 pub(super) fn init_storage_bundle(
     transfer_root: Option<PathBuf>,
     state_dir: Option<&Path>,
     artifact_dir: Option<PathBuf>,
-    create_dir: fn(&Path) -> Result<(), HostError>,
-    default_root: fn() -> Result<PathBuf, HostError>,
 ) -> Result<StorageBundle, HostError> {
-    let transfer_dir = match transfer_root {
-        Some(root) => {
-            create_dir(&root)?;
-            root
-        }
-        None => default_root()?,
-    };
+    let (transfer_dir, temp_transfers) = open_transfer_root(transfer_root)?;
     let upload_root = transfer_dir.join("uploads");
-    create_dir(&upload_root)?;
+    create_dir_0700(&upload_root)?;
     let download_dir = transfer_dir.join("downloads");
     let crashes_dir = state_dir.unwrap_or(transfer_dir.as_path()).join("crashes");
     let transfer_broker = TransferBroker::new(transfer_dir, TransferLimits::default())
@@ -54,6 +47,7 @@ pub(super) fn init_storage_bundle(
         download_dir,
         crashes_dir,
         artifact_store,
+        temp_transfers,
     })
 }
 

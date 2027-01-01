@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 
 use axp_core::StateProvider;
@@ -58,6 +58,27 @@ fn sandbox_report_json(report: Option<&SandboxReport>) -> Value {
         "stages_applied": report.stages_applied,
         "seccomp_instructions": report.seccomp_instructions,
     })
+}
+
+/// Weak-backed [`StateProvider`] registered on `AxpRuntime` so `BrowserServerState`
+/// and `AxpRuntime` do not form an `Arc` reference cycle on shutdown.
+pub(super) struct RegisteredStateProvider<A: EngineAdapter + 'static>(
+    pub(super) Weak<BrowserServerState<A>>,
+);
+
+impl<A: EngineAdapter + 'static> StateProvider for RegisteredStateProvider<A> {
+    fn list(&self, prefix: Option<&str>) -> Vec<StateSummary> {
+        self.0
+            .upgrade()
+            .map(|state| BrowserStateProvider::new(state).list(prefix))
+            .unwrap_or_default()
+    }
+
+    fn read(&self, uri: &str) -> Option<StateEntry> {
+        self.0
+            .upgrade()
+            .and_then(|state| BrowserStateProvider::new(state).read(uri))
+    }
 }
 
 /// Lazy state provider serving per-tab summary, revision, and metrics views over `state.*`.

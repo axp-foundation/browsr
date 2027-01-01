@@ -401,6 +401,29 @@ pub(crate) fn create_dir_0700(path: &Path) -> Result<(), HostError> {
         .map_err(|err| HostError::Storage(err.to_string()))
 }
 
+pub(crate) struct TempDirGuard(pub(crate) PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn open_transfer_root(
+    configured: Option<PathBuf>,
+) -> Result<(PathBuf, Option<TempDirGuard>), HostError> {
+    match configured {
+        Some(root) => {
+            create_dir_0700(&root)?;
+            Ok((root, None))
+        }
+        None => {
+            let root = default_transfer_root()?;
+            Ok((root.clone(), Some(TempDirGuard(root))))
+        }
+    }
+}
+
 pub(crate) fn default_transfer_root() -> Result<PathBuf, HostError> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
